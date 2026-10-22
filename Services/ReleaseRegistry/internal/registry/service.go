@@ -609,6 +609,105 @@ func (s *Service) Download(
 	return release, nil
 }
 
+func (s *Service) RecordObservation(
+	ctx context.Context,
+	principal Principal,
+	idempotencyKey string,
+	kind ObservationKind,
+	releaseID string,
+	durationMs *int,
+) (bool, error) {
+	if principal.Subject == "" {
+		return false, ErrUnauthenticated
+	}
+	if !principal.HasRole(RolePlayer) {
+		return false, ErrForbidden
+	}
+	if !idempotencyKeyPattern.MatchString(idempotencyKey) {
+		return false, fmt.Errorf("%w: Idempotency-Key must be 16..128 safe ASCII characters", ErrInvalidInput)
+	}
+	if !kind.Valid() {
+		return false, fmt.Errorf("%w: observation kind is invalid", ErrInvalidInput)
+	}
+	if kind == ObservationLoad {
+		if durationMs == nil || *durationMs < 0 || *durationMs > maxLoadDurationMs {
+			return false, fmt.Errorf("%w: load duration must be 0..3600000 milliseconds", ErrInvalidInput)
+		}
+	} else if durationMs != nil {
+		return false, fmt.Errorf("%w: only load observations include a duration", ErrInvalidInput)
+	}
+	canonicalID, err := canonicalUUID(releaseID, true)
+	if err != nil {
+		return false, fmt.Errorf("%w: invalid release ID", ErrInvalidInput)
+	}
+	if err := s.requireObservableRelease(ctx, principal, canonicalID); err != nil {
+		return false, err
+	}
+	fingerprint := string(kind) + "\n" + canonicalID + "\n"
+	if durationMs != nil {
+		fingerprint += fmt.Sprintf("%d", *durationMs)
+	}
+	digest := sha256.Sum256([]byte(fingerprint))
+	return s.store.RecordObservation(ctx, Observation{
+		Subject:        principal.Subject,
+		IdempotencyKey: idempotencyKey,
+		BodySHA256:     hex.EncodeToString(digest[:]),
+		Kind:           kind,
+		ReleaseID:      canonicalID,
+		DurationMs:     durationMs,
+		ObservedAt:     s.now(),
+	})
+}
+
+func (s *Service) OperationSummary(
+	ctx context.Context,
+	principal Principal,
+) (OperationSummary, error) {
+	if principal.Subject == "" {
+		return OperationSummary{}, ErrUnauthenticated
+	}
+	if !principal.HasRole(RoleOperator) {
+		return OperationSummary{}, ErrForbidden
+	}
+	return s.store.OperationSummary(ctx)
+}
+
+func (s *Service) requireObservableRelease(
+	ctx context.Context,
+	principal Principal,
+	releaseID string,
+) error {
+	release, err := s.store.Get(ctx, releaseID)
+	if err != nil {
+		return err
+	}
+	if release.Status != StatusPublished && release.Status != StatusRevoked {
+		return ErrNotFound
+	}
+	build, err := s.store.GetBuild(ctx, releaseID)
+	if err != nil {
+		return err
+	}
+	if build.Status != BuildStatusSucceeded {
+		return ErrNotFound
+	}
+	project, err := s.store.GetProject(ctx, release.ProjectID)
+	if err != nil {
+		return err
+	}
+	if project.Visibility == ProjectVisibilityPublic {
+		return nil
+	}
+	_, member, err := s.store.GetProjectRole(ctx, release.ProjectID, principal.Subject)
+	if err != nil {
+		return err
+	}
+	if !member {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (s *Service) requireSucceededBuild(ctx context.Context, releaseID string) error {
 	build, err := s.store.GetBuild(ctx, releaseID)
 	if err != nil {

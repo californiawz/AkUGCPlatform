@@ -30,8 +30,20 @@ Build/*Client/
 .DS_Store
 Thumbs.db
 Desktop.ini
+Typing/SparkPuerts
+Plugins/AGAUEPlugin
+Plugins/AIAgent-UE
+Plugins/BlueprintLisp
+Plugins/ReactUMG
+Plugins/SparkPuerts
+Plugins/UnrealWorker
+Content/JavaScript/SparkPuerts
 
 # Python local environments and bytecode
 .venv*/
 __pycache__/
 *.py[cod]
+
+# Local PostgreSQL test cluster residue
+Services/ReleaseRegistry/.pgtest/
+Services/ReleaseRegistry/.pgtest.log

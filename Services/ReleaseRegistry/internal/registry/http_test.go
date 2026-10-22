@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -458,6 +459,115 @@ func TestHTTPBuildMetadataACLAndRetry(t *testing.T) {
 	}
 }
 
+func TestHTTPOperationSummaryAndObservationACL(t *testing.T) {
+	artifact, _, publicKey := signedArtifact(t, "19111111-2222-3333-4444-555555555555")
+	handler := newTestHTTPHandler(t, publicKey)
+	createHTTPTestProject(t, handler)
+	hidden := performRequest(handler, http.MethodGet, "/v1/operations/summary", nil, "player-token", nil)
+	if hidden.Code != http.StatusForbidden {
+		t.Fatalf("player summary status = %d", hidden.Code)
+	}
+	empty := performRequest(handler, http.MethodGet, "/v1/operations/summary", nil, "operator-token", nil)
+	if empty.Code != http.StatusOK {
+		t.Fatalf("empty summary status = %d body=%s", empty.Code, empty.Body.String())
+	}
+	if strings.Contains(empty.Body.String(), "publishSuccessBasisPoints") {
+		t.Fatalf("empty summary invented a publish rate: %s", empty.Body.String())
+	}
+
+	submitted := performRequest(
+		handler,
+		http.MethodPost,
+		"/v1/releases",
+		artifact,
+		"creator-token",
+		map[string]string{
+			"Content-Type":    "application/vnd.akugc+json",
+			"Idempotency-Key": "http-observe-submit-19111111",
+		},
+	)
+	if submitted.Code != http.StatusCreated {
+		t.Fatalf("submit status = %d body=%s", submitted.Code, submitted.Body.String())
+	}
+	early := performRequest(
+		handler,
+		http.MethodPost,
+		"/v1/observations",
+		[]byte(`{"kind":"load","releaseId":"19111111-2222-3333-4444-555555555555","durationMs":12}`),
+		"player-token",
+		map[string]string{
+			"Content-Type":    "application/json",
+			"Idempotency-Key": "http-observe-load-19111111",
+		},
+	)
+	if early.Code != http.StatusNotFound {
+		t.Fatalf("unpublished observation status = %d body=%s", early.Code, early.Body.String())
+	}
+	handler.runBuild(t)
+	releasePath := "/v1/releases/19111111-2222-3333-4444-555555555555"
+	reviewed := performRequest(
+		handler,
+		http.MethodPost,
+		releasePath+"/review",
+		[]byte(`{"decision":"approved","reason":"ok"}`),
+		"reviewer-token",
+		map[string]string{"Content-Type": "application/json"},
+	)
+	if reviewed.Code != http.StatusOK {
+		t.Fatalf("review status = %d body=%s", reviewed.Code, reviewed.Body.String())
+	}
+	published := performRequest(handler, http.MethodPost, releasePath+"/publish", nil, "creator-token", nil)
+	if published.Code != http.StatusOK {
+		t.Fatalf("publish status = %d body=%s", published.Code, published.Body.String())
+	}
+	visibility := performRequest(
+		handler,
+		http.MethodPut,
+		"/v1/projects/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/visibility",
+		[]byte(`{"visibility":"public"}`),
+		"creator-token",
+		map[string]string{"Content-Type": "application/json"},
+	)
+	if visibility.Code != http.StatusOK {
+		t.Fatalf("visibility status = %d body=%s", visibility.Code, visibility.Body.String())
+	}
+	observed := performRequest(
+		handler,
+		http.MethodPost,
+		"/v1/observations",
+		[]byte(`{"kind":"load","releaseId":"19111111-2222-3333-4444-555555555555","durationMs":12}`),
+		"player-token",
+		map[string]string{
+			"Content-Type":    "application/json",
+			"Idempotency-Key": "http-observe-load-19111111",
+		},
+	)
+	if observed.Code != http.StatusCreated {
+		t.Fatalf("observation status = %d body=%s", observed.Code, observed.Body.String())
+	}
+	replayed := performRequest(
+		handler,
+		http.MethodPost,
+		"/v1/observations",
+		[]byte(`{"kind":"load","releaseId":"19111111-2222-3333-4444-555555555555","durationMs":12}`),
+		"player-token",
+		map[string]string{
+			"Content-Type":    "application/json",
+			"Idempotency-Key": "http-observe-load-19111111",
+		},
+	)
+	if replayed.Code != http.StatusOK || !strings.Contains(replayed.Body.String(), `"created":false`) {
+		t.Fatalf("observation replay = %d %s", replayed.Code, replayed.Body.String())
+	}
+	summary := performRequest(handler, http.MethodGet, "/v1/operations/summary", nil, "operator-token", nil)
+	if summary.Code != http.StatusOK ||
+		!strings.Contains(summary.Body.String(), `"publishSuccessCount":1`) ||
+		!strings.Contains(summary.Body.String(), `"publishSuccessBasisPoints":10000`) ||
+		!strings.Contains(summary.Body.String(), `"loadLatencyP50Ms":12`) {
+		t.Fatalf("summary = %d %s", summary.Code, summary.Body.String())
+	}
+}
+
 type testHTTPHandler struct {
 	http.Handler
 	store     *MemoryStore
@@ -509,6 +619,11 @@ func newTestHTTPHandler(t *testing.T, publicKey string) *testHTTPHandler {
 				Subject:     "project-outsider",
 				TokenSHA256: TokenSHA256("outsider-token"),
 				Roles:       []Role{RolePlayer},
+			},
+			{
+				Subject:     "operator-a",
+				TokenSHA256: TokenSHA256("operator-token"),
+				Roles:       []Role{RoleOperator},
 			},
 		},
 	})

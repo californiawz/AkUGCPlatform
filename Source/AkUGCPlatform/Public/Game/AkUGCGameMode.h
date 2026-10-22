@@ -8,9 +8,11 @@
 #include "Gameplay/AkUGCTowerDefenseScore.h"
 #include "Session/AkUGCDocumentRuntimeSession.h"
 #include "Game/AkUGCRoom.h"
+#include "Release/AkUGCServerReleasePin.h"
 #include "AkUGCGameMode.generated.h"
 
 class AAkUGCGameState;
+class FAkUGCRuntimeObservation;
 struct FAkUGCProjectDocument;
 
 /**
@@ -61,6 +63,18 @@ public:
     virtual void Logout(AController* Exiting) override;
 
     virtual void InitGame(const FString& MapName, const FString& Options, FString& ErrorMessage) override;
+    bool IsServerReleasePinRequired() const { return bServerReleasePinRequired; }
+    bool HasPinnedServerRelease() const;
+    FString GetServerReleaseJoinError(const FString& Options) const;
+    bool ActivatePinnedServerRelease(FString* OutError = nullptr);
+#if WITH_DEV_AUTOMATION_TESTS
+    void AdoptPinnedServerReleaseForTest(
+        const FGuid& ReleaseId,
+        const FGuid& ProjectId,
+        const FString& ContentHash,
+        const FString& ArtifactSha256,
+        const FString& LibraryDirectory);
+#endif
 
     // 把权威玩法状态投影到 GameState（仅可观察状态变化时触发复制）。
     void ProjectStateToGameState(AAkUGCGameState* GameState);
@@ -93,4 +107,17 @@ private:
     bool InitializeSessionInternal(FAkUGCProjectDocument& Document, FString* OutError);
     bool bRoomLoadFailed = false;
     bool bLocalOverride = false;
+    bool bServerReleasePinRequired = false;
+    bool bServerPinAmbiguous = false;
+    bool bServerPinSessionStarted = false;
+    FString ServerPinBaseUrl;
+    FString ServerPinToken;
+    FString ServerPinReleaseId;
+    FString ServerPinTrustedKey;
+    FString ServerPinLibrary;
+    TUniquePtr<FAkUGCServerReleasePin> ServerReleasePin;
+    FAkUGCRuntimeObservation* RuntimeObservation = nullptr;
+    bool bSessionObservationQueued = false;
+    void StartServerReleasePin();
+    void SecureResetServerPinToken();
 };

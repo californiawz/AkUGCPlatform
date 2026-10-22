@@ -1424,6 +1424,149 @@ func pgTimePointer(value pgtype.Timestamptz) *time.Time {
 	return &result
 }
 
+func (s *PostgresStore) RecordObservation(
+	ctx context.Context,
+	observation Observation,
+) (bool, error) {
+	if observation.Subject == "" || observation.IdempotencyKey == "" || observation.BodySHA256 == "" {
+		return false, fmt.Errorf("%w: observation identity is incomplete", ErrInvalidInput)
+	}
+	transaction, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return false, unavailable("begin observation", err)
+	}
+	defer transaction.Rollback(ctx)
+	if _, err := transaction.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('runtime_observations'))`); err != nil {
+		return false, unavailable("lock observations", err)
+	}
+	var existing string
+	err = transaction.QueryRow(
+		ctx,
+		`SELECT body_sha256
+		 FROM runtime_observations
+		 WHERE subject = $1 AND idempotency_key = $2`,
+		observation.Subject,
+		observation.IdempotencyKey,
+	).Scan(&existing)
+	switch {
+	case err == nil:
+		if existing != observation.BodySHA256 {
+			return false, fmt.Errorf("%w: observation idempotency key was reused with different content", ErrConflict)
+		}
+		if err := transaction.Commit(ctx); err != nil {
+			return false, unavailable("commit idempotent observation", err)
+		}
+		return false, nil
+	case !errors.Is(err, pgx.ErrNoRows):
+		return false, unavailable("read observation idempotency", err)
+	}
+	var count int
+	if err := transaction.QueryRow(ctx, `SELECT count(*) FROM runtime_observations`).Scan(&count); err != nil {
+		return false, unavailable("count observations", err)
+	}
+	if count >= maxRuntimeObservations {
+		return false, fmt.Errorf("%w: runtime observation capacity is exhausted", ErrConflict)
+	}
+	var duration any
+	if observation.DurationMs != nil {
+		duration = *observation.DurationMs
+	}
+	if _, err := transaction.Exec(
+		ctx,
+		`INSERT INTO runtime_observations (
+			subject, idempotency_key, body_sha256, kind, release_id, duration_ms, observed_at
+		) VALUES ($1, $2, $3, $4, $5::uuid, $6, $7)`,
+		observation.Subject,
+		observation.IdempotencyKey,
+		observation.BodySHA256,
+		observation.Kind,
+		observation.ReleaseID,
+		duration,
+		observation.ObservedAt,
+	); err != nil {
+		return false, unavailable("insert observation", err)
+	}
+	if err := transaction.Commit(ctx); err != nil {
+		return false, unavailable("commit observation", err)
+	}
+	return true, nil
+}
+
+func (s *PostgresStore) OperationSummary(ctx context.Context) (OperationSummary, error) {
+	ownerRows, err := s.pool.Query(ctx, `SELECT owner_subject FROM projects`)
+	if err != nil {
+		return OperationSummary{}, unavailable("list project owners", err)
+	}
+	owners := make([]string, 0)
+	for ownerRows.Next() {
+		var owner string
+		if err := ownerRows.Scan(&owner); err != nil {
+			ownerRows.Close()
+			return OperationSummary{}, unavailable("scan project owner", err)
+		}
+		owners = append(owners, owner)
+	}
+	if err := ownerRows.Err(); err != nil {
+		ownerRows.Close()
+		return OperationSummary{}, unavailable("list project owners", err)
+	}
+	ownerRows.Close()
+
+	releaseRows, err := s.pool.Query(
+		ctx,
+		`SELECT releases.status, build_jobs.status, build_jobs.error_code
+		 FROM releases
+		 JOIN build_jobs USING (release_id)`,
+	)
+	if err != nil {
+		return OperationSummary{}, unavailable("list release outcomes", err)
+	}
+	releases := make([]releaseObservationInput, 0)
+	for releaseRows.Next() {
+		var status Status
+		var buildStatus BuildStatus
+		var buildError *string
+		if err := releaseRows.Scan(&status, &buildStatus, &buildError); err != nil {
+			releaseRows.Close()
+			return OperationSummary{}, unavailable("scan release outcome", err)
+		}
+		input := releaseObservationInput{Status: status, BuildStatus: buildStatus}
+		if buildError != nil {
+			input.BuildError = BuildErrorCode(*buildError)
+		}
+		releases = append(releases, input)
+	}
+	if err := releaseRows.Err(); err != nil {
+		releaseRows.Close()
+		return OperationSummary{}, unavailable("list release outcomes", err)
+	}
+	releaseRows.Close()
+
+	observationRows, err := s.pool.Query(
+		ctx,
+		`SELECT kind, duration_ms FROM runtime_observations ORDER BY observation_id`,
+	)
+	if err != nil {
+		return OperationSummary{}, unavailable("list observations", err)
+	}
+	observations := make([]observationRecord, 0)
+	for observationRows.Next() {
+		var kind ObservationKind
+		var duration *int
+		if err := observationRows.Scan(&kind, &duration); err != nil {
+			observationRows.Close()
+			return OperationSummary{}, unavailable("scan observation", err)
+		}
+		observations = append(observations, observationRecord{Kind: kind, DurationMs: duration})
+	}
+	if err := observationRows.Err(); err != nil {
+		observationRows.Close()
+		return OperationSummary{}, unavailable("list observations", err)
+	}
+	observationRows.Close()
+	return summarizeOperations(owners, releases, observations), nil
+}
+
 func unavailable(operation string, err error) error {
 	return fmt.Errorf("%w: %s: %v", ErrUnavailable, operation, err)
 }

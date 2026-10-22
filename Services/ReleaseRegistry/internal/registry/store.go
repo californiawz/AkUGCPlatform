@@ -54,4 +54,6 @@ type Store interface {
 	ClaimBuild(ctx context.Context, request ClaimBuildRequest) (BuildJob, error)
 	CompleteBuild(ctx context.Context, request CompleteBuildRequest) (build BuildJob, changed bool, err error)
 	RetryBuild(ctx context.Context, request RetryBuildRequest) (build BuildJob, changed bool, err error)
+	RecordObservation(ctx context.Context, observation Observation) (created bool, err error)
+	OperationSummary(ctx context.Context) (OperationSummary, error)
 }

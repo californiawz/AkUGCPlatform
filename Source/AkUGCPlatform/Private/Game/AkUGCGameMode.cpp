@@ -9,6 +9,8 @@
 #include "Pack/AkUGCLogicPack.h"
 #include "Pack/AkUGCLogicPackLoader.h"
 #include "Pack/AkUGCWorkLibrary.h"
+#include "Release/AkUGCRuntimeObservation.h"
+#include "Release/AkUGCServerReleasePin.h"
 #include "Prefab/AkUGCOfficialPrefabCatalog.h"
 #include "Prefab/AkUGCPrefabRegistry.h"
 #include "Scene/AkUGCSceneRuntime.h"
@@ -30,11 +32,20 @@ AAkUGCGameMode::AAkUGCGameMode()
     PrimaryActorTick.bStartWithTickEnabled = true;
 }
 
-AAkUGCGameMode::~AAkUGCGameMode() = default;
+AAkUGCGameMode::~AAkUGCGameMode()
+{
+    delete RuntimeObservation;
+    RuntimeObservation = nullptr;
+}
 
 void AAkUGCGameMode::BeginPlay()
 {
     Super::BeginPlay();
+    if (bServerReleasePinRequired)
+    {
+        StartServerReleasePin();
+        return;
+    }
     FString PackPath;
     if (bRoomLoadFailed) { return; }
     if (bRoomMode)
@@ -176,6 +187,11 @@ void AAkUGCGameMode::PreLogin(const FString& Options, const FString& Address, co
     Super::PreLogin(Options, Address, UniqueId, ErrorMessage);
     if (bRoomLoadFailed) { ErrorMessage = TEXT("RoomUnavailable"); }
     else if (bRoomMode && RoomRoster.GetMembers().Num() >= FAkUGCRoomRoster::MaxMembers) { ErrorMessage = TEXT("RoomFull"); }
+    if (ErrorMessage.IsEmpty())
+    {
+        const FString PinError = GetServerReleaseJoinError(Options);
+        if (!PinError.IsEmpty()) { ErrorMessage = PinError; }
+    }
 }
 
 void AAkUGCGameMode::PostLogin(APlayerController* NewPlayer)
@@ -365,6 +381,129 @@ bool AAkUGCGameMode::HasAuthoritySession() const
     return Session.IsValid();
 }
 
+bool AAkUGCGameMode::HasPinnedServerRelease() const
+{
+    return ServerReleasePin.IsValid() && ServerReleasePin->IsPinned();
+}
+
+FString AAkUGCGameMode::GetServerReleaseJoinError(const FString& Options) const
+{
+    if (!bServerReleasePinRequired)
+    {
+        return FString();
+    }
+    if (!ServerReleasePin.IsValid())
+    {
+        return TEXT("ReleaseNotPinned");
+    }
+    return ServerReleasePin->GetJoinError(Options);
+}
+
+bool AAkUGCGameMode::ActivatePinnedServerRelease(FString* OutError)
+{
+    if (!ServerReleasePin.IsValid() || !ServerReleasePin->IsPinned() || bServerPinSessionStarted)
+    {
+        if (OutError) { *OutError = TEXT("ReleaseNotPinned"); }
+        return false;
+    }
+    FAkUGCProjectDocument Document;
+    FString Error;
+    if (!ServerReleasePin->MaterializeDocument(Document, Error)
+        || !InitializeAuthoritySession(Document, &Error))
+    {
+        ServerReleasePin->FailClosed(TEXT("session_init"), Error);
+        if (OutError) { *OutError = Error.IsEmpty() ? TEXT("session_init") : Error; }
+        return false;
+    }
+    bServerPinSessionStarted = true;
+    const FAkUGCServerReleasePinRecord& Record = ServerReleasePin->GetRecord();
+    if (AAkUGCGameState* State = GetWorld()->GetGameState<AAkUGCGameState>())
+    {
+        State->ProjectServerReleasePin(Record.ReleaseId, Record.ContentHash);
+    }
+    UE_LOG(
+        LogTemp,
+        Display,
+        TEXT("[AkUGCServerPin] Pinned Release=%s ContentHash=%s"),
+        *Record.ReleaseId.ToString(EGuidFormats::DigitsWithHyphensLower),
+        *Record.ContentHash);
+    if (RuntimeObservation)
+    {
+        RuntimeObservation->ReportLoad(Record.ReleaseId);
+        RuntimeObservation->OpenSession(Record.ReleaseId);
+    }
+    return true;
+}
+
+void AAkUGCGameMode::StartServerReleasePin()
+{
+    ServerReleasePin = MakeUnique<FAkUGCServerReleasePin>();
+    if (!RuntimeObservation)
+    {
+        RuntimeObservation = new FAkUGCRuntimeObservation();
+    }
+    RuntimeObservation->Configure(ServerPinBaseUrl, ServerPinToken);
+    RuntimeObservation->NoteLoadStarted();
+    if (bServerPinAmbiguous)
+    {
+        ServerReleasePin->FailClosed(
+            TEXT("ambiguous_source"),
+            TEXT("Server pin cannot combine LogicPack or room mode."));
+        SecureResetServerPinToken();
+        UE_LOG(LogTemp, Error, TEXT("[AkUGCServerPin] Failed Code=ambiguous_source"));
+        return;
+    }
+    FString Error;
+    if (!ServerReleasePin->Begin(
+            ServerPinBaseUrl,
+            ServerPinToken,
+            ServerPinReleaseId,
+            ServerPinTrustedKey,
+            ServerPinLibrary,
+            Error))
+    {
+        const FString Detail = ServerReleasePin->GetDetail();
+        ServerReleasePin->FailClosed(Error.IsEmpty() ? TEXT("start_failed") : Error, Detail);
+        UE_LOG(LogTemp, Error, TEXT("[AkUGCServerPin] Failed Code=%s Detail=%s"), *Error, *Detail);
+    }
+    SecureResetServerPinToken();
+}
+
+#if WITH_DEV_AUTOMATION_TESTS
+void AAkUGCGameMode::AdoptPinnedServerReleaseForTest(
+    const FGuid& ReleaseId,
+    const FGuid& ProjectId,
+    const FString& ContentHash,
+    const FString& ArtifactSha256,
+    const FString& LibraryDirectory)
+{
+    bServerReleasePinRequired = true;
+    ServerReleasePin = MakeUnique<FAkUGCServerReleasePin>();
+    FAkUGCServerReleasePinRecord Record;
+    Record.ReleaseId = ReleaseId;
+    Record.ProjectId = ProjectId;
+    Record.ContentHash = ContentHash;
+    Record.ArtifactSha256 = ArtifactSha256;
+    Record.LibraryDirectory = LibraryDirectory;
+    ServerReleasePin->SealPinnedForTest(Record);
+}
+#endif
+
+void AAkUGCGameMode::SecureResetServerPinToken()
+{
+    auto ResetSecret = [](FString& Value)
+    {
+        TArray<TCHAR>& Characters = Value.GetCharArray();
+        if (!Characters.IsEmpty())
+        {
+            FMemory::Memzero(Characters.GetData(), Characters.Num() * sizeof(TCHAR));
+        }
+        Value.Reset();
+    };
+    ResetSecret(ServerPinToken);
+    ResetSecret(ServerPinTrustedKey);
+}
+
 void AAkUGCGameMode::InitGame(const FString& MapName, const FString& Options, FString& ErrorMessage)
 {
     Super::InitGame(MapName, Options, ErrorMessage);
@@ -373,6 +512,19 @@ void AAkUGCGameMode::InitGame(const FString& MapName, const FString& Options, FS
             || UGameplayStatics::HasOption(Options, TEXT("closed")) || UGameplayStatics::HasOption(Options, TEXT("failed")));
     bRoomMode = !bLocalOverride && (FParse::Param(FCommandLine::Get(), TEXT("AkUGCRoom"))
         || UGameplayStatics::ParseOption(Options, TEXT("room")) == TEXT("1"));
+    bServerReleasePinRequired = FParse::Param(FCommandLine::Get(), TEXT("AkUGCServerPin"));
+    if (bServerReleasePinRequired)
+    {
+        FString LogicPackPath;
+        bServerPinAmbiguous = bRoomMode
+            || FParse::Value(FCommandLine::Get(), TEXT("LogicPack="), LogicPackPath);
+        FParse::Value(FCommandLine::Get(), TEXT("RegistryBase="), ServerPinBaseUrl);
+        FParse::Value(FCommandLine::Get(), TEXT("RegistryToken="), ServerPinToken);
+        FParse::Value(FCommandLine::Get(), TEXT("RegistryRelease="), ServerPinReleaseId);
+        FParse::Value(FCommandLine::Get(), TEXT("WorkTrustedKey="), ServerPinTrustedKey);
+        FParse::Value(FCommandLine::Get(), TEXT("WorkLibrary="), ServerPinLibrary);
+        return;
+    }
     if (bLocalOverride) { return; }
     if (bRoomMode)
     {
@@ -474,6 +626,36 @@ void AAkUGCGameMode::ProjectStateToGameState(AAkUGCGameState* InGameState)
 void AAkUGCGameMode::Tick(float DeltaSeconds)
 {
     Super::Tick(DeltaSeconds);
+    if (ServerReleasePin.IsValid())
+    {
+        ServerReleasePin->Poll();
+        if (!bServerPinSessionStarted && ServerReleasePin->IsPinned())
+        {
+            FString PinError;
+            if (!ActivatePinnedServerRelease(&PinError))
+            {
+                UE_LOG(LogTemp, Error, TEXT("[AkUGCServerPin] Session init failed: %s"), *PinError);
+            }
+        }
+    }
+    if (RuntimeObservation)
+    {
+        RuntimeObservation->Poll();
+        const AAkUGCGameState* ObservedState = GetWorld()
+            ? GetWorld()->GetGameState<AAkUGCGameState>()
+            : nullptr;
+        if (!bSessionObservationQueued
+            && bServerPinSessionStarted
+            && ServerReleasePin.IsValid()
+            && ServerReleasePin->IsPinned()
+            && ObservedState
+            && ObservedState->GetScoreSnapshot().bSettled
+            && RuntimeObservation->ReportSessionCompleted(
+                ServerReleasePin->GetRecord().ReleaseId))
+        {
+            bSessionObservationQueued = true;
+        }
+    }
 
     if (Session.IsValid())
     {
@@ -483,6 +665,11 @@ void AAkUGCGameMode::Tick(float DeltaSeconds)
 
 void AAkUGCGameMode::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+    if (ServerReleasePin.IsValid())
+    {
+        ServerReleasePin->Cancel();
+    }
+    SecureResetServerPinToken();
     Session.Reset();
     PrefabRegistry.Reset();
     SceneRuntime.Reset();

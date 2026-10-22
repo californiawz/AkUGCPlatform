@@ -128,7 +128,7 @@ func validateRoles(roles []Role) ([]Role, error) {
 	result := make([]Role, 0, len(roles))
 	for _, role := range roles {
 		switch role {
-		case RoleCreator, RoleReviewer, RolePublisher, RolePlayer:
+		case RoleCreator, RoleReviewer, RolePublisher, RolePlayer, RoleOperator:
 		default:
 			return nil, fmt.Errorf("unknown role %q", role)
 		}

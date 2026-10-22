@@ -486,6 +486,74 @@ func TestPostgresLateBuildCompletionCannotOverwriteReclaimedLease(t *testing.T) 
 	}
 }
 
+func TestPostgresOperationSummaryMatchesMemoryClassification(t *testing.T) {
+	store, _ := postgresTestStore(t)
+	artifact, _, publicKey := signedArtifact(t, "1a111111-2222-3333-4444-555555555555")
+	metadata, err := InspectAndVerifyEnvelope(artifact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 10, 16, 2, 0, 0, 0, time.UTC)
+	service := NewService(store, NewMemoryArtifactStore(), func() time.Time { return at })
+	creator := Principal{
+		Subject:       "creator-a",
+		Roles:         []Role{RoleCreator, RolePublisher},
+		PublisherKeys: []string{publicKey},
+	}
+	player := Principal{Subject: "player-b", Roles: []Role{RolePlayer}}
+	operator := Principal{Subject: "operator-a", Roles: []Role{RoleOperator}}
+	reviewer := Principal{Subject: "reviewer", Roles: []Role{RoleReviewer}}
+	project := createServiceTestProject(t, service, creator)
+	release, _, created, err := service.Submit(
+		context.Background(),
+		creator,
+		"postgres-observe-1a111111",
+		artifact,
+	)
+	if err != nil || !created || release.ReleaseID != metadata.ReleaseID {
+		t.Fatalf("submit failed: created=%v release=%+v err=%v", created, release, err)
+	}
+	succeedPostgresBuild(t, store, metadata, at)
+	if _, _, err := service.Review(
+		context.Background(),
+		reviewer,
+		release.ReleaseID,
+		StatusApproved,
+		"approved",
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := service.Publish(context.Background(), creator, release.ReleaseID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := service.SetProjectVisibility(
+		context.Background(),
+		creator,
+		project.ProjectID,
+		ProjectVisibilityPublic,
+	); err != nil {
+		t.Fatal(err)
+	}
+	duration := 40
+	createdObservation, err := service.RecordObservation(
+		context.Background(),
+		player,
+		"postgres-observation-load-v1",
+		ObservationLoad,
+		release.ReleaseID,
+		&duration,
+	)
+	if err != nil || !createdObservation {
+		t.Fatalf("postgres observation: created=%v err=%v", createdObservation, err)
+	}
+	summary, err := service.OperationSummary(context.Background(), operator)
+	if err != nil || summary.PublishSuccessCount != 1 ||
+		summary.PublishSuccessBasisPoints == nil || *summary.PublishSuccessBasisPoints != 10000 ||
+		summary.LoadLatencyMaxMs == nil || *summary.LoadLatencyMaxMs != 40 {
+		t.Fatalf("postgres summary = %+v err=%v", summary, err)
+	}
+}
+
 func TestPostgresLegacyArtifactMigrationIsVerifiedAndIdempotent(t *testing.T) {
 	pool := postgresTestPool(t, false)
 	applyLegacyMigration(t, pool)

@@ -42,6 +42,10 @@ public:
     const TArray<FAkUGCRoomMember>& GetRoomMembers() const { return ReplicatedRoomMembers; }
     int32 GetRoundId() const { return ReplicatedRoundId; }
     void ProjectMatchFlow(EAkUGCMatchFlow Flow);
+    void ProjectServerReleasePin(const FGuid& ReleaseId, const FString& ContentHash);
+    bool HasPinnedServerRelease() const { return !ReplicatedPinnedReleaseId.IsEmpty(); }
+    const FString& GetPinnedServerReleaseId() const { return ReplicatedPinnedReleaseId; }
+    const FString& GetPinnedServerContentHash() const { return ReplicatedPinnedContentHash; }
 
     UFUNCTION(BlueprintPure, Category = "UGC|Match")
     EAkUGCMatchFlow GetMatchFlow() const { return ReplicatedMatchFlow; }
@@ -136,6 +140,12 @@ protected:
 
     UPROPERTY(ReplicatedUsing = OnRep_ScoreSnapshot)
     FAkUGCTowerDefenseScoreSnapshot ReplicatedScoreSnapshot;
+
+    UPROPERTY(Replicated)
+    FString ReplicatedPinnedReleaseId;
+
+    UPROPERTY(Replicated)
+    FString ReplicatedPinnedContentHash;
 
     bool bResourcesInitialized = false;
 

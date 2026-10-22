@@ -1,9 +1,13 @@
 #include "Game/AkUGCPlayerController.h"
 
 #include "Engine/World.h"
+#include "Engine/NetConnection.h"
 #include "Game/AkUGCGameMode.h"
+#include "Game/AkUGCGameState.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
+#include "Release/AkUGCRuntimeObservation.h"
+#include "Release/AkUGCServerReleasePin.h"
 #include "Pack/AkUGCWorkLibrary.h"
 #include "Release/AkUGCPlayerRegistryState.h"
 #include "Release/AkUGCPlayerReleaseRegistryClient.h"
@@ -143,6 +147,11 @@ void AAkUGCPlayerController::FetchRegistryWork(
         return;
     }
 
+    if (RuntimeObservation)
+    {
+        RuntimeObservation->Configure(RegistryBaseUrl, BearerToken);
+        RuntimeObservation->NoteLoadStarted();
+    }
     RegistryState->Request = MoveTemp(Request);
     RegistryState->Stage = EAkUGCPlayerRegistryStage::Download;
     RegistryState->ExpectedProjectId.Invalidate();
@@ -256,9 +265,68 @@ void AAkUGCPlayerController::CancelRegistryWork()
     WorkLibraryStatus = TEXT("正在取消 Registry 请求...");
 }
 
+void AAkUGCPlayerController::RejectMismatchedServerRelease()
+{
+    if (bServerReleasePinChecked || GetNetMode() != NM_Client)
+    {
+        return;
+    }
+    const AAkUGCGameState* State = GetWorld()
+        ? GetWorld()->GetGameState<AAkUGCGameState>()
+        : nullptr;
+    if (!State || !State->HasPinnedServerRelease())
+    {
+        return;
+    }
+    bServerReleasePinChecked = true;
+    FString Library = WorkLibraryDirectory();
+    FString Override;
+    if (FParse::Value(FCommandLine::Get(), TEXT("WorkLibrary="), Override) && !Override.IsEmpty())
+    {
+        Library = Override;
+    }
+    FString Error;
+    if (FAkUGCServerReleasePin::ClientAcceptsReplicatedPin(
+            State->GetPinnedServerReleaseId(),
+            State->GetPinnedServerContentHash(),
+            Library,
+            Error))
+    {
+        return;
+    }
+    UE_LOG(
+        LogTemp,
+        Warning,
+        TEXT("[AkUGCServerPin] Client rejected replicated release Code=%s Release=%s"),
+        *Error,
+        *State->GetPinnedServerReleaseId());
+    if (UNetConnection* Connection = GetNetConnection())
+    {
+        Connection->Close();
+    }
+}
+
 void AAkUGCPlayerController::Tick(float DeltaSeconds)
 {
     Super::Tick(DeltaSeconds);
+    RejectMismatchedServerRelease();
+    if (RuntimeObservation)
+    {
+        RuntimeObservation->Poll();
+        const AAkUGCGameState* State = GetWorld()
+            ? GetWorld()->GetGameState<AAkUGCGameState>()
+            : nullptr;
+        FGuid ReleaseId;
+        if (!bSessionObservationQueued
+            && State
+            && State->GetScoreSnapshot().bSettled
+            && FGuid::Parse(SelectedWorkId, ReleaseId)
+            && ReleaseId.IsValid()
+            && RuntimeObservation->ReportSessionCompleted(ReleaseId))
+        {
+            bSessionObservationQueued = true;
+        }
+    }
     if (!RegistryState
         || !RegistryState->Request.IsValid()
         || !RegistryState->Request->IsDone())
@@ -305,6 +373,13 @@ void AAkUGCPlayerController::Tick(float DeltaSeconds)
                 60.0f,
                 ExpectedUrl,
                 Error);
+        if (RuntimeObservation)
+        {
+            RuntimeObservation->Configure(
+                RegistryState->RegistryBaseUrl,
+                RegistryState->BearerToken);
+            RuntimeObservation->NoteLoadStarted();
+        }
         SecureResetString(RegistryState->BearerToken);
         RegistryState->RegistryBaseUrl.Reset();
         if (!Download.IsValid())
@@ -366,6 +441,10 @@ void AAkUGCPlayerController::Tick(float DeltaSeconds)
     }
 
     RegistryState->FailureCode.Reset();
+    if (RuntimeObservation)
+    {
+        RuntimeObservation->ReportLoad(Entry.ReleaseId);
+    }
     ClearRegistryChain(*RegistryState);
     SelectedWorkId =
         Entry.ReleaseId.ToString(EGuidFormats::Digits);

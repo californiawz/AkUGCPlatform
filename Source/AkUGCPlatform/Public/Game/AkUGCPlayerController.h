@@ -4,6 +4,7 @@
 #include "AkUGCPlayerController.generated.h"
 
 struct FAkUGCPlayerRegistryState;
+class FAkUGCRuntimeObservation;
 
 UCLASS()
 class AKUGCPLATFORM_API AAkUGCPlayerController : public APlayerController
@@ -76,10 +77,14 @@ public:
 
 private:
     FAkUGCPlayerRegistryState* RegistryState = nullptr;
+    FAkUGCRuntimeObservation* RuntimeObservation = nullptr;
+    bool bSessionObservationQueued = false;
     FString SelectedWorkId;
     FString WorkLibraryStatus;
     UPROPERTY(Replicated)
     int32 RoomMemberId = 0;
     void StartOrReady();
     void ReturnOrLeave();
+    void RejectMismatchedServerRelease();
+    bool bServerReleasePinChecked = false;
 };

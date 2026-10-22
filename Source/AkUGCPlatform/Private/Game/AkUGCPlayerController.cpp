@@ -1,5 +1,9 @@
 #include "Game/AkUGCPlayerController.h"
 
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
+#include "Release/AkUGCRuntimeObservation.h"
+
 #include "Camera/CameraActor.h"
 #include "Components/InputComponent.h"
 #include "Engine/World.h"
@@ -18,12 +22,15 @@ AAkUGCPlayerController::AAkUGCPlayerController()
     PrimaryActorTick.bCanEverTick = true;
     PrimaryActorTick.bStartWithTickEnabled = true;
     RegistryState = new FAkUGCPlayerRegistryState();
+    RuntimeObservation = new FAkUGCRuntimeObservation();
 }
 
 AAkUGCPlayerController::~AAkUGCPlayerController()
 {
     delete RegistryState;
     RegistryState = nullptr;
+    delete RuntimeObservation;
+    RuntimeObservation = nullptr;
 }
 
 void AAkUGCPlayerController::SetupInputComponent()
@@ -43,6 +50,21 @@ void AAkUGCPlayerController::SetupInputComponent()
 void AAkUGCPlayerController::BeginPlay()
 {
     Super::BeginPlay();
+    if (RuntimeObservation)
+    {
+        FString Base;
+        FString Token;
+        FParse::Value(FCommandLine::Get(), TEXT("RegistryBase="), Base);
+        FParse::Value(FCommandLine::Get(), TEXT("RegistryToken="), Token);
+        if (Token.IsEmpty())
+        {
+            Token = FPlatformMisc::GetEnvironmentVariable(TEXT("AKUGC_PLAYER_REGISTRY_TOKEN"));
+        }
+        if (!Base.IsEmpty() && !Token.IsEmpty())
+        {
+            RuntimeObservation->Configure(Base, Token);
+        }
+    }
     if (IsLocalController() && GetWorld()->GetNetMode() != NM_DedicatedServer)
     {
         ACameraActor* Camera = GetWorld()->SpawnActor<ACameraActor>();
@@ -136,7 +158,20 @@ void AAkUGCPlayerController::StartSolo()
     if (!IsLocalController() || !HasAuthority()) { return; }
     AAkUGCGameMode* Mode = GetWorld()->GetAuthGameMode<AAkUGCGameMode>();
     FString Error;
-    if (Mode && !Mode->StartSoloMatch(&Error)) { UE_LOG(LogTemp, Warning, TEXT("Start solo rejected: %s"), *Error); }
+    if (Mode && Mode->StartSoloMatch(&Error))
+    {
+        FGuid ReleaseId;
+        if (RuntimeObservation
+            && FGuid::Parse(SelectedWorkId, ReleaseId)
+            && ReleaseId.IsValid())
+        {
+            RuntimeObservation->OpenSession(ReleaseId);
+        }
+    }
+    else if (!Error.IsEmpty())
+    {
+        UE_LOG(LogTemp, Warning, TEXT("Start solo rejected: %s"), *Error);
+    }
 }
 
 void AAkUGCPlayerController::ReturnSolo()

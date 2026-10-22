@@ -192,10 +192,31 @@
 - 并发冲突审核、重复 ID 的不同制品、复用幂等键的不同制品均必须留下明确 `409`，不能最后写入者获胜。
 - 构建领取使用数据库租约和 `SKIP LOCKED`；同一租约的幂等完成可返回现有结果，不同 Worker 或不同结果的迟到完成必须冲突。
 
+## P20.5 Dedicated Server 固定 Release
+
+- DS 不新增下载协议。它使用已有 `GET /v1/releases/{releaseId}/download`，Bearer 仍按 Player 下载规则判断可见性：Release 必须 `published` 且构建 `succeeded`，Project 为 public 或该服务器身份是项目成员。
+- 启动参数必须给出明确 ReleaseId。`latest`、作品页和 Project 当前版本都不能作为会话来源。服务器进程在固定成功前拒绝加入。
+- 下载字节只经过调用方独立公钥的 `LoadVerified` 后才能进入权威会话。Registry 的发布状态、公钥和摘要都不能替代这次本地验签。
+- 会话锁定的是本次进程已经验签的 ReleaseId 与 ContentHash。客户端复制到这两个字段后，必须用自己的作品库再验签一次；不一致则断开。
+- 回滚不是热更新。操作者结束当前进程，用另一个仍为 published 的 ReleaseId 启动新进程。原进程内切换 Release、同时使用 `-LogicPack` 或房间模式都会失败关闭。目标已撤回时下载返回 404，新会话不会启动。
+
+## P20.6 运营摘要
+
+- `POST /v1/observations`
+  - Bearer：Player。`Content-Type: application/json`，必须提供 16–128 位 `Idempotency-Key`。
+  - `load` 的正文精确为 `{"kind":"load","releaseId":"<uuid>","durationMs":0..3600000}`。
+  - `crash` 与 `session_completed` 的正文精确为 `{"kind":"...","releaseId":"<uuid>"}`，不能带时延。
+  - Release 必须已经构建成功，并且当前是 `published` 或 `revoked`；公开项目的任意 Player，或私人项目成员，才能上报。其他情况返回 404。
+  - 新建返回 `201`，相同主体、相同幂等键和相同正文返回 `200`；相同键不同正文返回 `409`。
+- `GET /v1/operations/summary`
+  - Bearer：Operator。没有查询参数，响应只有聚合计数、加载时延最近秩 P50/P95/最大值，以及发布成功和崩溃的万分比。
+  - 发布成功包含 `published` 和 `revoked`。失败包含审核 `rejected` 和构建 `validation_rejected`。其余版本在途，不进入成功率分母。分母为 0 时省略比率字段。
+  - 崩溃率分母是 `crash + session_completed`。摘要不包含 Release、Subject、制品、堆栈或原始错误。
+
 ## 当前边界
 
 - P20.4 已把新制品从 PostgreSQL `bytea` 拆到本机内容寻址 ArtifactStore，并安全迁移历史字节；当前实现仍由 Registry 进程流式返回制品，不代表已经部署 S3/云对象存储或 CDN。
 - Publisher 公钥当前由本地认证配置绑定；P18.1 的双签名轮换链登记 API 是后续 P19 切片，不能通过修改现有 Release 的公钥来模拟轮换。
-- P19.2 已接入 Creator Release 操作，P19.3 已接入 Packaged Player，P20.1 完成 Registry 项目权限基础，P20.2 已接入 Creator Studio 项目管理，P20.3 完成私人/公开作品页和 Player 按 Project 获取，P20.4 完成异步可信构建与内容寻址制品边界。
-- Reviewer UI、撤回 UI、公开作品发现列表/搜索、正式 IdP、远端对象存储/CDN、DS 固定版本和资产包上传不属于本切片。
+- P19.2 已接入 Creator Release 操作，P19.3 已接入 Packaged Player，P20.1 完成 Registry 项目权限基础，P20.2 已接入 Creator Studio 项目管理，P20.3 完成私人/公开作品页和 Player 按 Project 获取，P20.4 完成异步可信构建与内容寻址制品边界，P20.5 让 Dedicated Server 固定到显式 published Release，P20.6 提供发布成功率、崩溃率和加载时延的聚合摘要。
+- Reviewer UI、撤回 UI、公开作品发现列表/搜索、正式 IdP、远端对象存储/CDN 和资产包上传不属于本切片。Player/DS 进程内自动上报尚未接入。
 - 四台真实物理设备验收按当前决策延期；本阶段使用本机隔离 Owner、Editor、Viewer、Reviewer、Player 和 PostgreSQL 进程验证。

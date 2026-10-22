@@ -333,4 +333,49 @@
 - 构建任务不生成平台 Client/Server 包、不执行逐作品 Cook，也不承担 DS 会话编排。DS 固定 Release、会话版本锁定和回滚是下一独立切片。
 - 四台真实物理设备验收继续延期；构建 Worker、Owner、Editor、Reviewer、Player、PostgreSQL 和 ArtifactStore 仍在单机隔离环境验证。
 
+### P20.5：Dedicated Server 固定 Release、会话锁定与回滚
+
+**目标**：Dedicated Server 启动时固定到一个显式 published Release，整局使用这份已本地验签的字节；运行中的进程不能改挂版本。回滚是结束进程后用另一个仍已发布的 ReleaseId 重新启动。
+
+**实现**：
+
+- 服务器使用 `-AkUGCServerPin`、`-RegistryRelease=<uuid>`、`-RegistryBase`、`-RegistryToken`、`-WorkTrustedKey` 和 `-WorkLibrary`。下载地址只能是 `GET /v1/releases/{releaseId}/download`，不读取作品页，也不接受 `latest`。
+- 下载完成后沿用 Player 的独立公钥、`LoadVerified` 和作品库入库。未发布、已撤回、摘要不符、签名失败或内容哈希不一致都不会形成会话。
+- 固定成功后才初始化权威会话，并把 ReleaseId 与 ContentHash 复制到 GameState。加入参数里的 `Release` 必须相同，否则拒绝。客户端拿到复制字段后仍从本地作品库重新验签，不一致就断开，不采用服务器声明的可信结论。
+- 同一进程再次 Begin 另一个 Release，或调用回滚，都返回 `rollback_requires_new_process`。同时给出 `-LogicPack` 或房间模式时失败关闭，避免两套内容源。
+- 不新增 Registry API，不热切换正在进行的对局，不包含运营指标或 Asset Pack。
+
+**已验证（2026-10-16）**：
+
+- `AkUGCPlatformEditor` Win64 Development 编译成功。
+- Editor 自动化 `AkUGC.Runtime.ServerReleasePin` 2/2 通过。证据位于 `Saved/P20_5_ServerPinTests.log`。覆盖显式 Release 下载地址、拒绝 `latest`、未固定和失败时拒绝加入、404 不入库、篡改字节本地验签失败、成功固定后拒绝同进程切换和回滚、客户端只接受本地已验签副本、以及固定后的权威会话与 GameState 复制。
+- 四台物理设备未参与。本轮没有重跑 Registry 全量端到端或打包 Dedicated Server。
+
+**验收边界**：
+
+- 回滚不会在原进程内替换已固定的 Document。目标 Release 若已撤回，新进程下载得到 404，会话不会启动。
+- 四台真实物理设备验收继续延期。本切片先用本机自动化验证固定、拒绝和锁定。
+
+### P20.6：发布成功率、崩溃率与加载时延
+
+**目标**：给 Creator Alpha 一个只含聚合数字的运营摘要。发布结果来自已有 Release 和构建状态；加载时延、完成对局和崩溃由 Player 或 DS 显式上报。摘要不返回 Release、Subject、制品或错误细节。
+
+**实现**：
+
+- 发布成功是 `published` 或其后的 `revoked`。审核 `rejected`，以及构建终态 `validation_rejected`，计为失败。排队、运行、可重试失败和已通过构建但尚未审核的版本保持在途，不进入分母。成功率以万分比表示，分母为 0 时不返回比率。
+- `POST /v1/observations` 只接受 Player。`load` 必须带 0..3600000 毫秒；`crash` 和 `session_completed` 不能带时延。目标 Release 必须构建成功且当前为 `published` 或 `revoked`，可见性规则与下载相同。幂等键绑定主体和正文指纹，相同重试不重复计数，不同正文返回 409。
+- `GET /v1/operations/summary` 只允许 `operator`。加载时延给出样本数、最近秩 P50、P95 和最大值。崩溃率分母是崩溃数加完成对局数。
+- 上报表有 100000 条上限。Player 在 Registry 下载验签成功后上报 `load`，单人开局写入未完成标记，结算后上报 `session_completed`。Dedicated Server 在固定 Release 并启动权威会话时做同样的加载和开局标记，结算后上报完成。下次启动若标记还在，且命令行或环境变量里有同一 Registry 凭据，就补报一次 `crash`。进程内的系统崩溃钩子仍不在本切片。
+
+**已验证（2026-10-16）**：
+
+- 未设置数据库时 `go test -count=1 ./...` 通过。临时 PostgreSQL 16 上的 `TestPostgres` 也通过，包含运营摘要与上报。
+- 覆盖发布成功、审核拒绝、终态验证失败、在途版本、空分母不返回比率、加载 P50/P95、崩溃万分比、幂等重试、键冲突、未发布隐藏，以及撤回后仍可按下载可见性上报。
+- Editor 自动化 `AkUGC.Runtime.Observation.BodyAndMarker` 通过。证据位于 `Saved/P20_6_ObservationTests.log`。它核对 load/session 正文、拒绝多余响应字段，并确认同一未完成对局的崩溃幂等键保持不变。
+
+**验收边界**：
+
+- 这不是公网指标平台，没有保留堆栈、日志路径或用户内容。
+- 四台物理设备继续延期。
+
 玩家 Asset Pack 白名单试点放在 Release Registry 稳定之后，避免同时扩大网络、内容与沙箱攻击面。

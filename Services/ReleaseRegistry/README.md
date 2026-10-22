@@ -91,6 +91,12 @@ GET    /v1/works/{projectId}
 - 制品按 SHA-256 存在 `AKUGC_ARTIFACT_ROOT/sha256/<前两位>/<摘要>.akugc`。下载仍走原 Release 端点，读取时重新核对摘要和大小；对象被篡改时返回 `503`。
 - 验证拒绝不可重试。验证器或制品暂时不可用可以显式重试。崩溃租约最多自动回收三次。
 
+## P20.6 运营摘要
+
+- `operator` 读取 `GET /v1/operations/summary`。发布成功率把 `published|revoked` 计为成功，把审核拒绝和 `validation_rejected` 计为失败，在途版本不进入分母。
+- Player 通过 `POST /v1/observations` 上报 `load`、`crash` 或 `session_completed`。上报只保留聚合所需字段，相同幂等键不重复计数。
+- 加载时延使用最近秩 P50/P95。崩溃率分母是崩溃数加完成对局数。
+
 ## 测试
 
 ```powershell

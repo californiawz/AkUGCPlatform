@@ -15,6 +15,7 @@ const (
 	RoleReviewer  Role = "reviewer"
 	RolePublisher Role = "publisher"
 	RolePlayer    Role = "player"
+	RoleOperator  Role = "operator"
 )
 
 type Principal struct {

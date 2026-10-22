@@ -44,6 +44,8 @@ func NewHTTPHandler(service *Service, auth Authenticator) http.Handler {
 	handler.mux.HandleFunc("POST /v1/releases/{releaseID}/publish", handler.publish)
 	handler.mux.HandleFunc("POST /v1/releases/{releaseID}/revoke", handler.revoke)
 	handler.mux.HandleFunc("GET /v1/releases/{releaseID}/download", handler.download)
+	handler.mux.HandleFunc("POST /v1/observations", handler.recordObservation)
+	handler.mux.HandleFunc("GET /v1/operations/summary", handler.operationSummary)
 	return handler
 }
 
@@ -505,6 +507,103 @@ func (h *HTTPHandler) download(response http.ResponseWriter, request *http.Reque
 	response.Header().Set("X-AkUGC-Content-Hash", release.ContentHash)
 	response.WriteHeader(http.StatusOK)
 	_, _ = response.Write(release.Artifact)
+}
+
+type observationBody struct {
+	Kind       ObservationKind `json:"kind"`
+	ReleaseID  string          `json:"releaseId"`
+	DurationMs *int            `json:"durationMs,omitempty"`
+}
+
+func (h *HTTPHandler) recordObservation(response http.ResponseWriter, request *http.Request) {
+	principal, ok := h.authenticate(response, request)
+	if !ok {
+		return
+	}
+	if err := requireNoQuery(request); err != nil {
+		writeAPIError(response, err)
+		return
+	}
+	if err := requireJSONContentType(request); err != nil {
+		writeAPIError(response, err)
+		return
+	}
+	raw, err := readBody(response, request, maxControlBodyBytes)
+	if err != nil {
+		writeAPIError(response, err)
+		return
+	}
+	if !utf8.Valid(raw) {
+		writeAPIError(response, fmt.Errorf("%w: request body is not valid UTF-8", ErrInvalidInput))
+		return
+	}
+	if err := validateJSONShape(raw); err != nil {
+		writeAPIError(response, fmt.Errorf("%w: %v", ErrInvalidInput, err))
+		return
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		writeAPIError(response, fmt.Errorf("%w: invalid JSON body", ErrInvalidInput))
+		return
+	}
+	var kind ObservationKind
+	if err := json.Unmarshal(fields["kind"], &kind); err != nil {
+		writeAPIError(response, fmt.Errorf("%w: observation kind is invalid", ErrInvalidInput))
+		return
+	}
+	required := []string{"kind", "releaseId"}
+	if kind == ObservationLoad {
+		required = []string{"kind", "releaseId", "durationMs"}
+	}
+	if _, err := requireExactObjectFields(raw, "observation", required); err != nil {
+		writeAPIError(response, fmt.Errorf("%w: %v", ErrInvalidInput, err))
+		return
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	var body observationBody
+	if err := decoder.Decode(&body); err != nil || requireJSONEOF(decoder) != nil {
+		writeAPIError(response, fmt.Errorf("%w: invalid JSON body", ErrInvalidInput))
+		return
+	}
+	created, err := h.service.RecordObservation(
+		request.Context(),
+		principal,
+		request.Header.Get("Idempotency-Key"),
+		body.Kind,
+		body.ReleaseID,
+		body.DurationMs,
+	)
+	if err != nil {
+		writeAPIError(response, err)
+		return
+	}
+	status := http.StatusOK
+	if created {
+		status = http.StatusCreated
+	}
+	writeJSON(response, status, map[string]any{"created": created})
+}
+
+func (h *HTTPHandler) operationSummary(response http.ResponseWriter, request *http.Request) {
+	principal, ok := h.authenticate(response, request)
+	if !ok {
+		return
+	}
+	if err := requireNoQuery(request); err != nil {
+		writeAPIError(response, err)
+		return
+	}
+	if err := requireEmptyBody(response, request); err != nil {
+		writeAPIError(response, err)
+		return
+	}
+	summary, err := h.service.OperationSummary(request.Context(), principal)
+	if err != nil {
+		writeAPIError(response, err)
+		return
+	}
+	writeJSON(response, http.StatusOK, map[string]any{"summary": summary})
 }
 
 func (h *HTTPHandler) authenticate(

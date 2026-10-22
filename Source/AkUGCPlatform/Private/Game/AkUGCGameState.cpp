@@ -18,6 +18,19 @@ void AAkUGCGameState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutL
     DOREPLIFETIME(AAkUGCGameState, ReplicatedBaseHealthMaximum);
     DOREPLIFETIME(AAkUGCGameState, ReplicatedActiveEnemyCount);
     DOREPLIFETIME(AAkUGCGameState, ReplicatedScoreSnapshot);
+    DOREPLIFETIME(AAkUGCGameState, ReplicatedPinnedReleaseId);
+    DOREPLIFETIME(AAkUGCGameState, ReplicatedPinnedContentHash);
+}
+
+void AAkUGCGameState::ProjectServerReleasePin(const FGuid& ReleaseId, const FString& ContentHash)
+{
+    if (!HasAuthority() || !ReleaseId.IsValid() || ContentHash.Len() != 64)
+    {
+        return;
+    }
+    ReplicatedPinnedReleaseId = ReleaseId.ToString(EGuidFormats::DigitsWithHyphensLower);
+    ReplicatedPinnedContentHash = ContentHash.ToLower();
+    ForceNetUpdate();
 }
 
 void AAkUGCGameState::ProjectRoomMembers(const TArray<FAkUGCRoomMember>& Members)

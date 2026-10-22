@@ -47,6 +47,8 @@ type MemoryStore struct {
 	transitions        []Transition
 	buildJobs          map[string]BuildJob
 	buildEvents        []BuildJobEvent
+	observations       []observationRecord
+	observationIndex   map[string]int
 }
 
 func NewMemoryStore() *MemoryStore {
@@ -57,6 +59,7 @@ func NewMemoryStore() *MemoryStore {
 		releases:           make(map[string]Release),
 		idempotency:        make(map[string]idempotencyRecord),
 		buildJobs:          make(map[string]BuildJob),
+		observationIndex:   make(map[string]int),
 	}
 }
 
@@ -779,4 +782,66 @@ func sameImmutableRelease(
 
 func timePointer(value time.Time) *time.Time {
 	return &value
+}
+
+func (s *MemoryStore) RecordObservation(
+	_ context.Context,
+	observation Observation,
+) (bool, error) {
+	if observation.Subject == "" || observation.IdempotencyKey == "" || observation.BodySHA256 == "" {
+		return false, fmt.Errorf("%w: observation identity is incomplete", ErrInvalidInput)
+	}
+	s.mutex.Lock()
+	defer s.mutex.Unlock()
+	if _, exists := s.releases[observation.ReleaseID]; !exists {
+		return false, ErrNotFound
+	}
+	key := observation.Subject + "\x00" + observation.IdempotencyKey
+	if index, exists := s.observationIndex[key]; exists {
+		if s.observations[index].BodySHA256 != observation.BodySHA256 {
+			return false, fmt.Errorf("%w: observation idempotency key was reused with different content", ErrConflict)
+		}
+		return false, nil
+	}
+	if len(s.observations) >= maxRuntimeObservations {
+		return false, fmt.Errorf("%w: runtime observation capacity is exhausted", ErrConflict)
+	}
+	var duration *int
+	if observation.DurationMs != nil {
+		value := *observation.DurationMs
+		duration = &value
+	}
+	s.observationIndex[key] = len(s.observations)
+	s.observations = append(s.observations, observationRecord{
+		Subject:        observation.Subject,
+		IdempotencyKey: observation.IdempotencyKey,
+		BodySHA256:     observation.BodySHA256,
+		Kind:           observation.Kind,
+		ReleaseID:      observation.ReleaseID,
+		DurationMs:     duration,
+	})
+	return true, nil
+}
+
+func (s *MemoryStore) OperationSummary(context.Context) (OperationSummary, error) {
+	s.mutex.RLock()
+	defer s.mutex.RUnlock()
+	owners := make([]string, 0, len(s.projects))
+	for _, project := range s.projects {
+		owners = append(owners, project.OwnerSubject)
+	}
+	releases := make([]releaseObservationInput, 0, len(s.releases))
+	for _, release := range s.releases {
+		build, exists := s.buildJobs[release.ReleaseID]
+		if !exists {
+			return OperationSummary{}, fmt.Errorf("%w: release build record is missing", ErrUnavailable)
+		}
+		releases = append(releases, releaseObservationInput{
+			Status:      release.Status,
+			BuildStatus: build.Status,
+			BuildError:  build.ErrorCode,
+		})
+	}
+	observations := append([]observationRecord(nil), s.observations...)
+	return summarizeOperations(owners, releases, observations), nil
 }
