@@ -8,7 +8,7 @@
 
 namespace
 {
-	void SecureReset(FString& Value)
+	void SecureResetObservationToken(FString& Value)
 	{
 		TArray<TCHAR>& Characters = Value.GetCharArray();
 		if (!Characters.IsEmpty())
@@ -432,7 +432,7 @@ void FAkUGCRuntimeObservation::TryReportPendingCrash()
 
 void FAkUGCRuntimeObservation::ResetToken()
 {
-	SecureReset(BearerToken);
+	SecureResetObservationToken(BearerToken);
 }
 
 FString FAkUGCRuntimeObservation::ActiveMarkerPath() const
