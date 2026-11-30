@@ -22,6 +22,13 @@ public:
     void SetRoomMemberId(int32 Id) { if (HasAuthority()) { RoomMemberId = Id; } }
     int32 GetRoomMemberId() const { return RoomMemberId; }
 
+    /** RTS/塔防俯视相机：把观察焦点平移到世界坐标（z 会被投影到地面）。 */
+    UFUNCTION(BlueprintCallable, Category = "AkUGC|Camera")
+    void FocusOverviewOn(const FVector& WorldLocation);
+    /** 立即把相机吸附到当前目标值，跳过平滑插值。 */
+    UFUNCTION(BlueprintCallable, Category = "AkUGC|Camera")
+    void SnapOverviewCamera();
+
     UFUNCTION(Exec)
     void HostRoom();
     UFUNCTION(Exec)
@@ -87,4 +94,24 @@ private:
     void ReturnOrLeave();
     void RejectMismatchedServerRelease();
     bool bServerReleasePinChecked = false;
+
+    /** 塔防俯视相机；本地控制器在 BeginPlay 创建并作为 view target。 */
+    UPROPERTY(Transient)
+    TObjectPtr<class ACameraActor> OverviewCamera;
+
+    // 相机目标状态（输入只改目标值，Tick 里平滑逼近，保证手感连续）
+    FVector OverviewFocus = FVector(-780.0, 0.0, 0.0);
+    float OverviewDistance = 5600.0f;
+    float OverviewYaw = 0.0f;
+
+    // 相机实际状态（插值后的当前值）
+    FVector CurrentOverviewFocus = FVector(-780.0, 0.0, 0.0);
+    float CurrentOverviewDistance = 5600.0f;
+    float CurrentOverviewYaw = 0.0f;
+
+    void UpdateOverviewCamera(float DeltaSeconds);
+    void ZoomOverview(float Steps);
+    void ZoomOverviewIn() { ZoomOverview(1.0f); }
+    void ZoomOverviewOut() { ZoomOverview(-1.0f); }
+    void ResetOverview();
 };

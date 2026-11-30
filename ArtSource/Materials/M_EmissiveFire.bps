@@ -1,0 +1,26 @@
+bps "1.4";
+
+// 敌人 / 刷怪点：热区自发光。参考图里敌人与篝火是全场唯一的高饱和暖色，
+// 这里保持 Unlit + 高亮，保证暗夜场景里的可读性。
+material M_EmissiveFire at "/Game/Art/Materials/M_EmissiveFire" {
+    defaults {
+        MaterialDomain = enum<EMaterialDomain>("MD_Surface");
+        BlendMode = enum<EBlendMode>("BLEND_Opaque");
+        ShadingModel = enum<EMaterialShadingModel>("MSM_Unlit");
+        TwoSided = false;
+    }
+
+    @group("Emission")
+    var FireColor: color = color(1.0, 0.38, 0.10, 1.0);
+    @group("Emission")
+    @slider(min: 0.0, max: 40.0)
+    var Intensity: float = 3.2;
+    @group("Emission")
+    var CoreColor: color = color(1.0, 0.82, 0.42, 1.0);
+
+    let Bright: float3 = Multiply(A: FireColor.rgb, B: Intensity);
+    let Core: float3 = Multiply(A: CoreColor.rgb, B: Multiply(A: Intensity, B: 0.55));
+    let Mix: float3 = LinearInterpolate(A: Bright, B: Core, Alpha: 0.35);
+
+    output emissiveColor = Mix;
+}

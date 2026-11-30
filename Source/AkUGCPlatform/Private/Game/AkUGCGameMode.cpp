@@ -69,14 +69,66 @@ bool AAkUGCGameMode::PrepareDefaultSoloProject(FString* OutError)
     FAkUGCProjectDocument Document;
     if (!FAkUGCOfficialPrefabCatalog::RegisterTowerDefense(Registry, OutError)
         || !FAkUGCTowerDefenseTemplate::CreateDefaultDocument(Registry, Document, OutError)) { return false; }
+    // 默认关卡 /Game/Maps/Phase0 的战场布局（厘米）：
+    //   主路沿 X 轴自西向东，主堡 K2_castle 位于 (8200, 0)，敌人从西端入口 (-7850, 0) 进场；
+    //   四座塔南北交替守在路侧：T1(-6200,-1750) T2(-3000,1750) T3(1200,-1800) T4(4600,1800)。
+    // 模板自带的 1500x1000 演示场地与关卡尺度不一致，这里按关卡重建进攻路线、塔位与出生点，
+    // 让白模玩法实体与美术布局处在同一坐标系。
     FAkUGCSceneDocument& Scene = Document.Scenes[0];
-    Scene.Entities.RemoveAll([](const FAkUGCEntityRecord& Entity) { return Entity.PrefabId == TEXT("official.tower.basic"); });
-    for (int32 Index = 0; Index < 2; ++Index)
+    Scene.Entities.RemoveAll([](const FAkUGCEntityRecord& Entity)
+    {
+        return Entity.PrefabId == TEXT("official.tower.basic")
+            || Entity.PrefabId == TEXT("official.gameplay.path_node")
+            || Entity.PrefabId == TEXT("official.environment.ground");
+    });
+
+    const FVector BaseLocation(8200.0, 0.0, 0.0);
+    const FVector GoalLocation(8000.0, 0.0, 0.0);
+    const FVector SpawnLocation(-7850.0, 0.0, 0.0);
+    for (FAkUGCEntityRecord& Entity : Scene.Entities)
+    {
+        if (Entity.PrefabId == TEXT("official.gameplay.base")) { Entity.Transform = FTransform(BaseLocation); }
+        else if (Entity.PrefabId == TEXT("official.gameplay.goal")) { Entity.Transform = FTransform(GoalLocation); }
+        else if (Entity.PrefabId == TEXT("official.gameplay.enemy_spawn")) { Entity.Transform = FTransform(SpawnLocation); }
+    }
+
+    // 进攻路线：沿主路面自西向东，Y 在路面宽度内小幅折返，形成可读的行军线。
+    const FVector PathPoints[] = {
+        FVector(-7850.0, 0.0, 0.0),
+        FVector(-6200.0, -350.0, 0.0),
+        FVector(-4600.0, 300.0, 0.0),
+        FVector(-3000.0, 450.0, 0.0),
+        FVector(-1200.0, -250.0, 0.0),
+        FVector(1200.0, -450.0, 0.0),
+        FVector(3200.0, 250.0, 0.0),
+        FVector(4600.0, 600.0, 0.0),
+        FVector(6600.0, 250.0, 0.0),
+        FVector(8000.0, 0.0, 0.0),
+    };
+    for (int32 Index = 0; Index < UE_ARRAY_COUNT(PathPoints); ++Index)
+    {
+        FAkUGCEntityRecord Node;
+        if (!Registry.CreateEntityRecord(TEXT("official.gameplay.path_node"), FGuid::NewGuid(),
+            FTransform(PathPoints[Index]), Node, OutError)) { return false; }
+        FAkUGCValue& Order = Node.Components[0].Properties.FindChecked(TEXT("order"));
+        Order.Type = EAkUGCValueType::Integer;
+        Order.IntegerValue = Index;
+        Scene.Entities.Add(MoveTemp(Node));
+    }
+
+    // 塔位与四座美术塔一一对应，射程覆盖主路。
+    const FVector SlotLocations[] = {
+        FVector(-6200.0, -1750.0, 0.0),
+        FVector(-3000.0, 1750.0, 0.0),
+        FVector(1200.0, -1800.0, 0.0),
+        FVector(4600.0, 1800.0, 0.0),
+    };
+    for (int32 Index = 0; Index < UE_ARRAY_COUNT(SlotLocations); ++Index)
     {
         FAkUGCEntityRecord Slot;
         if (!Registry.CreateEntityRecord(TEXT("official.gameplay.tower_slot"), FGuid(0xB0700001 + Index, 0, 0, 0),
-            FTransform(FVector(Index == 0 ? 650.0 : 1100.0, Index == 0 ? 150.0 : -150.0, 0.0)), Slot, OutError)) { return false; }
-        Scene.Entities.Add(Slot);
+            FTransform(SlotLocations[Index]), Slot, OutError)) { return false; }
+        Scene.Entities.Add(MoveTemp(Slot));
     }
     return bRoomMode ? PrepareRoomProject(Document, OutError) : PrepareSoloProject(Document, OutError);
 }

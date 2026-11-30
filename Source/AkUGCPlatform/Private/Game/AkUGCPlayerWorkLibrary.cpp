@@ -309,6 +309,10 @@ void AAkUGCPlayerController::RejectMismatchedServerRelease()
 void AAkUGCPlayerController::Tick(float DeltaSeconds)
 {
     Super::Tick(DeltaSeconds);
+    if (IsLocalController())
+    {
+        UpdateOverviewCamera(DeltaSeconds);
+    }
     RejectMismatchedServerRelease();
     if (RuntimeObservation)
     {

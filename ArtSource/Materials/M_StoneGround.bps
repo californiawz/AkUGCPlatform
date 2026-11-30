@@ -1,0 +1,51 @@
+bps "1.4";
+
+// 地面：参考图的暗夜草坪色调 —— 单块大平面，无贴图，靠世界坐标做有机斑驳。
+// 资产名沿用 M_StoneGround（AkUGCRuntimeEntityActor::ResolvePrefabMaterial 按此路径加载），
+// 语义已从「石头地面」改为「草地地面」。
+material M_StoneGround at "/Game/Art/Materials/M_StoneGround" {
+    defaults {
+        MaterialDomain = enum<EMaterialDomain>("MD_Surface");
+        BlendMode = enum<EBlendMode>("BLEND_Opaque");
+        ShadingModel = enum<EMaterialShadingModel>("MSM_DefaultLit");
+        TwoSided = false;
+    }
+
+    @group("Palette")
+    var GrassDark: color = color(0.042, 0.108, 0.032, 1.0);
+    @group("Palette")
+    var GrassLight: color = color(0.078, 0.170, 0.052, 1.0);
+
+    @group("Pattern")
+    @slider(min: 0.0005, max: 0.02)
+    var PatchScale: float = 0.0035;
+    @group("Pattern")
+    @slider(min: 0.0, max: 1.0)
+    var PatchContrast: float = 0.65;
+
+    @group("Surface")
+    @slider(min: 0.0, max: 1.0)
+    var Roughness: float = 0.9;
+    @group("Surface")
+    @slider(min: 0.0, max: 0.4)
+    var SpecularScale: float = 0.08;
+
+    // 世界坐标 -> 两向正弦乘积 -> 有机斑块（避免依赖缺失的贴图资产）
+    let WorldPos: float3 = WorldPosition();
+    let SX: float = Sine(Input: Multiply(A: WorldPos.x, B: PatchScale));
+    let SY: float = Sine(Input: Multiply(A: WorldPos.y, B: PatchScale));
+    let Product: float = Multiply(A: SX, B: SY);
+    let Shifted: float = Add(A: Multiply(A: Product, B: 0.5), B: 0.5);
+    let Ranged: float = Add(
+        A: Multiply(A: Shifted, B: PatchContrast),
+        B: Multiply(A: 1.0, B: 0.5)
+    );
+    let Mask: float = Clamp(Input: Ranged, Min: 0.0, Max: 1.0);
+
+    let Albedo: float3 = LinearInterpolate(A: GrassDark.rgb, B: GrassLight.rgb, Alpha: Mask);
+
+    output baseColor = Albedo;
+    output roughness = Roughness;
+    output metallic = 0.0;
+    output specular = SpecularScale;
+}

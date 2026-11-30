@@ -207,7 +207,7 @@ TArray<FAkUGCPrefabDefinition> FAkUGCOfficialPrefabCatalog::BuildTowerDefenseDef
         AddComponent(Definition, TEXT("tower_defense.tower"));
         AddProperty(Definition, TEXT("core.team"), TEXT("teamId"), EAkUGCValueType::Integer, IntegerValue(1), false, 0.0, 16.0);
         AddProperty(Definition, TEXT("tower_defense.tower"), TEXT("attackDamage"), EAkUGCValueType::Number, NumberValue(25.0), true, 0.0, 100000.0);
-        AddProperty(Definition, TEXT("tower_defense.tower"), TEXT("attackRange"), EAkUGCValueType::Number, NumberValue(800.0), true, 10.0, 10000.0);
+        AddProperty(Definition, TEXT("tower_defense.tower"), TEXT("attackRange"), EAkUGCValueType::Number, NumberValue(2000.0), true, 10.0, 10000.0);
         AddProperty(Definition, TEXT("tower_defense.tower"), TEXT("attackInterval"), EAkUGCValueType::Number, NumberValue(1.0), true, 0.05, 60.0);
         Definitions.Add(MoveTemp(Definition));
     }

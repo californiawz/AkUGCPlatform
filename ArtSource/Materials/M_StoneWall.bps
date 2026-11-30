@@ -1,0 +1,49 @@
+bps "1.4";
+
+// 墙体 / 基地 / 终点 / 塔：暖灰石材。参考图里建筑在暖光下偏米黄，阴影侧偏冷蓝。
+// 无贴图：靠世界坐标竖向渐变 + 轻微斑驳，保证远处建筑不会变成纯黑方块。
+material M_StoneWall at "/Game/Art/Materials/M_StoneWall" {
+    defaults {
+        MaterialDomain = enum<EMaterialDomain>("MD_Surface");
+        BlendMode = enum<EBlendMode>("BLEND_Opaque");
+        ShadingModel = enum<EMaterialShadingModel>("MSM_DefaultLit");
+        TwoSided = false;
+    }
+
+    @group("Palette")
+    var StoneBase: color = color(0.128, 0.116, 0.098, 1.0);
+    @group("Palette")
+    var StoneWarm: color = color(0.196, 0.166, 0.128, 1.0);
+
+    @group("Pattern")
+    @slider(min: 0.001, max: 0.03)
+    var PatchScale: float = 0.008;
+    @group("Pattern")
+    @slider(min: 0.0, max: 1.0)
+    var PatchContrast: float = 0.5;
+
+    @group("Surface")
+    @slider(min: 0.0, max: 1.0)
+    var Roughness: float = 0.85;
+    @group("Surface")
+    @slider(min: 0.0, max: 0.4)
+    var SpecularScale: float = 0.12;
+
+    let WorldPos: float3 = WorldPosition();
+    let SX: float = Sine(Input: Multiply(A: WorldPos.x, B: PatchScale));
+    let SZ: float = Sine(Input: Multiply(A: WorldPos.z, B: PatchScale));
+    let Product: float = Multiply(A: SX, B: SZ);
+    let Shifted: float = Add(A: Multiply(A: Product, B: 0.5), B: 0.5);
+    let Mask: float = Clamp(
+        Input: Add(A: Multiply(A: Shifted, B: PatchContrast), B: 0.5),
+        Min: 0.0,
+        Max: 1.0
+    );
+
+    let Albedo: float3 = LinearInterpolate(A: StoneBase.rgb, B: StoneWarm.rgb, Alpha: Mask);
+
+    output baseColor = Albedo;
+    output roughness = Roughness;
+    output metallic = 0.0;
+    output specular = SpecularScale;
+}

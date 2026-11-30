@@ -5,7 +5,9 @@
 #include "Release/AkUGCRuntimeObservation.h"
 
 #include "Camera/CameraActor.h"
+#include "Camera/CameraComponent.h"
 #include "Components/InputComponent.h"
+#include "Components/SceneComponent.h"
 #include "Engine/World.h"
 #include "Game/AkUGCGameMode.h"
 #include "InputCoreTypes.h"
@@ -14,6 +16,30 @@
 #include "Kismet/GameplayStatics.h"
 #include "Net/UnrealNetwork.h"
 #include "Release/AkUGCPlayerRegistryState.h"
+
+namespace
+{
+    // 塔防俯视相机的可调范围：距离决定高度，同时驱动俯角。
+    constexpr float AkOverviewMinDistance = 2400.0f;
+    constexpr float AkOverviewMaxDistance = 13000.0f;
+    constexpr float AkOverviewFlatPitch = -34.0f;
+    constexpr float AkOverviewSteepPitch = -78.0f;
+    constexpr float AkOverviewBounds = 12000.0f;
+    constexpr float AkOverviewPanSpeed = 2600.0f;
+    constexpr float AkOverviewPanBoost = 2.4f;
+    constexpr float AkOverviewRotateSpeed = 95.0f;
+    constexpr float AkOverviewFocusSmoothing = 9.0f;
+    constexpr float AkOverviewZoomSmoothing = 8.0f;
+    constexpr float AkOverviewYawSmoothing = 11.0f;
+
+    /** 拉近看局部时角度更平，拉远看全局时更俯视，避免远处穿帮和近处眩晕。 */
+    float AkOverviewPitchForDistance(float Distance)
+    {
+        const float Alpha = FMath::Clamp(
+            (Distance - AkOverviewMinDistance) / (AkOverviewMaxDistance - AkOverviewMinDistance), 0.0f, 1.0f);
+        return FMath::Lerp(AkOverviewFlatPitch, AkOverviewSteepPitch, Alpha);
+    }
+}
 
 AAkUGCPlayerController::AAkUGCPlayerController()
 {
@@ -44,6 +70,11 @@ void AAkUGCPlayerController::SetupInputComponent()
         InputComponent->BindKey(EKeys::F6, IE_Pressed, this, &AAkUGCPlayerController::HostRoom);
         InputComponent->BindKey(EKeys::F7, IE_Pressed, this, &AAkUGCPlayerController::NextWork);
         InputComponent->BindKey(EKeys::F8, IE_Pressed, this, &AAkUGCPlayerController::PlaySelectedWork);
+
+        // 俯视相机：滚轮缩放、Home 复位；WASD/方向键平移、Q/E 旋转、右键拖拽都在 Tick 中逐帧读取。
+        InputComponent->BindKey(EKeys::MouseScrollUp, IE_Pressed, this, &AAkUGCPlayerController::ZoomOverviewIn);
+        InputComponent->BindKey(EKeys::MouseScrollDown, IE_Pressed, this, &AAkUGCPlayerController::ZoomOverviewOut);
+        InputComponent->BindKey(EKeys::Home, IE_Pressed, this, &AAkUGCPlayerController::ResetOverview);
     }
 }
 
@@ -67,12 +98,29 @@ void AAkUGCPlayerController::BeginPlay()
     }
     if (IsLocalController() && GetWorld()->GetNetMode() != NM_DedicatedServer)
     {
-        ACameraActor* Camera = GetWorld()->SpawnActor<ACameraActor>();
+        FActorSpawnParameters SpawnParameters;
+        SpawnParameters.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+        ACameraActor* Camera = GetWorld()->SpawnActor<ACameraActor>(
+            ACameraActor::StaticClass(), FTransform::Identity, SpawnParameters);
         if (Camera)
         {
-            Camera->SetActorLocation(FVector(750.0, 0.0, 1800.0));
-            Camera->SetActorRotation(FRotator(-90.0, 0.0, 0.0));
+            OverviewCamera = Camera;
+            // 运行时每帧改写位置，必须可移动。
+            if (USceneComponent* RootScene = Camera->GetRootComponent())
+            {
+                RootScene->SetMobility(EComponentMobility::Movable);
+            }
+            if (UCameraComponent* CameraComponent = Camera->GetCameraComponent())
+            {
+                CameraComponent->SetMobility(EComponentMobility::Movable);
+                CameraComponent->SetFieldOfView(75.0f);
+            }
+            // 初始机位与原来写死的 (-4000,0,4600) / pitch -55 等价：
+            // 焦点 (-780,0,0)、距离 5600、yaw 0；之后由玩家自由平移缩放。
+            SnapOverviewCamera();
             SetViewTarget(Camera);
+            UE_LOG(LogTemp, Log, TEXT("[AkUGCamera] Overview camera ready Focus=%s Distance=%.0f Yaw=%.0f Location=%s"),
+                *OverviewFocus.ToString(), OverviewDistance, OverviewYaw, *Camera->GetActorLocation().ToString());
         }
     }
 }
@@ -180,4 +228,111 @@ void AAkUGCPlayerController::ReturnSolo()
     AAkUGCGameMode* Mode = GetWorld()->GetAuthGameMode<AAkUGCGameMode>();
     FString Error;
     if (Mode && !Mode->ReturnToPreparation(&Error)) { UE_LOG(LogTemp, Warning, TEXT("Return solo rejected: %s"), *Error); }
+}
+
+void AAkUGCPlayerController::SnapOverviewCamera()
+{
+    CurrentOverviewFocus = OverviewFocus;
+    CurrentOverviewDistance = OverviewDistance;
+    CurrentOverviewYaw = OverviewYaw;
+    if (!OverviewCamera)
+    {
+        return;
+    }
+    const FRotator Rotation(AkOverviewPitchForDistance(CurrentOverviewDistance), CurrentOverviewYaw, 0.0f);
+    OverviewCamera->SetActorLocationAndRotation(
+        CurrentOverviewFocus - Rotation.Vector() * CurrentOverviewDistance, Rotation);
+}
+
+void AAkUGCPlayerController::FocusOverviewOn(const FVector& WorldLocation)
+{
+    OverviewFocus = FVector(
+        FMath::Clamp(WorldLocation.X, -AkOverviewBounds, AkOverviewBounds),
+        FMath::Clamp(WorldLocation.Y, -AkOverviewBounds, AkOverviewBounds),
+        0.0f);
+}
+
+void AAkUGCPlayerController::ZoomOverview(float Steps)
+{
+    OverviewDistance = FMath::Clamp(
+        OverviewDistance * FMath::Pow(0.88f, Steps), AkOverviewMinDistance, AkOverviewMaxDistance);
+    UE_LOG(LogTemp, Verbose, TEXT("[AkUGCamera] Zoom target Distance=%.0f"), OverviewDistance);
+}
+
+void AAkUGCPlayerController::UpdateOverviewCamera(float DeltaSeconds)
+{
+    if (!OverviewCamera)
+    {
+        return;
+    }
+
+    // 键盘平移（相对相机朝向），Shift 加速；拉远时移动更快，维持屏幕上的移动速度一致。
+    FVector2D PanInput = FVector2D::ZeroVector;
+    if (IsInputKeyDown(EKeys::W) || IsInputKeyDown(EKeys::Up)) { PanInput.Y += 1.0; }
+    if (IsInputKeyDown(EKeys::S) || IsInputKeyDown(EKeys::Down)) { PanInput.Y -= 1.0; }
+    if (IsInputKeyDown(EKeys::D) || IsInputKeyDown(EKeys::Right)) { PanInput.X += 1.0; }
+    if (IsInputKeyDown(EKeys::A) || IsInputKeyDown(EKeys::Left)) { PanInput.X -= 1.0; }
+
+    const FRotator YawRotation(0.0f, CurrentOverviewYaw, 0.0f);
+    const FVector Forward = YawRotation.Vector();
+    const FVector Right = FRotationMatrix(YawRotation).GetUnitAxis(EAxis::Y);
+
+    if (!PanInput.IsNearlyZero())
+    {
+        PanInput.Normalize();
+        float PanSpeed = AkOverviewPanSpeed * FMath::Max(CurrentOverviewDistance / 5600.0f, 0.35f);
+        if (IsInputKeyDown(EKeys::LeftShift) || IsInputKeyDown(EKeys::RightShift))
+        {
+            PanSpeed *= AkOverviewPanBoost;
+        }
+        OverviewFocus += (Forward * PanInput.Y + Right * PanInput.X) * PanSpeed * DeltaSeconds;
+    }
+
+    // 按住右键拖拽平移：位移按当前距离换算，拖到哪看到哪。
+    if (IsInputKeyDown(EKeys::RightMouseButton))
+    {
+        float MouseDeltaX = 0.0f;
+        float MouseDeltaY = 0.0f;
+        GetInputMouseDelta(MouseDeltaX, MouseDeltaY);
+        if (!FMath::IsNearlyZero(MouseDeltaX) || !FMath::IsNearlyZero(MouseDeltaY))
+        {
+            const float DragScale = CurrentOverviewDistance * 0.0018f;
+            OverviewFocus += Right * (-MouseDeltaX * DragScale) + Forward * (MouseDeltaY * DragScale);
+        }
+    }
+
+    // Q/E 绕焦点旋转。
+    if (IsInputKeyDown(EKeys::Q)) { OverviewYaw -= AkOverviewRotateSpeed * DeltaSeconds; }
+    if (IsInputKeyDown(EKeys::E)) { OverviewYaw += AkOverviewRotateSpeed * DeltaSeconds; }
+
+    const bool bCameraInput = !PanInput.IsNearlyZero()
+        || IsInputKeyDown(EKeys::RightMouseButton)
+        || IsInputKeyDown(EKeys::Q)
+        || IsInputKeyDown(EKeys::E);
+
+    OverviewFocus.X = FMath::Clamp(OverviewFocus.X, -AkOverviewBounds, AkOverviewBounds);
+    OverviewFocus.Y = FMath::Clamp(OverviewFocus.Y, -AkOverviewBounds, AkOverviewBounds);
+    OverviewFocus.Z = 0.0f;
+
+    CurrentOverviewFocus = FMath::VInterpTo(CurrentOverviewFocus, OverviewFocus, DeltaSeconds, AkOverviewFocusSmoothing);
+    CurrentOverviewDistance = FMath::FInterpTo(CurrentOverviewDistance, OverviewDistance, DeltaSeconds, AkOverviewZoomSmoothing);
+    CurrentOverviewYaw = FMath::FInterpTo(CurrentOverviewYaw, OverviewYaw, DeltaSeconds, AkOverviewYawSmoothing);
+
+    const FRotator Rotation(AkOverviewPitchForDistance(CurrentOverviewDistance), CurrentOverviewYaw, 0.0f);
+    OverviewCamera->SetActorLocationAndRotation(
+        CurrentOverviewFocus - Rotation.Vector() * CurrentOverviewDistance, Rotation);
+    if (bCameraInput)
+    {
+        // Verbose：默认不输出，排查相机手感时用来读取真实机位。
+        UE_LOG(LogTemp, Verbose, TEXT("[AkUGCamera] Input Focus=%s Distance=%.0f Yaw=%.0f Location=%s"),
+            *CurrentOverviewFocus.ToString(), CurrentOverviewDistance, CurrentOverviewYaw,
+            *OverviewCamera->GetActorLocation().ToString());
+    }
+}
+
+void AAkUGCPlayerController::ResetOverview()
+{
+    OverviewFocus = FVector(-780.0, 0.0, 0.0);
+    OverviewDistance = 5600.0f;
+    OverviewYaw = 0.0f;
 }

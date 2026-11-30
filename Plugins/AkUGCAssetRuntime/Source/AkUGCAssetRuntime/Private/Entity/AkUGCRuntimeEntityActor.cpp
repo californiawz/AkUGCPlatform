@@ -2,6 +2,7 @@
 
 #include "Components/SceneComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "Materials/MaterialInterface.h"
 #include "Net/UnrealNetwork.h"
 #include "Engine/StaticMesh.h"
 #include "Prefab/AkUGCOfficialPrefabCatalog.h"
@@ -13,6 +14,37 @@
 #include "Engine/Texture2D.h"
 #include "UObject/ConstructorHelpers.h"
 #endif
+
+namespace
+{
+#if !UE_SERVER
+    // Stylised art materials resolved by official Prefab type. Paths must stay in
+    // sync with Content/Art/Materials; a missing asset silently keeps the engine
+    // default material so the visual layer never fails the scene.
+    UMaterialInterface* ResolvePrefabMaterial(FName PrefabId)
+    {
+        const TCHAR* Path = nullptr;
+        if (PrefabId == TEXT("official.environment.ground"))
+        { Path = TEXT("/Game/Art/Materials/M_StoneGround.M_StoneGround"); }
+        else if (PrefabId == TEXT("official.environment.wall") || PrefabId == TEXT("official.gameplay.base")
+            || PrefabId == TEXT("official.gameplay.goal") || PrefabId == TEXT("official.tower.basic"))
+        { Path = TEXT("/Game/Art/Materials/M_StoneWall.M_StoneWall"); }
+        else if (PrefabId == TEXT("official.unit.basic_enemy") || PrefabId == TEXT("official.gameplay.enemy_spawn"))
+        { Path = TEXT("/Game/Art/Materials/M_EmissiveFire.M_EmissiveFire"); }
+        // Path nodes sit at ground level; keeping the default material avoids
+        // z-fighting with the ground plane.
+        if (!Path) { return nullptr; }
+
+        static TMap<FString, TWeakObjectPtr<UMaterialInterface>> Cache;
+        const FString Key(Path);
+        if (const TWeakObjectPtr<UMaterialInterface>* Cached = Cache.Find(Key))
+        { if (UMaterialInterface* Material = Cached->Get()) { return Material; } }
+        UMaterialInterface* Loaded = Cast<UMaterialInterface>(StaticLoadObject(UMaterialInterface::StaticClass(), nullptr, Path));
+        Cache.Add(Key, Loaded);
+        return Loaded;
+    }
+#endif
+}
 
 AAkUGCRuntimeEntityActor::AAkUGCRuntimeEntityActor()
 {
@@ -44,6 +76,12 @@ AAkUGCRuntimeEntityActor::AAkUGCRuntimeEntityActor()
 void AAkUGCRuntimeEntityActor::SetVisualMesh(UStaticMesh* Mesh)
 {
     VisualMesh->SetStaticMesh(Mesh);
+#if !UE_SERVER
+    if (UMaterialInterface* Material = ResolvePrefabMaterial(PrefabId))
+    {
+        VisualMesh->SetMaterial(0, Material);
+    }
+#endif
 #if WITH_EDITORONLY_DATA
     if (EditorSprite)
     {

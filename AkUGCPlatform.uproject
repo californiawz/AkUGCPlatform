@@ -1,80 +1,75 @@
 {
-    "FileVersion":  3,
-    "Category":  "Games",
-    "Description":  "AkStudio UGC creation and runtime platform",
-    "Modules":  [
-                    {
-                        "Name":  "AkUGCPlatform",
-                        "Type":  "Runtime",
-                        "LoadingPhase":  "Default"
-                    }
-                ],
-    "Plugins":  [
-                    {
-                        "Name":  "AkUGCCore",
-                        "Enabled":  true
-                    },
-                    {
-                        "Name":  "AkUGCAssetRuntime",
-                        "Enabled":  true
-                    },
-                    {
-                        "Name":  "AkUGCEditor",
-                        "Enabled":  true,
-                        "TargetAllowList":  [
-                                                "Editor"
-                                            ]
-                    },
-                    {
-                        "Name":  "slua_unreal",
-                        "Enabled":  true
-                    },
-                    {
-                        "Name":  "AkLuaRuntime",
-                        "Enabled":  true
-                    },
-                    {
-                        "Name":  "AkUGCSandbox",
-                        "Enabled":  true
-                    },
-                    {
-                        "Name":  "PythonScriptPlugin",
-                        "Enabled":  true,
-                        "TargetAllowList":  [
-                                                "Editor"
-                                            ]
-                    },
-                    {
-                        "Name":  "EditorScriptingUtilities",
-                        "Enabled":  true,
-                        "TargetAllowList":  [
-                                                "Editor"
-                                            ]
-                    },
-                    {
-                        "Name":  "AndroidFileServer",
-                        "Enabled":  false
-                    },
-                    {
-                        "Name":  "Landmass",
-                        "Enabled":  false
-                    },
-                    {
-                        "Name":  "AGAUEPlugin",
-                        "Enabled":  true
-                    },
-                    {
-                        "Name":  "UnrealWorker",
-                        "Enabled":  true
-                    },
-                    {
-                        "Name":  "BlueprintLisp",
-                        "Enabled":  true
-                    },
-                    {
-                        "Name":  "SparkPuerts",
-                        "Enabled":  true
-                    }
-                ],
-    "EngineAssociation":  "{F0A09192-4D34-0A05-DA81-0B8CE24F0D08}"
+	"FileVersion": 3,
+	"EngineAssociation": "{F0A09192-4D34-0A05-DA81-0B8CE24F0D08}",
+	"Category": "Games",
+	"Description": "AkStudio UGC creation and runtime platform",
+	"Modules": [
+		{
+			"Name": "AkUGCPlatform",
+			"Type": "Runtime",
+			"LoadingPhase": "Default"
+		}
+	],
+	"Plugins": [
+		{
+			"Name": "AkUGCCore",
+			"Enabled": true
+		},
+		{
+			"Name": "AkUGCAssetRuntime",
+			"Enabled": true
+		},
+		{
+			"Name": "AkUGCEditor",
+			"Enabled": true,
+			"TargetAllowList": [
+				"Editor"
+			]
+		},
+		{
+			"Name": "slua_unreal",
+			"Enabled": true
+		},
+		{
+			"Name": "AkLuaRuntime",
+			"Enabled": true
+		},
+		{
+			"Name": "AkUGCSandbox",
+			"Enabled": true
+		},
+		{
+			"Name": "PythonScriptPlugin",
+			"Enabled": true,
+			"TargetAllowList": [
+				"Editor"
+			]
+		},
+		{
+			"Name": "EditorScriptingUtilities",
+			"Enabled": true,
+			"TargetAllowList": [
+				"Editor"
+			]
+		},
+		{
+			"Name": "AndroidFileServer",
+			"Enabled": false
+		},
+		{
+			"Name": "Landmass",
+			"Enabled": false
+		},
+		{
+			"Name": "AGAUEPlugin",
+			"Enabled": true,
+			"SupportedTargetPlatforms": [
+				"Win64"
+			]
+		},
+		{
+			"Name": "SparkPuerts",
+			"Enabled": true
+		}
+	]
 }
