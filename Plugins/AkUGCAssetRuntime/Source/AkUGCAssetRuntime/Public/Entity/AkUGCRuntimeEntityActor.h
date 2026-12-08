@@ -5,6 +5,7 @@
 
 class UBillboardComponent;
 class USceneComponent;
+class USkeletalMeshComponent;
 class UStaticMesh;
 class UStaticMeshComponent;
 
@@ -29,12 +30,23 @@ public:
 
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
     virtual void BeginPlay() override;
+    virtual void Tick(float DeltaSeconds) override;
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC")
     TObjectPtr<USceneComponent> SceneRoot;
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC")
     TObjectPtr<UStaticMeshComponent> VisualMesh;
+
+    // 优先显示带骨骼动画的授权 WoW Gnoll；缺失时依次回退到 Fab 角色和程序化占位造型。
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC")
+    TObjectPtr<USkeletalMeshComponent> AnimatedUnit;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC")
+    TObjectPtr<UStaticMeshComponent> UnitBody;
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC")
+    TObjectPtr<UStaticMeshComponent> UnitHead;
 
 #if WITH_EDITORONLY_DATA
     UPROPERTY(Transient)
@@ -43,6 +55,10 @@ public:
 
 private:
     friend class FAkUGCReplicatedPrefabVisualTest;
+
+    // 应用官方敌兵的可辨认单位造型（躯干 + 头部），仅本地表现层使用。
+    void ApplyUnitVisual();
+    FVector LastUnitVisualLocation = FVector::ZeroVector;
 
     UFUNCTION()
     void OnRep_PrefabId();

@@ -1,0 +1,16 @@
+bps "1.4";
+material M_OrcCanvas at "/Game/WoWAuthorized/OrcCitadel/M_OrcCanvas" {
+ defaults {
+  MaterialDomain = enum<EMaterialDomain>("MD_Surface");
+  BlendMode = enum<EBlendMode>("BLEND_Masked");
+  ShadingModel = enum<EMaterialShadingModel>("MSM_DefaultLit");
+  TwoSided = false;
+  OpacityMaskClipValue = 0.33;
+ }
+ var CanvasTexture: texture2D = asset<Texture2D>("/Game/WoWAuthorized/OrcCitadel/128735");
+ let Canvas = TextureSample(Texture: CanvasTexture);
+ output baseColor = Canvas.rgb;
+ output opacityMask = Canvas.a;
+ output roughness = 0.9;
+ output specular = 0.15;
+}

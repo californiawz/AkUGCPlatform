@@ -932,6 +932,30 @@ FAkUGCValidationResult FAkUGCDocumentValidator::Validate(
                     WavePath + TEXT(".spawnPointEntityId"),
                     TEXT("Wave Spawn Point must reference official.gameplay.enemy_spawn."));
             }
+            // 多出生点（四面来敌）：每个都必须存在、是出生点，且数组内不重复。
+            // 注意：SpawnPointEntityId 是兼容旧文档的单值字段，与数组首元素相同属于正常情况。
+            TSet<FGuid> WaveSpawnIds;
+            for (int32 SpawnIndex = 0; SpawnIndex < Wave.SpawnPointEntityIds.Num(); ++SpawnIndex)
+            {
+                const FGuid& SpawnId = Wave.SpawnPointEntityIds[SpawnIndex];
+                const FString SpawnPath = FString::Printf(TEXT("%s.spawnPointEntityIds[%d]"), *WavePath, SpawnIndex);
+                if (!SpawnId.IsValid() || !SceneEntityIds.Contains(SpawnId))
+                {
+                    Result.AddError(SpawnPath, TEXT("Wave Spawn Point must exist in the same scene."));
+                }
+                else if (PrefabIdByEntityId.FindRef(SpawnId) != TEXT("official.gameplay.enemy_spawn"))
+                {
+                    Result.AddError(SpawnPath, TEXT("Wave Spawn Point must reference official.gameplay.enemy_spawn."));
+                }
+                else if (WaveSpawnIds.Contains(SpawnId))
+                {
+                    Result.AddError(SpawnPath, TEXT("Wave Spawn Points must be unique within a wave."));
+                }
+                else
+                {
+                    WaveSpawnIds.Add(SpawnId);
+                }
+            }
             if (!FMath::IsFinite(Wave.StartDelaySeconds)
                 || Wave.StartDelaySeconds < 0.0
                 || Wave.StartDelaySeconds > AkUGCTowerDefenseRulesetLimits::MaxStartDelaySeconds)

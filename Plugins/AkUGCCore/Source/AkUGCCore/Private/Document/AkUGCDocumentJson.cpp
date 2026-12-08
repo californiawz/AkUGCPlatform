@@ -226,6 +226,7 @@ namespace
         const TSet<FString> WaveFields = {
             TEXT("waveId"),
             TEXT("spawnPointEntityId"),
+            TEXT("spawnPointEntityIds"),
             TEXT("startDelaySeconds")};
 
         for (int32 SceneIndex = 0; SceneIndex < Scenes->Num(); ++SceneIndex)
@@ -314,6 +315,30 @@ namespace
                 {
                     OutError = WavePath + TEXT(".spawnPointEntityId: Field must be a GUID string.");
                     return false;
+                }
+                // 可选的多出生点数组；缺省表示单出生点波次。
+                const TArray<TSharedPtr<FJsonValue>>* SpawnIds = nullptr;
+                if (Wave->HasField(TEXT("spawnPointEntityIds")))
+                {
+                    if (!Wave->TryGetArrayField(TEXT("spawnPointEntityIds"), SpawnIds) || !SpawnIds || SpawnIds->Num() > 8)
+                    {
+                        OutError = WavePath + TEXT(".spawnPointEntityIds: Field must be an array of at most 8 GUIDs.");
+                        return false;
+                    }
+                    for (int32 SpawnIndex = 0; SpawnIndex < SpawnIds->Num(); ++SpawnIndex)
+                    {
+                        FGuid ParsedSpawnId;
+                        if (!(*SpawnIds)[SpawnIndex].IsValid()
+                            || (*SpawnIds)[SpawnIndex]->Type != EJson::String
+                            || !FGuid::Parse((*SpawnIds)[SpawnIndex]->AsString(), ParsedSpawnId))
+                        {
+                            OutError = FString::Printf(
+                                TEXT("%s.spawnPointEntityIds[%d]: Field must be a GUID string."),
+                                *WavePath,
+                                SpawnIndex);
+                            return false;
+                        }
+                    }
                 }
                 double StartDelaySeconds = 0.0;
                 if (!Wave->TryGetNumberField(TEXT("startDelaySeconds"), StartDelaySeconds)

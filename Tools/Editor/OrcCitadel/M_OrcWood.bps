@@ -1,0 +1,9 @@
+bps "1.4";
+material M_OrcWood at "/Game/WoWAuthorized/OrcCitadel/M_OrcWood" {
+ defaults { BlendMode = enum<EBlendMode>("BLEND_Opaque"); ShadingModel = enum<EMaterialShadingModel>("MSM_DefaultLit"); }
+ var SurfaceTexture: texture2D = asset<Texture2D>("/Game/WoWAuthorized/OrcCitadel/129354");
+ let Surface = TextureSample(Texture: SurfaceTexture);
+ output baseColor = Surface.rgb;
+ output roughness = 0.95;
+ output specular = 0.1;
+}

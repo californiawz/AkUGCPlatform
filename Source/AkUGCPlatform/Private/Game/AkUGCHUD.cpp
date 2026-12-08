@@ -6,6 +6,8 @@
 #include "Engine/GameViewportClient.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
+#include "Game/AkUGCGreyValleyLayout.h"
+#include "Game/AkUGCOrcCitadelLayout.h"
 #include "Game/AkUGCPlayerController.h"
 
 FString AAkUGCHUD::FormatSettlement(const FAkUGCTowerDefenseScoreSnapshot& Score)
@@ -31,7 +33,11 @@ void AAkUGCHUD::DrawHUD()
     UFont* Font = GEngine ? GEngine->GetSmallFont() : nullptr;
     DrawRect(FLinearColor(0.025f, 0.045f, 0.07f, 0.92f), 16.0f, 16.0f, Width, 174.0f);
     DrawRect(FLinearColor(0.0f, 0.7f, 0.65f), 16.0f, 16.0f, 4.0f, 174.0f);
-    DrawText(TEXT("AKUGC  /  CO-OP TOWER DEFENSE"), FLinearColor(0.3f, 0.95f, 0.85f), 30.0f, 27.0f, Font, 1.15f);
+    const bool bGreyValley = AkUGCGreyValley::IsGreyValleyMap(GetWorld());
+    const bool bOrcCitadel = AkUGCorcCitadel::IsOrcCitadelMap(GetWorld());
+    DrawText(bOrcCitadel ? TEXT("AKUGC  /  ORC CITADEL DEFENSE")
+        : (bGreyValley ? TEXT("AKUGC  /  GREY VALLEY PASS") : TEXT("AKUGC  /  CO-OP TOWER DEFENSE")),
+        FLinearColor(0.3f, 0.95f, 0.85f), 30.0f, 27.0f, Font, 1.15f);
     DrawText(FString::Printf(TEXT("WAVE %d / %d   |   ACTIVE ENEMIES %d"),
         Wave.CurrentWaveIndex >= 0 ? Wave.CurrentWaveIndex + 1 : 0, Wave.TotalWaveCount, State->GetActiveEnemyCount()),
         FLinearColor::White, 30.0f, 57.0f, Font);
@@ -43,7 +49,8 @@ void AAkUGCHUD::DrawHUD()
     DrawRect(FLinearColor(0.0f, 0.75f, 0.6f), 30.0f, 106.0f, (Width - 28.0f) * HealthRatio, 7.0f);
     DrawText(FString::Printf(TEXT("RESOURCES %d    TEAM SCORE %d"), Score.Resources, Score.TeamScore),
         FLinearColor(1.0f, 0.82f, 0.35f), 30.0f, 126.0f, Font);
-    DrawText(TEXT("Individual score: unassigned shared map towers"), FLinearColor(0.55f, 0.65f, 0.75f), 30.0f, 155.0f, Font, 0.9f);
+    DrawText(bOrcCitadel ? TEXT("N / E / S / W -> CENTRAL CITADEL") : TEXT("Individual score: unassigned shared map towers"),
+        FLinearColor(0.55f, 0.65f, 0.75f), 30.0f, 155.0f, Font, 0.9f);
     if (State->GetMatchFlow() == EAkUGCMatchFlow::Preparation)
     {
         bRequestedCapture = false;
@@ -66,7 +73,30 @@ void AAkUGCHUD::DrawHUD()
 #else
             DrawText(TEXT("PREPARATION | ENTER: SOLO START | JOIN AN EXISTING ROOM"), FLinearColor(0.3f, 0.95f, 0.85f), 30.0f, 204.0f, Font);
 #endif
-            DrawText(TEXT("JoinRoom <IPv4:port> | Bot tower cost: 100"), FLinearColor::White, 30.0f, 234.0f, Font);
+            if (bOrcCitadel)
+            {
+                DrawText(TEXT("1-8: BUILD / REMOVE TOWER AT SLOT 1-8 (100 GOLD, FULL REFUND)"),
+                    FLinearColor::White, 30.0f, 234.0f, Font);
+            }
+            else if (bGreyValley)
+            {
+                DrawText(TEXT("1-6: BUILD / REMOVE TOWER AT SLOT 1-6 (100 GOLD, FULL REFUND)"),
+                    FLinearColor::White, 30.0f, 234.0f, Font);
+            }
+            else
+            {
+                DrawText(TEXT("JoinRoom <IPv4:port> | Bot tower cost: 100"), FLinearColor::White, 30.0f, 234.0f, Font);
+            }
+        }
+        if (bGreyValley || bOrcCitadel)
+        {
+            if (const auto* Player = Cast<AAkUGCPlayerController>(GetOwningPlayerController()))
+            {
+                if (!Player->GetBuildStatus().IsEmpty())
+                {
+                    DrawText(Player->GetBuildStatus(), FLinearColor(1.0f, 0.82f, 0.35f), 30.0f, 264.0f, Font);
+                }
+            }
         }
     }
     else if (Score.bSettled && Score.RoundId == State->GetRoundId())

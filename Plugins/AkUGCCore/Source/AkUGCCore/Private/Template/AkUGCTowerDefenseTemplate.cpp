@@ -263,19 +263,24 @@ bool FAkUGCTowerDefenseTemplate::ValidateDocumentBudgets(const FAkUGCProjectDocu
         int64 TotalEnemies = 0;
         for (const FAkUGCTowerDefenseWave& Wave : Scene.Ruleset.Waves)
         {
-            const FAkUGCEntityRecord* Spawn = Scene.Entities.FindByPredicate(
-                [&Wave](const FAkUGCEntityRecord& Entity) { return Entity.EntityId == Wave.SpawnPointEntityId; });
-            const FAkUGCValue* Prefab = Spawn ? Property(*Spawn, SpawnType, TEXT("enemyPrefab")) : nullptr;
-            const FAkUGCValue* Count = Spawn ? Property(*Spawn, SpawnType, TEXT("enemyCount")) : nullptr;
-            if (!Prefab || Prefab->Type != EAkUGCValueType::Name || Prefab->NameValue != TEXT("official.unit.basic_enemy")
-                || !Count || Count->Type != EAkUGCValueType::Integer || Count->IntegerValue < 1 || Count->IntegerValue > 500)
+            TArray<FGuid> SpawnIds = Wave.SpawnPointEntityIds;
+            if (SpawnIds.IsEmpty()) { SpawnIds.Add(Wave.SpawnPointEntityId); }
+            for (const FGuid& SpawnId : SpawnIds)
             {
-                return TemplateFail(OutError, TEXT("Wave budgets require a supported Enemy Spawn configuration."));
-            }
-            TotalEnemies += Count->IntegerValue;
-            if (TotalEnemies > 500 || !AddCost(Prefab->NameValue, Count->IntegerValue))
-            {
-                return TemplateFail(OutError, TEXT("Wave enemies exceed the supported count or content budget."));
+                const FAkUGCEntityRecord* Spawn = Scene.Entities.FindByPredicate(
+                    [&SpawnId](const FAkUGCEntityRecord& Entity) { return Entity.EntityId == SpawnId; });
+                const FAkUGCValue* Prefab = Spawn ? Property(*Spawn, SpawnType, TEXT("enemyPrefab")) : nullptr;
+                const FAkUGCValue* Count = Spawn ? Property(*Spawn, SpawnType, TEXT("enemyCount")) : nullptr;
+                if (!Prefab || Prefab->Type != EAkUGCValueType::Name || Prefab->NameValue != TEXT("official.unit.basic_enemy")
+                    || !Count || Count->Type != EAkUGCValueType::Integer || Count->IntegerValue < 1 || Count->IntegerValue > 500)
+                {
+                    return TemplateFail(OutError, TEXT("Wave budgets require a supported Enemy Spawn configuration."));
+                }
+                TotalEnemies += Count->IntegerValue;
+                if (TotalEnemies > 500 || !AddCost(Prefab->NameValue, Count->IntegerValue))
+                {
+                    return TemplateFail(OutError, TEXT("Wave enemies exceed the supported count or content budget."));
+                }
             }
         }
         TArray<FGuid> Pending;

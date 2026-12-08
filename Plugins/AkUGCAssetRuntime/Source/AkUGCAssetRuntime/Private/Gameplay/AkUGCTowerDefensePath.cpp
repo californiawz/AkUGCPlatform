@@ -43,6 +43,38 @@ const FAkUGCTowerDefensePathNode* FAkUGCTowerDefensePath::GetNode(int32 Index) c
     return Nodes.IsValidIndex(Index) ? &Nodes[Index] : nullptr;
 }
 
+TArray<FAkUGCTowerDefensePathNode> FAkUGCTowerDefensePath::GetLaneNodes(FName Lane) const
+{
+    if (Lane.IsNone())
+    {
+        return Nodes;
+    }
+    TArray<FAkUGCTowerDefensePathNode> Result;
+    for (const FAkUGCTowerDefensePathNode& Node : Nodes)
+    {
+        if (Node.Lane == Lane)
+        {
+            Result.Add(Node);
+        }
+    }
+    return Result;
+}
+
+TArray<FName> FAkUGCTowerDefensePath::GetLanes() const
+{
+    TSet<FName> Unique;
+    for (const FAkUGCTowerDefensePathNode& Node : Nodes)
+    {
+        if (!Node.Lane.IsNone())
+        {
+            Unique.Add(Node.Lane);
+        }
+    }
+    TArray<FName> Result = Unique.Array();
+    Result.Sort([](const FName& Left, const FName& Right) { return Left.ToString() < Right.ToString(); });
+    return Result;
+}
+
 FAkUGCTowerDefensePathBuildResult FAkUGCTowerDefensePathBuilder::Build(
     const FAkUGCSceneDocument& Scene,
     bool bRequireUsablePath)
@@ -129,6 +161,22 @@ FAkUGCTowerDefensePathBuildResult FAkUGCTowerDefensePathBuilder::Build(
         Candidate.Node.EntityId = Entity.EntityId;
         Candidate.Node.Order = OrderValue->IntegerValue;
         Candidate.Node.Location = Entity.Transform.GetLocation();
+        // 可选 lane 属性：缺省或空值即单路，保持旧文档行为不变。
+        if (const FAkUGCValue* LaneValue = PathComponent->Properties.Find(TEXT("lane")))
+        {
+            if (LaneValue->Type != EAkUGCValueType::Name)
+            {
+                return Failure(
+                    FString::Printf(TEXT("%s.components[%d].properties.lane"), *Path, PathComponentIndex),
+                    TEXT("Path node lane must be a Name value."),
+                    true);
+            }
+            const FString LaneText = LaneValue->NameValue.ToString();
+            if (!LaneText.IsEmpty())
+            {
+                Candidate.Node.Lane = LaneValue->NameValue;
+            }
+        }
     }
 
     if (Candidates.IsEmpty())
@@ -145,9 +193,15 @@ FAkUGCTowerDefensePathBuildResult FAkUGCTowerDefensePathBuilder::Build(
     {
         return Failure(TEXT("path.nodes"), TEXT("Tower defense path requires at least two path nodes."), true);
     }
-
     Candidates.Sort([](const FCandidate& Left, const FCandidate& Right)
     {
+        // 先按 lane 分组，再按 order；同一 lane 内 order 必须唯一且相邻节点不重合。
+        const FString LeftLane = Left.Node.Lane.ToString();
+        const FString RightLane = Right.Node.Lane.ToString();
+        if (LeftLane != RightLane)
+        {
+            return LeftLane < RightLane;
+        }
         return Left.Node.Order == Right.Node.Order
             ? PathGuidLess(Left.Node.EntityId, Right.Node.EntityId)
             : Left.Node.Order < Right.Node.Order;
@@ -157,6 +211,10 @@ FAkUGCTowerDefensePathBuildResult FAkUGCTowerDefensePathBuilder::Build(
     {
         const FCandidate& Previous = Candidates[CandidateIndex - 1];
         const FCandidate& Current = Candidates[CandidateIndex];
+        if (Previous.Node.Lane != Current.Node.Lane)
+        {
+            continue;
+        }
         if (Previous.Node.Order == Current.Node.Order)
         {
             return Failure(
@@ -172,6 +230,28 @@ FAkUGCTowerDefensePathBuildResult FAkUGCTowerDefensePathBuilder::Build(
                     TEXT("Consecutive path nodes must be at least %.0f Unreal unit apart."),
                     MinimumPathSegmentLength),
                 true);
+        }
+    }
+
+    if (bRequireUsablePath)
+    {
+        // 每条 lane 都必须能独立成路，否则该路敌人无路可走。
+        TMap<FName, int32> LaneCounts;
+        for (const FCandidate& Candidate : Candidates)
+        {
+            ++LaneCounts.FindOrAdd(Candidate.Node.Lane);
+        }
+        for (const TPair<FName, int32>& LaneCount : LaneCounts)
+        {
+            if (LaneCount.Value < 2)
+            {
+                return Failure(
+                    TEXT("path.lane.") + LaneCount.Key.ToString(),
+                    FString::Printf(
+                        TEXT("Lane '%s' requires at least two path nodes."),
+                        *LaneCount.Key.ToString()),
+                    true);
+            }
         }
     }
 

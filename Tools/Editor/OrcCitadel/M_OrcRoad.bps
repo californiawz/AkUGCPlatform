@@ -1,0 +1,15 @@
+bps "1.4";
+material M_OrcRoad at "/Game/WoWAuthorized/OrcCitadel/M_OrcRoad" {
+ defaults {
+  MaterialDomain = enum<EMaterialDomain>("MD_Surface");
+  BlendMode = enum<EBlendMode>("BLEND_Opaque");
+  ShadingModel = enum<EMaterialShadingModel>("MSM_DefaultLit");
+ }
+ var Soil: texture2D = asset<Texture2D>("/Game/WoWAuthorized/Textures/T_FineSoil_2K");
+ let UV = TextureCoordinate(UTiling: 5.0, VTiling: 1.0);
+ let Surface = TextureSample(Texture: Soil, Coordinates: UV);
+ var Tint: color = color(1.0, 0.76, 0.44, 1.0);
+ output baseColor = Multiply(A: Surface.rgb, B: Tint.rgb);
+ output roughness = 0.95;
+ output specular = 0.1;
+}

@@ -116,6 +116,8 @@ private:
         const FAkUGCLogicSpawnEffect& SpawnEffect,
         const FAkUGCEntityRecord& Entity,
         FString& OutError);
+    /** 出生点配置的 lane；未配置时返回 NAME_None（单路模式）。 */
+    FName ResolveSpawnLane(const FGuid& SpawnPointEntityId) const;
     bool InitializeRuntimeHealth(const FAkUGCEntityRecord& Entity, FString& OutError);
     bool RegisterBasicTowerAttack(const FAkUGCEntityRecord& Entity, FString& OutError);
     bool SelectBasicTowerTarget(const FAkUGCTowerDefenseBasicTowerAttack& Tower, FGuid& OutTargetEntityId) const;

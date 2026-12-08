@@ -55,6 +55,10 @@ public:
     UFUNCTION(Exec)
     void ReturnSolo();
 
+    /** 灰谷隘口准备阶段控制台命令：BuildTower 1..6 建造/拆除对应塔位（与数字键相同）。 */
+    UFUNCTION(Exec)
+    void BuildTower(int32 SlotNumber);
+
     UFUNCTION(Exec)
     void ListWorks();
     UFUNCTION(Exec)
@@ -103,15 +107,50 @@ private:
     FVector OverviewFocus = FVector(-780.0, 0.0, 0.0);
     float OverviewDistance = 5600.0f;
     float OverviewYaw = 0.0f;
+    float OverviewPitch = -55.0f;
 
     // 相机实际状态（插值后的当前值）
     FVector CurrentOverviewFocus = FVector(-780.0, 0.0, 0.0);
     float CurrentOverviewDistance = 5600.0f;
     float CurrentOverviewYaw = 0.0f;
+    float CurrentOverviewPitch = -55.0f;
+    bool bRightDragActive = false;
+    bool bPitchDragActive = false;
+    bool bDragMousePositionValid = false;
+    bool bPitchMousePositionValid = false;
+    FVector2D LastDragMousePosition = FVector2D::ZeroVector;
+    FVector2D LastPitchMousePosition = FVector2D::ZeroVector;
+    FVector2D RightDragAccumulated = FVector2D::ZeroVector;
 
     void UpdateOverviewCamera(float DeltaSeconds);
+    void BeginOverviewDrag();
+    void EndOverviewDrag();
+    void BeginPitchDrag();
+    void EndPitchDrag();
     void ZoomOverview(float Steps);
     void ZoomOverviewIn() { ZoomOverview(1.0f); }
     void ZoomOverviewOut() { ZoomOverview(-1.0f); }
+    void PitchOverview(float Degrees);
+    void PitchOverviewUp() { PitchOverview(8.0f); }
+    void PitchOverviewDown() { PitchOverview(-8.0f); }
     void ResetOverview();
+    void ApplyDefaultOverview();
+    float GetOverviewMaxDistance() const;
+    float GetOverviewBounds() const;
+    float GetOverviewPitchForDistance() const;
+
+    // 灰谷隘口：准备阶段 1-6 建造/拆除玩家塔。
+    FString BuildStatus;
+    void ToggleBuildSlot(int32 SlotIndex);
+    void ToggleBuildSlot1() { ToggleBuildSlot(0); }
+    void ToggleBuildSlot2() { ToggleBuildSlot(1); }
+    void ToggleBuildSlot3() { ToggleBuildSlot(2); }
+    void ToggleBuildSlot4() { ToggleBuildSlot(3); }
+    void ToggleBuildSlot5() { ToggleBuildSlot(4); }
+    void ToggleBuildSlot6() { ToggleBuildSlot(5); }
+    void ToggleBuildSlot7() { ToggleBuildSlot(6); }
+    void ToggleBuildSlot8() { ToggleBuildSlot(7); }
+
+public:
+    FString GetBuildStatus() const { return BuildStatus; }
 };

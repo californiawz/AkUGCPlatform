@@ -5,6 +5,8 @@
 #include "Command/AkUGCCommandExecutor.h"
 #include "Document/AkUGCDocument.h"
 #include "Game/AkUGCGameState.h"
+#include "Game/AkUGCGreyValleyLayout.h"
+#include "Game/AkUGCOrcCitadelLayout.h"
 #include "Game/AkUGCHUD.h"
 #include "Pack/AkUGCLogicPack.h"
 #include "Pack/AkUGCLogicPackLoader.h"
@@ -67,8 +69,20 @@ bool AAkUGCGameMode::PrepareDefaultSoloProject(FString* OutError)
 {
     FAkUGCPrefabRegistry Registry;
     FAkUGCProjectDocument Document;
-    if (!FAkUGCOfficialPrefabCatalog::RegisterTowerDefense(Registry, OutError)
-        || !FAkUGCTowerDefenseTemplate::CreateDefaultDocument(Registry, Document, OutError)) { return false; }
+    if (!FAkUGCOfficialPrefabCatalog::RegisterTowerDefense(Registry, OutError)) { return false; }
+    // 兽族城堡：中心防守、四面来敌的 War3 经典塔防布局。
+    if (AkUGCorcCitadel::IsOrcCitadelMap(GetWorld()))
+    {
+        if (!AkUGCorcCitadel::BuildDocument(Registry, Document, OutError)) { return false; }
+        return bRoomMode ? PrepareRoomProject(Document, OutError) : PrepareSoloProject(Document, OutError);
+    }
+    // 灰谷隘口关卡：玩家手动建塔的蛇形单路三波布局。
+    if (AkUGCGreyValley::IsGreyValleyMap(GetWorld()))
+    {
+        if (!AkUGCGreyValley::BuildDocument(Registry, Document, OutError)) { return false; }
+        return bRoomMode ? PrepareRoomProject(Document, OutError) : PrepareSoloProject(Document, OutError);
+    }
+    if (!FAkUGCTowerDefenseTemplate::CreateDefaultDocument(Registry, Document, OutError)) { return false; }
     // 默认关卡 /Game/Maps/Phase0 的战场布局（厘米）：
     //   主路沿 X 轴自西向东，主堡 K2_castle 位于 (8200, 0)，敌人从西端入口 (-7850, 0) 进场；
     //   四座塔南北交替守在路侧：T1(-6200,-1750) T2(-3000,1750) T3(1200,-1800) T4(4600,1800)。
@@ -188,6 +202,27 @@ bool AAkUGCGameMode::StartSoloMatch(FString* OutError)
     return true;
 }
 
+bool AAkUGCGameMode::TogglePlayerBuildSlot(int32 SlotIndex, bool& bOutBuilt, FString* OutError)
+{
+    bOutBuilt = false;
+    const AAkUGCGameState* State = GetWorld()->GetGameState<AAkUGCGameState>();
+    if (!HasAuthority() || bRoomMode || GetNetMode() != NM_Standalone || Session
+        || !State || State->GetMatchFlow() != EAkUGCMatchFlow::Preparation || PreparedDocument.Scenes.Num() != 1)
+    {
+        if (OutError) { *OutError = TEXT("Build requires solo preparation."); }
+        return false;
+    }
+    FAkUGCPrefabRegistry Registry;
+    if (!FAkUGCOfficialPrefabCatalog::RegisterTowerDefense(Registry, OutError)) { return false; }
+    FAkUGCProjectDocument Candidate = PreparedDocument;
+    const bool bOrcCitadel = AkUGCorcCitadel::IsOrcCitadelMap(GetWorld());
+    const int32 Cost = bOrcCitadel ? AkUGCorcCitadel::TowerCost : AkUGCGreyValley::TowerCost;
+    const double Range = bOrcCitadel ? AkUGCorcCitadel::TowerAttackRange : AkUGCGreyValley::TowerAttackRange;
+    const double Damage = bOrcCitadel ? AkUGCorcCitadel::TowerAttackDamage : AkUGCGreyValley::TowerAttackDamage;
+    if (!AkUGCGreyValley::TogglePlayerTower(Candidate, SlotIndex, Registry, bOutBuilt, Cost, Range, Damage, OutError)) { return false; }
+    return PrepareSoloProject(Candidate, OutError);
+}
+
 bool AAkUGCGameMode::StartPreparedMatch(FString* OutError)
 {
     AAkUGCGameState* State = GetWorld()->GetGameState<AAkUGCGameState>();
@@ -195,10 +230,14 @@ bool AAkUGCGameMode::StartPreparedMatch(FString* OutError)
     FAkUGCPrefabRegistry Registry;
     FAkUGCCommandTransaction Transaction;
     int32 Count = 0;
-    if (!FAkUGCOfficialPrefabCatalog::RegisterTowerDefense(Registry, OutError)
-        || !FAkUGCTowerDefenseBot::BuildPreparationTransaction(PreparedDocument, Registry, Transaction, Count, OutError)) { return false; }
+    if (!FAkUGCOfficialPrefabCatalog::RegisterTowerDefense(Registry, OutError)) { return false; }
     FAkUGCProjectDocument Candidate = PreparedDocument;
-    if (!FAkUGCCommandExecutor::Apply(Candidate, Transaction).bSucceeded) { return false; }
+    // 灰谷隘口与兽族城堡由玩家手动建塔，不让 Bot 代建。
+    if (!AkUGCGreyValley::IsPlayerBuildMap(GetWorld()))
+    {
+        if (!FAkUGCTowerDefenseBot::BuildPreparationTransaction(PreparedDocument, Registry, Transaction, Count, OutError)) { return false; }
+        if (!FAkUGCCommandExecutor::Apply(Candidate, Transaction).bSucceeded) { return false; }
+    }
     SceneRuntime.Reset();
     State->ResetForPreparation();
     bHasProjectedState = false;

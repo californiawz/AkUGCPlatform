@@ -341,6 +341,7 @@ FAkUGCLogicRuntimeResult UAkUGCLogicRuntimeSubsystem::AdvanceLogicTime(double De
                 const bool bCompletedWaveBatch = Batch.bWaveBatch;
                 PendingSpawnBatches.RemoveAt(BatchIndex);
                 if (bCompletedWaveBatch
+                    && !PendingSpawnBatches.ContainsByPredicate([](const FAkUGCPendingLogicSpawnBatch& Pending) { return Pending.bWaveBatch; })
                     && !SetWaveState(EAkUGCWaveRuntimeState::WaitingForEnemies))
                 {
                     const FAkUGCLogicRuntimeResult FailureResult = MakeCurrentResult(
@@ -693,34 +694,53 @@ bool UAkUGCLogicRuntimeSubsystem::StartCurrentWave(
     }
 
     const FAkUGCTowerDefenseWaveRuntimeConfig& Wave = WaveConfig.Waves[WaveState.CurrentWaveIndex];
+    // 一个波次可以有多个出生点（例如四面来敌）：每个出生点独立成批，同时开始出兵。
+    TArray<FGuid> SpawnPoints = Wave.SpawnPointEntityIds;
+    if (SpawnPoints.IsEmpty() && Wave.SpawnPointEntityId.IsValid())
+    {
+        SpawnPoints.Add(Wave.SpawnPointEntityId);
+    }
+    if (SpawnPoints.IsEmpty())
+    {
+        OutErrorPath = TEXT("logicRuntime.waveSpawnPoint");
+        OutErrorMessage = TEXT("Wave has no spawn point configured.");
+        return false;
+    }
+    const int32 TotalCount = Wave.EnemyCount * SpawnPoints.Num();
     if (Wave.EnemyCount < 1
-        || ReservedSpawnCount + Wave.EnemyCount > AkUGCLogicLimits::MaxSpawnedEntitiesPerRun)
+        || ReservedSpawnCount + TotalCount > AkUGCLogicLimits::MaxSpawnedEntitiesPerRun)
     {
         OutErrorPath = TEXT("logicRuntime.waveSpawnBudget");
         OutErrorMessage = TEXT("Wave Spawn budget exceeded.");
         return false;
     }
 
-    FAkUGCLogicSpawnPlan Plan;
-    Plan.SourceNodeId = ActiveProgram.Instructions[ActiveProgram.WaveStartEntryIndex].SourceNodeId;
-    Plan.PrefabId = Wave.EnemyPrefabId;
-    Plan.SpawnAtEntityId = Wave.SpawnPointEntityId;
-    Plan.Count = Wave.EnemyCount;
-    Plan.IntervalSeconds = Wave.SpawnIntervalSeconds;
-    ReservedSpawnCount += Plan.Count;
-    if (!SpawnSingle(Plan, OutErrorPath, OutErrorMessage))
+    bool bAnyPendingBatch = false;
+    for (const FGuid& SpawnPointId : SpawnPoints)
     {
-        return false;
+        FAkUGCLogicSpawnPlan Plan;
+        Plan.SourceNodeId = ActiveProgram.Instructions[ActiveProgram.WaveStartEntryIndex].SourceNodeId;
+        Plan.PrefabId = Wave.EnemyPrefabId;
+        Plan.SpawnAtEntityId = SpawnPointId;
+        Plan.Count = Wave.EnemyCount;
+        Plan.IntervalSeconds = Wave.SpawnIntervalSeconds;
+        ReservedSpawnCount += Plan.Count;
+        if (!SpawnSingle(Plan, OutErrorPath, OutErrorMessage))
+        {
+            return false;
+        }
+        if (Plan.Count > 1)
+        {
+            FAkUGCPendingLogicSpawnBatch& Batch = PendingSpawnBatches.AddDefaulted_GetRef();
+            Batch.Plan = Plan;
+            Batch.RemainingCount = Plan.Count - 1;
+            Batch.RemainingSeconds = Plan.IntervalSeconds;
+            Batch.bWaveBatch = true;
+            bAnyPendingBatch = true;
+        }
     }
-    if (Plan.Count > 1)
-    {
-        FAkUGCPendingLogicSpawnBatch& Batch = PendingSpawnBatches.AddDefaulted_GetRef();
-        Batch.Plan = Plan;
-        Batch.RemainingCount = Plan.Count - 1;
-        Batch.RemainingSeconds = Plan.IntervalSeconds;
-        Batch.bWaveBatch = true;
-    }
-    else if (!SetWaveState(EAkUGCWaveRuntimeState::WaitingForEnemies))
+    // 只有全部出生点都只出 1 只时才立刻进入等待；否则由待发批次推进状态。
+    if (!bAnyPendingBatch && !SetWaveState(EAkUGCWaveRuntimeState::WaitingForEnemies))
     {
         OutErrorPath = TEXT("logicRuntime.cancelled");
         OutErrorMessage = TEXT("Logic execution was cancelled during a wave state callback.");

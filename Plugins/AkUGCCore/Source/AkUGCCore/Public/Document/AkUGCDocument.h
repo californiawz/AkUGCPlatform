@@ -214,6 +214,13 @@ struct AKUGCCORE_API FAkUGCTowerDefenseWave
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|Ruleset")
     FGuid SpawnPointEntityId;
 
+    /**
+     * 可选的多出生点（四面来敌）。非空时覆盖 SpawnPointEntityId：
+     * 每个出生点各出一批，出生点的出生参数（数量/间隔/血量等）作为该批的模板。
+     */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|Ruleset")
+    TArray<FGuid> SpawnPointEntityIds;
+
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|Ruleset", meta = (ClampMin = "0.0", ClampMax = "3600.0"))
     double StartDelaySeconds = 0.0;
 };

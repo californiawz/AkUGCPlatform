@@ -10,6 +10,8 @@ struct AKUGCASSETRUNTIME_API FAkUGCTowerDefenseEnemyMovement
     double MoveSpeed = 0.0;
     double GoalDamage = 0.0;
     int32 NextPathNodeIndex = 0;
+    /** 该敌人所属分路；与出生点的 lane 一致，用于取对应路线。 */
+    FName Lane = NAME_None;
 };
 
 struct AKUGCASSETRUNTIME_API FAkUGCTowerDefenseBasicTowerAttack
@@ -57,6 +59,8 @@ struct AKUGCASSETRUNTIME_API FAkUGCTowerDefenseWaveRuntimeConfig
 {
     FGuid WaveId;
     FGuid SpawnPointEntityId;
+    /** 多出生点（四面来敌）：非空时每个出生点各出一批，EnemyCount 为每个出生点的数量。 */
+    TArray<FGuid> SpawnPointEntityIds;
     FName EnemyPrefabId;
     int32 EnemyCount = 0;
     double SpawnIntervalSeconds = 0.0;

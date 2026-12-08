@@ -640,9 +640,10 @@ bool FAkUGCSceneRuntime::SpawnLogicPrefab(
         OutError = TEXT("Logic Spawn effects require an authoritative runtime world.");
         return false;
     }
-    if (SpawnEffect.PrefabId == TEXT("official.unit.basic_enemy") && TowerDefensePath.Num() < 2)
+    if (SpawnEffect.PrefabId == TEXT("official.unit.basic_enemy")
+        && TowerDefensePath.GetLaneNodes(ResolveSpawnLane(SpawnEffect.SpawnAtEntityId)).Num() < 2)
     {
-        OutError = TEXT("Basic Enemy Spawn requires at least two path nodes.");
+        OutError = TEXT("Basic Enemy Spawn requires at least two path nodes in its lane.");
         return false;
     }
 
@@ -814,10 +815,29 @@ bool FAkUGCSceneRuntime::BuildTowerDefenseRulesetRuntimeConfig(
         FAkUGCTowerDefenseWaveRuntimeConfig& RuntimeWave = OutConfig.Waves.AddDefaulted_GetRef();
         RuntimeWave.WaveId = Wave.WaveId;
         RuntimeWave.SpawnPointEntityId = Wave.SpawnPointEntityId;
+        RuntimeWave.SpawnPointEntityIds = Wave.SpawnPointEntityIds;
         RuntimeWave.EnemyPrefabId = EnemyPrefab->NameValue;
         RuntimeWave.EnemyCount = static_cast<int32>(EnemyCount->IntegerValue);
         RuntimeWave.SpawnIntervalSeconds = SpawnInterval->NumberValue;
         RuntimeWave.StartDelaySeconds = Wave.StartDelaySeconds;
+        // 本版多路波次要求各路数量和间隔一致；健康/移动覆盖值由各自锚点读取。
+        // 在启动前检查所有锚点，禁止默认回退把未知 lane 串成全图长路。
+        for (const FGuid& SpawnId : RuntimeWave.SpawnPointEntityIds)
+        {
+            const auto* Anchor = Scene.Entities.FindByPredicate([&](const FAkUGCEntityRecord& Entity) { return Entity.EntityId == SpawnId; });
+            const auto* Config = Anchor ? Anchor->Components.FindByPredicate([](const FAkUGCComponentRecord& Component) { return Component.TypeId == TEXT("tower_defense.spawn"); }) : nullptr;
+            const auto* Count = Config ? Config->Properties.Find(TEXT("enemyCount")) : nullptr;
+            const auto* Interval = Config ? Config->Properties.Find(TEXT("spawnInterval")) : nullptr;
+            const auto* Lane = Config ? Config->Properties.Find(TEXT("lane")) : nullptr;
+            if (!Config || !Count || Count->Type != EAkUGCValueType::Integer || Count->IntegerValue != RuntimeWave.EnemyCount
+                || !Interval || Interval->Type != EAkUGCValueType::Number || Interval->NumberValue != RuntimeWave.SpawnIntervalSeconds
+                || !Lane || Lane->Type != EAkUGCValueType::Name || Lane->NameValue.IsNone()
+                || TowerDefensePath.GetLaneNodes(Lane->NameValue).Num() < 2)
+            {
+                OutError = TEXT("Multi-lane wave requires valid lanes and matching per-lane counts/intervals.");
+                return false;
+            }
+        }
     }
     return true;
 }
@@ -974,8 +994,33 @@ bool FAkUGCSceneRuntime::RegisterEnemyMovement(
     Movement.EntityId = Entity.EntityId;
     Movement.MoveSpeed = MoveSpeed->NumberValue;
     Movement.GoalDamage = GoalDamage->NumberValue;
+    Movement.Lane = ResolveSpawnLane(SpawnEffect.SpawnAtEntityId);
     EnemyMovements.Add(Entity.EntityId, MoveTemp(Movement));
     return true;
+}
+
+FName FAkUGCSceneRuntime::ResolveSpawnLane(const FGuid& SpawnPointEntityId) const
+{
+    if (!SpawnPointEntityId.IsValid())
+    {
+        return NAME_None;
+    }
+    const UAkUGCEntityBindingComponent* Binding = FindBinding(FindActor(SpawnPointEntityId));
+    if (!Binding || Binding->PrefabId != TEXT("official.gameplay.enemy_spawn"))
+    {
+        return NAME_None;
+    }
+    const FAkUGCComponentRecord* SpawnComponent = Binding->SourceRecord.Components.FindByPredicate(
+        [](const FAkUGCComponentRecord& Component)
+        {
+            return Component.TypeId == TEXT("tower_defense.spawn");
+        });
+    if (!SpawnComponent)
+    {
+        return NAME_None;
+    }
+    const FAkUGCValue* Lane = SpawnComponent->Properties.Find(TEXT("lane"));
+    return Lane && Lane->Type == EAkUGCValueType::Name ? Lane->NameValue : NAME_None;
 }
 
 bool FAkUGCSceneRuntime::SynchronizeScene(
@@ -1353,19 +1398,20 @@ bool FAkUGCSceneRuntime::GetEnemyRemainingPathDistance(
     {
         return false;
     }
-    if (Movement->NextPathNodeIndex >= TowerDefensePath.Num())
+    const TArray<FAkUGCTowerDefensePathNode> LaneNodes = TowerDefensePath.GetLaneNodes(Movement->Lane);
+    if (Movement->NextPathNodeIndex >= LaneNodes.Num())
     {
         return true;
     }
 
     OutDistance = FVector::Distance(
         Actor->GetActorLocation(),
-        TowerDefensePath.Nodes[Movement->NextPathNodeIndex].Location);
-    for (int32 PathIndex = Movement->NextPathNodeIndex; PathIndex + 1 < TowerDefensePath.Num(); ++PathIndex)
+        LaneNodes[Movement->NextPathNodeIndex].Location);
+    for (int32 PathIndex = Movement->NextPathNodeIndex; PathIndex + 1 < LaneNodes.Num(); ++PathIndex)
     {
         OutDistance += FVector::Distance(
-            TowerDefensePath.Nodes[PathIndex].Location,
-            TowerDefensePath.Nodes[PathIndex + 1].Location);
+            LaneNodes[PathIndex].Location,
+            LaneNodes[PathIndex + 1].Location);
     }
     return FMath::IsFinite(OutDistance);
 }
@@ -1414,6 +1460,17 @@ bool FAkUGCSceneRuntime::AdvanceTowerDefenseMovement(
     {
         OutError = TEXT("Active tower defense gameplay requires at least two path nodes.");
         return false;
+    }
+    for (const TPair<FGuid, FAkUGCTowerDefenseEnemyMovement>& Pair : EnemyMovements)
+    {
+        if (TowerDefensePath.GetLaneNodes(Pair.Value.Lane).Num() < 2)
+        {
+            OutError = FString::Printf(
+                TEXT("Active enemy '%s' has no usable path in lane '%s'."),
+                *Pair.Key.ToString(),
+                *Pair.Value.Lane.ToString());
+            return false;
+        }
     }
     const FAkUGCRuntimeHealth* BaseHealth = RuntimeHealthByEntityId.Find(TowerDefenseBaseEntityId);
     if (!TowerDefenseBaseEntityId.IsValid()
@@ -1484,10 +1541,11 @@ bool FAkUGCSceneRuntime::AdvanceTowerDefenseMovement(
     {
         FAkUGCTowerDefenseEnemyMovement& Movement = EnemyMovements.FindChecked(EnemyEntityId);
         AActor* EnemyActor = FindActor(EnemyEntityId);
+        const TArray<FAkUGCTowerDefensePathNode> LaneNodes = TowerDefensePath.GetLaneNodes(Movement.Lane);
         double RemainingMovementDistance = Movement.MoveSpeed * TimeSlice;
-        while (Movement.NextPathNodeIndex < TowerDefensePath.Num())
+        while (Movement.NextPathNodeIndex < LaneNodes.Num())
         {
-            const FVector Target = TowerDefensePath.Nodes[Movement.NextPathNodeIndex].Location;
+            const FVector Target = LaneNodes[Movement.NextPathNodeIndex].Location;
             const FVector Current = EnemyActor->GetActorLocation();
             const double DistanceToTarget = FVector::Distance(Current, Target);
             if (DistanceToTarget <= UE_KINDA_SMALL_NUMBER)
@@ -1547,7 +1605,8 @@ bool FAkUGCSceneRuntime::AdvanceTowerDefenseMovement(
     for (const FGuid& EnemyEntityId : EnemyEntityIds)
     {
         const FAkUGCTowerDefenseEnemyMovement* Movement = EnemyMovements.Find(EnemyEntityId);
-        if (!Movement || Movement->NextPathNodeIndex < TowerDefensePath.Num())
+        if (!Movement
+            || Movement->NextPathNodeIndex < TowerDefensePath.GetLaneNodes(Movement->Lane).Num())
         {
             continue;
         }

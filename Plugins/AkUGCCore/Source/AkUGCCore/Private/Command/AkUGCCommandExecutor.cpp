@@ -222,7 +222,7 @@ FAkUGCCommandExecutionResult FAkUGCCommandExecutor::ApplySingle(
 
         if (Scene->Ruleset.Waves.ContainsByPredicate([&Command](const FAkUGCTowerDefenseWave& Wave)
         {
-            return Wave.SpawnPointEntityId == Command.EntityId;
+            return Wave.SpawnPointEntityId == Command.EntityId || Wave.SpawnPointEntityIds.Contains(Command.EntityId);
         }))
         {
             return FAkUGCCommandExecutionResult::Failure(

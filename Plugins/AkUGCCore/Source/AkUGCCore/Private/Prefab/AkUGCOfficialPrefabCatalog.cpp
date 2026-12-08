@@ -158,6 +158,8 @@ TArray<FAkUGCPrefabDefinition> FAkUGCOfficialPrefabCatalog::BuildTowerDefenseDef
         AddProperty(Definition, TEXT("tower_defense.spawn"), TEXT("enemyMaxHealth"), EAkUGCValueType::Number, NumberValue(100.0), true, 1.0, 100000.0);
         AddProperty(Definition, TEXT("tower_defense.spawn"), TEXT("enemyMoveSpeed"), EAkUGCValueType::Number, NumberValue(300.0), true, 10.0, 2000.0);
         AddProperty(Definition, TEXT("tower_defense.spawn"), TEXT("enemyGoalDamage"), EAkUGCValueType::Number, NumberValue(10.0), true, 0.0, 100000.0);
+        // 可选分路：与该出生点所在路径的 lane 一致；留空即单路。
+        AddProperty(Definition, TEXT("tower_defense.spawn"), TEXT("lane"), EAkUGCValueType::Name, NameValue(TEXT("")));
         Definitions.Add(MoveTemp(Definition));
     }
     {
@@ -165,6 +167,8 @@ TArray<FAkUGCPrefabDefinition> FAkUGCOfficialPrefabCatalog::BuildTowerDefenseDef
             TEXT("official.gameplay.path_node"), TEXT("Path Node"), TEXT("Gameplay.PathNode"), 0, 0, 1);
         AddComponent(Definition, TEXT("tower_defense.path_node"));
         AddProperty(Definition, TEXT("tower_defense.path_node"), TEXT("order"), EAkUGCValueType::Integer, IntegerValue(0), true, 0.0, 10000.0);
+        // 可选分路：留空即单路（旧文档行为不变）。四路地图用它区分 lane。
+        AddProperty(Definition, TEXT("tower_defense.path_node"), TEXT("lane"), EAkUGCValueType::Name, NameValue(TEXT("")));
         Definitions.Add(MoveTemp(Definition));
     }
     {

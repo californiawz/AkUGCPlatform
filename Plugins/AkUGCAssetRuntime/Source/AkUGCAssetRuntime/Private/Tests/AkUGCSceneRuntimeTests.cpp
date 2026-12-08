@@ -2,6 +2,8 @@
 
 #include "Document/AkUGCDocument.h"
 #include "Components/StaticMeshComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Animation/AnimSingleNodeInstance.h"
 #include "Engine/StaticMesh.h"
 #include "Prefab/AkUGCOfficialPrefabCatalog.h"
 #include "Engine/Engine.h"
@@ -279,6 +281,28 @@ bool FAkUGCReplicatedPrefabVisualTest::RunTest(const FString& Parameters)
             Actor->SetVisualMesh(nullptr);
             Actor->OnRep_PrefabId();
             TestNotNull(TEXT("Prefab replication callback restores platform Mesh"), Actor->VisualMesh->GetStaticMesh().Get());
+            if (Entity.PrefabId == TEXT("official.unit.basic_enemy"))
+            {
+                TestTrue(TEXT("Enemy has a skeletal visual"), Actor->AnimatedUnit->IsVisible());
+                TestFalse(TEXT("Skeletal enemy hides the placeholder glow sphere"), Actor->VisualMesh->IsVisible());
+                TestTrue(TEXT("Enemy enables local movement-facing tick"), Actor->IsActorTickEnabled());
+                UAnimSingleNodeInstance* Anim = Actor->AnimatedUnit->GetSingleNodeInstance();
+                TestNotNull(TEXT("Enemy has a single-node animation instance"), Anim);
+                if (Anim && Anim->GetCurrentAsset())
+                {
+                    TestEqual(TEXT("Gnoll uses Run rather than EmoteWork"), Anim->GetCurrentAsset()->GetName(), FString(TEXT("A_WoW_Gnoll_Run_V0")));
+                }
+                const FVector Directions[] = {FVector(-100, 0, 0), FVector(0, -100, 0), FVector(100, 0, 0), FVector(0, 100, 0)};
+                for (const FVector& Direction : Directions)
+                {
+                    Actor->LastUnitVisualLocation = Actor->GetActorLocation();
+                    Actor->SetActorLocation(Actor->GetActorLocation() + Direction);
+                    Actor->Tick(0.25f);
+                    TestTrue(TEXT("Enemy visual faces its actual movement on every lane"),
+                        Actor->AnimatedUnit->GetForwardVector().Equals(Direction.GetSafeNormal(), 0.001f));
+                    TestEqual(TEXT("Movement-facing keeps enemy upright"), Actor->AnimatedUnit->GetComponentRotation().Pitch, 0.0);
+                }
+            }
             Actor->PrefabId = NAME_None;
             Actor->OnRep_PrefabId();
             TestNull(TEXT("Empty replicated Prefab clears stale visual"), Actor->VisualMesh->GetStaticMesh().Get());

@@ -51,6 +51,8 @@ public:
     bool ReturnToPreparation(FString* OutError = nullptr);
     const FAkUGCProjectDocument& GetPreparedDocument() const { return PreparedDocument; }
     int32 GetBotTowerCount() const { return BotTowerCount; }
+    /** 单人准备阶段在玩家塔位 SlotIndex（0 起）建塔或拆塔，并重建预览。 */
+    bool TogglePlayerBuildSlot(int32 SlotIndex, bool& bOutBuilt, FString* OutError = nullptr);
     bool HasPreparedProject() const { return !PreparedDocument.Scenes.IsEmpty(); }
     virtual void BeginPlay() override;
     bool IsRoomMode() const { return bRoomMode; }

@@ -12,6 +12,8 @@
 #include "Game/AkUGCGameMode.h"
 #include "InputCoreTypes.h"
 #include "Game/AkUGCGameState.h"
+#include "Game/AkUGCGreyValleyLayout.h"
+#include "Game/AkUGCOrcCitadelLayout.h"
 #include "Game/AkUGCRoom.h"
 #include "Kismet/GameplayStatics.h"
 #include "Net/UnrealNetwork.h"
@@ -19,15 +21,19 @@
 
 namespace
 {
-    // 塔防俯视相机的可调范围：距离决定高度，同时驱动俯角。
+    // 手动俯仰可接近水平和垂直；默认机位仍使用原来的距离-俯角映射。
     constexpr float AkOverviewMinDistance = 2400.0f;
     constexpr float AkOverviewMaxDistance = 13000.0f;
-    constexpr float AkOverviewFlatPitch = -34.0f;
-    constexpr float AkOverviewSteepPitch = -78.0f;
+    constexpr float AkOverviewFlatPitch = -15.0f;
+    constexpr float AkOverviewSteepPitch = -88.0f;
     constexpr float AkOverviewBounds = 12000.0f;
     constexpr float AkOverviewPanSpeed = 2600.0f;
+    constexpr float AkOverviewEdgeScrollSpeed = 3900.0f;
+    constexpr float AkOverviewEdgeScrollPixels = 32.0f;
+    constexpr float AkOverviewEdgeScrollLeftTopPixels = 52.0f;
     constexpr float AkOverviewPanBoost = 2.4f;
     constexpr float AkOverviewRotateSpeed = 95.0f;
+    constexpr float AkOverviewPitchSpeed = 48.0f;
     constexpr float AkOverviewFocusSmoothing = 9.0f;
     constexpr float AkOverviewZoomSmoothing = 8.0f;
     constexpr float AkOverviewYawSmoothing = 11.0f;
@@ -37,7 +43,7 @@ namespace
     {
         const float Alpha = FMath::Clamp(
             (Distance - AkOverviewMinDistance) / (AkOverviewMaxDistance - AkOverviewMinDistance), 0.0f, 1.0f);
-        return FMath::Lerp(AkOverviewFlatPitch, AkOverviewSteepPitch, Alpha);
+        return FMath::Lerp(-34.0f, -78.0f, Alpha);
     }
 }
 
@@ -71,10 +77,27 @@ void AAkUGCPlayerController::SetupInputComponent()
         InputComponent->BindKey(EKeys::F7, IE_Pressed, this, &AAkUGCPlayerController::NextWork);
         InputComponent->BindKey(EKeys::F8, IE_Pressed, this, &AAkUGCPlayerController::PlaySelectedWork);
 
-        // 俯视相机：滚轮缩放、Home 复位；WASD/方向键平移、Q/E 旋转、右键拖拽都在 Tick 中逐帧读取。
+        // War3 风格俯视相机：鼠标始终显示；滚轮缩放，左键拖拽平移，右键上下拖拽俯仰。
+        // 鼠标推到屏幕边缘、WASD 或方向键也可持续移动；Q/E 旋转，R/F 为俯仰备用键。
         InputComponent->BindKey(EKeys::MouseScrollUp, IE_Pressed, this, &AAkUGCPlayerController::ZoomOverviewIn);
         InputComponent->BindKey(EKeys::MouseScrollDown, IE_Pressed, this, &AAkUGCPlayerController::ZoomOverviewOut);
+        InputComponent->BindKey(EKeys::LeftMouseButton, IE_Pressed, this, &AAkUGCPlayerController::BeginOverviewDrag);
+        InputComponent->BindKey(EKeys::LeftMouseButton, IE_Released, this, &AAkUGCPlayerController::EndOverviewDrag);
+        InputComponent->BindKey(EKeys::RightMouseButton, IE_Pressed, this, &AAkUGCPlayerController::BeginPitchDrag);
+        InputComponent->BindKey(EKeys::RightMouseButton, IE_Released, this, &AAkUGCPlayerController::EndPitchDrag);
+        InputComponent->BindKey(EKeys::R, IE_Pressed, this, &AAkUGCPlayerController::PitchOverviewUp);
+        InputComponent->BindKey(EKeys::F, IE_Pressed, this, &AAkUGCPlayerController::PitchOverviewDown);
         InputComponent->BindKey(EKeys::Home, IE_Pressed, this, &AAkUGCPlayerController::ResetOverview);
+        // 灰谷隘口准备阶段：1-6 在 A-F 塔位建塔（100 金）或拆塔（全额返还）。
+        InputComponent->BindKey(EKeys::One, IE_Pressed, this, &AAkUGCPlayerController::ToggleBuildSlot1);
+        InputComponent->BindKey(EKeys::Two, IE_Pressed, this, &AAkUGCPlayerController::ToggleBuildSlot2);
+        InputComponent->BindKey(EKeys::Three, IE_Pressed, this, &AAkUGCPlayerController::ToggleBuildSlot3);
+        InputComponent->BindKey(EKeys::Four, IE_Pressed, this, &AAkUGCPlayerController::ToggleBuildSlot4);
+        InputComponent->BindKey(EKeys::Five, IE_Pressed, this, &AAkUGCPlayerController::ToggleBuildSlot5);
+        InputComponent->BindKey(EKeys::Six, IE_Pressed, this, &AAkUGCPlayerController::ToggleBuildSlot6);
+        // 兽族城堡有 8 个塔位，7/8 号键用于第 7、8 座。
+        InputComponent->BindKey(EKeys::Seven, IE_Pressed, this, &AAkUGCPlayerController::ToggleBuildSlot7);
+        InputComponent->BindKey(EKeys::Eight, IE_Pressed, this, &AAkUGCPlayerController::ToggleBuildSlot8);
     }
 }
 
@@ -98,6 +121,14 @@ void AAkUGCPlayerController::BeginPlay()
     }
     if (IsLocalController() && GetWorld()->GetNetMode() != NM_DedicatedServer)
     {
+        bShowMouseCursor = true;
+        bEnableClickEvents = true;
+        bEnableMouseOverEvents = true;
+        FInputModeGameAndUI InputMode;
+        InputMode.SetHideCursorDuringCapture(false);
+        InputMode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
+        SetInputMode(InputMode);
+
         FActorSpawnParameters SpawnParameters;
         SpawnParameters.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
         ACameraActor* Camera = GetWorld()->SpawnActor<ACameraActor>(
@@ -114,9 +145,14 @@ void AAkUGCPlayerController::BeginPlay()
             {
                 CameraComponent->SetMobility(EComponentMobility::Movable);
                 CameraComponent->SetFieldOfView(75.0f);
+                // 自适应当前 PIE / 游戏窗口宽高比，禁止固定画幅产生左右黑边。
+                CameraComponent->SetConstraintAspectRatio(false);
+                CameraComponent->bOverrideAspectRatioAxisConstraint = true;
+                CameraComponent->SetAspectRatioAxisConstraint(EAspectRatioAxisConstraint::AspectRatio_MaintainYFOV);
             }
             // 初始机位与原来写死的 (-4000,0,4600) / pitch -55 等价：
             // 焦点 (-780,0,0)、距离 5600、yaw 0；之后由玩家自由平移缩放。
+            ApplyDefaultOverview();
             SnapOverviewCamera();
             SetViewTarget(Camera);
             UE_LOG(LogTemp, Log, TEXT("[AkUGCamera] Overview camera ready Focus=%s Distance=%.0f Yaw=%.0f Location=%s"),
@@ -235,28 +271,86 @@ void AAkUGCPlayerController::SnapOverviewCamera()
     CurrentOverviewFocus = OverviewFocus;
     CurrentOverviewDistance = OverviewDistance;
     CurrentOverviewYaw = OverviewYaw;
+    OverviewPitch = GetOverviewPitchForDistance();
+    CurrentOverviewPitch = OverviewPitch;
     if (!OverviewCamera)
     {
         return;
     }
-    const FRotator Rotation(AkOverviewPitchForDistance(CurrentOverviewDistance), CurrentOverviewYaw, 0.0f);
+    const FRotator Rotation(CurrentOverviewPitch, CurrentOverviewYaw, 0.0f);
     OverviewCamera->SetActorLocationAndRotation(
         CurrentOverviewFocus - Rotation.Vector() * CurrentOverviewDistance, Rotation);
 }
 
+float AAkUGCPlayerController::GetOverviewMaxDistance() const
+{
+    return AkUGCorcCitadel::IsOrcCitadelMap(GetWorld()) ? 36000.0f : AkOverviewMaxDistance;
+}
+
+float AAkUGCPlayerController::GetOverviewBounds() const
+{
+    return AkUGCorcCitadel::IsOrcCitadelMap(GetWorld()) ? 15000.0f : AkOverviewBounds;
+}
+
+float AAkUGCPlayerController::GetOverviewPitchForDistance() const
+{
+    if (!AkUGCorcCitadel::IsOrcCitadelMap(GetWorld())) { return AkOverviewPitchForDistance(OverviewDistance); }
+    const float Alpha = FMath::Clamp((OverviewDistance - AkOverviewMinDistance) / (GetOverviewMaxDistance() - AkOverviewMinDistance), 0.0f, 1.0f);
+    return FMath::Lerp(-45.0f, -78.0f, Alpha);
+}
+
 void AAkUGCPlayerController::FocusOverviewOn(const FVector& WorldLocation)
 {
+    const float Bounds = GetOverviewBounds();
     OverviewFocus = FVector(
-        FMath::Clamp(WorldLocation.X, -AkOverviewBounds, AkOverviewBounds),
-        FMath::Clamp(WorldLocation.Y, -AkOverviewBounds, AkOverviewBounds),
+        FMath::Clamp(WorldLocation.X, -Bounds, Bounds),
+        FMath::Clamp(WorldLocation.Y, -Bounds, Bounds),
         0.0f);
 }
 
 void AAkUGCPlayerController::ZoomOverview(float Steps)
 {
     OverviewDistance = FMath::Clamp(
-        OverviewDistance * FMath::Pow(0.88f, Steps), AkOverviewMinDistance, AkOverviewMaxDistance);
+        OverviewDistance * FMath::Pow(0.88f, Steps), AkOverviewMinDistance, GetOverviewMaxDistance());
     UE_LOG(LogTemp, Verbose, TEXT("[AkUGCamera] Zoom target Distance=%.0f"), OverviewDistance);
+}
+
+void AAkUGCPlayerController::PitchOverview(float Degrees)
+{
+    OverviewPitch = FMath::Clamp(OverviewPitch + Degrees, AkOverviewSteepPitch, AkOverviewFlatPitch);
+    UE_LOG(LogTemp, Log, TEXT("[AkUGCamera] Pitch target=%.1f"), OverviewPitch);
+}
+
+void AAkUGCPlayerController::BeginOverviewDrag()
+{
+    bRightDragActive = true;
+    RightDragAccumulated = FVector2D::ZeroVector;
+    float MouseX = 0.0f;
+    float MouseY = 0.0f;
+    bDragMousePositionValid = GetMousePosition(MouseX, MouseY);
+    LastDragMousePosition = FVector2D(MouseX, MouseY);
+}
+
+void AAkUGCPlayerController::EndOverviewDrag()
+{
+    bRightDragActive = false;
+    bDragMousePositionValid = false;
+    RightDragAccumulated = FVector2D::ZeroVector;
+}
+
+void AAkUGCPlayerController::BeginPitchDrag()
+{
+    bPitchDragActive = true;
+    float MouseX = 0.0f;
+    float MouseY = 0.0f;
+    bPitchMousePositionValid = GetMousePosition(MouseX, MouseY);
+    LastPitchMousePosition = FVector2D(MouseX, MouseY);
+}
+
+void AAkUGCPlayerController::EndPitchDrag()
+{
+    bPitchDragActive = false;
+    bPitchMousePositionValid = false;
 }
 
 void AAkUGCPlayerController::UpdateOverviewCamera(float DeltaSeconds)
@@ -273,6 +367,27 @@ void AAkUGCPlayerController::UpdateOverviewCamera(float DeltaSeconds)
     if (IsInputKeyDown(EKeys::D) || IsInputKeyDown(EKeys::Right)) { PanInput.X += 1.0; }
     if (IsInputKeyDown(EKeys::A) || IsInputKeyDown(EKeys::Left)) { PanInput.X -= 1.0; }
 
+    // War3 式边缘滚屏：鼠标接触可见游戏视口边缘即持续平移。
+    // 拖拽操作期间暂停边缘滚屏，避免两套相机输入互相叠加。
+    if (!bRightDragActive && !bPitchDragActive)
+    {
+        float MouseX = 0.0f;
+        float MouseY = 0.0f;
+        int32 ViewX = 0;
+        int32 ViewY = 0;
+        if (GetMousePosition(MouseX, MouseY))
+        {
+            GetViewportSize(ViewX, ViewY);
+            if (ViewX > 0 && ViewY > 0)
+            {
+                if (MouseX <= AkOverviewEdgeScrollLeftTopPixels) { PanInput.X -= 1.0; }
+                else if (MouseX >= ViewX - AkOverviewEdgeScrollPixels) { PanInput.X += 1.0; }
+                if (MouseY <= AkOverviewEdgeScrollLeftTopPixels) { PanInput.Y += 1.0; }
+                else if (MouseY >= ViewY - AkOverviewEdgeScrollPixels) { PanInput.Y -= 1.0; }
+            }
+        }
+    }
+
     const FRotator YawRotation(0.0f, CurrentOverviewYaw, 0.0f);
     const FVector Forward = YawRotation.Vector();
     const FVector Right = FRotationMatrix(YawRotation).GetUnitAxis(EAxis::Y);
@@ -280,7 +395,12 @@ void AAkUGCPlayerController::UpdateOverviewCamera(float DeltaSeconds)
     if (!PanInput.IsNearlyZero())
     {
         PanInput.Normalize();
-        float PanSpeed = AkOverviewPanSpeed * FMath::Max(CurrentOverviewDistance / 5600.0f, 0.35f);
+        const bool bKeyboardPan = IsInputKeyDown(EKeys::W) || IsInputKeyDown(EKeys::A)
+            || IsInputKeyDown(EKeys::S) || IsInputKeyDown(EKeys::D)
+            || IsInputKeyDown(EKeys::Up) || IsInputKeyDown(EKeys::Down)
+            || IsInputKeyDown(EKeys::Left) || IsInputKeyDown(EKeys::Right);
+        float PanSpeed = (bKeyboardPan ? AkOverviewPanSpeed : AkOverviewEdgeScrollSpeed)
+            * FMath::Max(CurrentOverviewDistance / 5600.0f, 0.35f);
         if (IsInputKeyDown(EKeys::LeftShift) || IsInputKeyDown(EKeys::RightShift))
         {
             PanSpeed *= AkOverviewPanBoost;
@@ -288,51 +408,136 @@ void AAkUGCPlayerController::UpdateOverviewCamera(float DeltaSeconds)
         OverviewFocus += (Forward * PanInput.Y + Right * PanInput.X) * PanSpeed * DeltaSeconds;
     }
 
-    // 按住右键拖拽平移：位移按当前距离换算，拖到哪看到哪。
-    if (IsInputKeyDown(EKeys::RightMouseButton))
+    // War3 风格：鼠标保持可见，左键拖拽抓住地图平移。
+    // 使用绝对光标位置差，而不是捕获模式下可能丢失的 MouseDelta，保证滑动可靠。
+    if (bRightDragActive || IsInputKeyDown(EKeys::LeftMouseButton))
     {
-        float MouseDeltaX = 0.0f;
-        float MouseDeltaY = 0.0f;
-        GetInputMouseDelta(MouseDeltaX, MouseDeltaY);
-        if (!FMath::IsNearlyZero(MouseDeltaX) || !FMath::IsNearlyZero(MouseDeltaY))
+        float MouseX = 0.0f;
+        float MouseY = 0.0f;
+        if (GetMousePosition(MouseX, MouseY))
         {
-            const float DragScale = CurrentOverviewDistance * 0.0018f;
-            OverviewFocus += Right * (-MouseDeltaX * DragScale) + Forward * (MouseDeltaY * DragScale);
+            const FVector2D CurrentMouse(MouseX, MouseY);
+            if (!bDragMousePositionValid)
+            {
+                LastDragMousePosition = CurrentMouse;
+                bDragMousePositionValid = true;
+            }
+            else
+            {
+                const FVector2D MouseDelta = CurrentMouse - LastDragMousePosition;
+                LastDragMousePosition = CurrentMouse;
+                if (!MouseDelta.IsNearlyZero())
+                {
+                    RightDragAccumulated += MouseDelta;
+                    const float DragScale = CurrentOverviewDistance * 0.0018f;
+                    OverviewFocus += Right * (-MouseDelta.X * DragScale) + Forward * (MouseDelta.Y * DragScale);
+                }
+            }
         }
     }
 
-    // Q/E 绕焦点旋转。
+    // 屏幕 Y 向下为正：右键向上拖更俯视，向下拖更接近水平；鼠标保持可见。
+    if (bPitchDragActive || IsInputKeyDown(EKeys::RightMouseButton))
+    {
+        float MouseX = 0.0f;
+        float MouseY = 0.0f;
+        if (GetMousePosition(MouseX, MouseY))
+        {
+            const FVector2D CurrentMouse(MouseX, MouseY);
+            if (!bPitchMousePositionValid)
+            {
+                LastPitchMousePosition = CurrentMouse;
+                bPitchMousePositionValid = true;
+            }
+            else
+            {
+                const float DeltaY = CurrentMouse.Y - LastPitchMousePosition.Y;
+                LastPitchMousePosition = CurrentMouse;
+                if (!FMath::IsNearlyZero(DeltaY))
+                {
+                    OverviewPitch = FMath::Clamp(
+                        OverviewPitch + DeltaY * 0.16f, AkOverviewSteepPitch, AkOverviewFlatPitch);
+                }
+            }
+        }
+    }
+
+    // Q/E 绕焦点旋转；R/F 仍作为离散俯仰备用键。
     if (IsInputKeyDown(EKeys::Q)) { OverviewYaw -= AkOverviewRotateSpeed * DeltaSeconds; }
     if (IsInputKeyDown(EKeys::E)) { OverviewYaw += AkOverviewRotateSpeed * DeltaSeconds; }
+    OverviewPitch = FMath::Clamp(OverviewPitch, AkOverviewSteepPitch, AkOverviewFlatPitch);
 
     const bool bCameraInput = !PanInput.IsNearlyZero()
+        || bRightDragActive
+        || bPitchDragActive
+        || IsInputKeyDown(EKeys::LeftMouseButton)
         || IsInputKeyDown(EKeys::RightMouseButton)
         || IsInputKeyDown(EKeys::Q)
         || IsInputKeyDown(EKeys::E);
 
-    OverviewFocus.X = FMath::Clamp(OverviewFocus.X, -AkOverviewBounds, AkOverviewBounds);
-    OverviewFocus.Y = FMath::Clamp(OverviewFocus.Y, -AkOverviewBounds, AkOverviewBounds);
+    const float Bounds = GetOverviewBounds();
+    OverviewFocus.X = FMath::Clamp(OverviewFocus.X, -Bounds, Bounds);
+    OverviewFocus.Y = FMath::Clamp(OverviewFocus.Y, -Bounds, Bounds);
     OverviewFocus.Z = 0.0f;
 
     CurrentOverviewFocus = FMath::VInterpTo(CurrentOverviewFocus, OverviewFocus, DeltaSeconds, AkOverviewFocusSmoothing);
     CurrentOverviewDistance = FMath::FInterpTo(CurrentOverviewDistance, OverviewDistance, DeltaSeconds, AkOverviewZoomSmoothing);
     CurrentOverviewYaw = FMath::FInterpTo(CurrentOverviewYaw, OverviewYaw, DeltaSeconds, AkOverviewYawSmoothing);
+    CurrentOverviewPitch = FMath::FInterpTo(CurrentOverviewPitch, OverviewPitch, DeltaSeconds, AkOverviewYawSmoothing);
 
-    const FRotator Rotation(AkOverviewPitchForDistance(CurrentOverviewDistance), CurrentOverviewYaw, 0.0f);
+    const FRotator Rotation(CurrentOverviewPitch, CurrentOverviewYaw, 0.0f);
     OverviewCamera->SetActorLocationAndRotation(
         CurrentOverviewFocus - Rotation.Vector() * CurrentOverviewDistance, Rotation);
     if (bCameraInput)
     {
         // Verbose：默认不输出，排查相机手感时用来读取真实机位。
-        UE_LOG(LogTemp, Verbose, TEXT("[AkUGCamera] Input Focus=%s Distance=%.0f Yaw=%.0f Location=%s"),
-            *CurrentOverviewFocus.ToString(), CurrentOverviewDistance, CurrentOverviewYaw,
+        UE_LOG(LogTemp, Verbose, TEXT("[AkUGCamera] Input Focus=%s Distance=%.0f Pitch=%.1f Yaw=%.1f Location=%s"),
+            *CurrentOverviewFocus.ToString(), CurrentOverviewDistance, CurrentOverviewPitch, CurrentOverviewYaw,
             *OverviewCamera->GetActorLocation().ToString());
     }
 }
 
+void AAkUGCPlayerController::BuildTower(int32 SlotNumber)
+{
+    ToggleBuildSlot(SlotNumber - 1);
+}
+
+void AAkUGCPlayerController::ToggleBuildSlot(int32 SlotIndex)
+{
+    if (!IsLocalController() || !HasAuthority() || !AkUGCGreyValley::IsPlayerBuildMap(GetWorld())) { return; }
+    AAkUGCGameMode* Mode = GetWorld()->GetAuthGameMode<AAkUGCGameMode>();
+    if (!Mode) { return; }
+    bool bBuilt = false;
+    FString Error;
+    const int32 SlotNumber = SlotIndex + 1;
+    const bool bOrcCitadel = AkUGCorcCitadel::IsOrcCitadelMap(GetWorld());
+    const int32 Cost = bOrcCitadel ? AkUGCorcCitadel::TowerCost : AkUGCGreyValley::TowerCost;
+    if (Mode->TogglePlayerBuildSlot(SlotIndex, bBuilt, &Error))
+    {
+        BuildStatus = bBuilt
+            ? FString::Printf(TEXT("SLOT %d: TOWER BUILT (-%d)"), SlotNumber, Cost)
+            : FString::Printf(TEXT("SLOT %d: TOWER REMOVED (+%d)"), SlotNumber, Cost);
+    }
+    else
+    {
+        BuildStatus = FString::Printf(TEXT("SLOT %d: %s"), SlotNumber, *Error);
+    }
+    UE_LOG(LogTemp, Log, TEXT("[AkUGCGreyValley] %s"), *BuildStatus);
+}
+
 void AAkUGCPlayerController::ResetOverview()
 {
-    OverviewFocus = FVector(-780.0, 0.0, 0.0);
-    OverviewDistance = 5600.0f;
+    ApplyDefaultOverview();
+}
+
+void AAkUGCPlayerController::ApplyDefaultOverview()
+{
+    // 这两张地图都以原点为中心，默认机位需要拉远并对准中心。
+    const bool bGreyValley = AkUGCGreyValley::IsPlayerBuildMap(GetWorld());
+    const bool bOrcCitadel = AkUGCorcCitadel::IsOrcCitadelMap(GetWorld());
+    OverviewFocus = bGreyValley ? FVector::ZeroVector : FVector(-780.0, 0.0, 0.0);
+    // 默认先看城堡和内圈植被，滚轮可拉远到整张300米战场。
+    OverviewDistance = bOrcCitadel ? 14000.0f : (bGreyValley ? 6200.0f : 5600.0f);
     OverviewYaw = 0.0f;
+    OverviewPitch = GetOverviewPitchForDistance();
 }
