@@ -155,8 +155,12 @@ def verify(args):
         host.wait_for(f"IpNetDriver listening on port {port}", 240)
         host.wait_for(f"{PROBE} role=host open ok=1", 240)
 
+        fault_args = []
+        if args.fault:
+            fault_args = [f"-RpgNetDrop={args.drop}", f"-RpgNetStall={args.stall}",
+                          f"-RpgNetStallAt={args.stall_at}"]
         guest, handle, guest_args = launch(editor, project, "guest", f"127.0.0.1:{port}", output,
-                                           ["-RpgNet=join", "-RpgPlayer=guest", "-RpgLobbyProbe=1"])
+                                           ["-RpgNet=join", "-RpgPlayer=guest", "-RpgLobbyProbe=1", *fault_args])
         processes.append(guest)
         handles.append(handle)
         (output / "guest.argv.json").write_text(json.dumps(guest_args, indent=2), encoding="utf-8")
@@ -167,6 +171,12 @@ def verify(args):
         # The guest now simulates too: it loads the host's document, applies the host's frames and reports a hash
         # per frame, so its own frame counter has to move.
         guest.wait_for(f"{PROBE} role=guest frame=", 240)
+        if args.fault:
+            # The fault window is armed at frame 20 and lasts 0.75 s: the run has to wait for it to happen and to
+            # end before it can claim anything about gaps, stalls or recovery.
+            guest.wait_for("role=guest interpstate=3", 90)
+            guest.wait_for("[AkUGCRpgNetFault] stream recovered", 90)
+            time.sleep(1.5)
 
         host_text, guest_text = host.text(), guest.text()
         host_snap, guest_snap = last_snapshot(host_text, "host"), last_snapshot(guest_text, "guest")
@@ -265,6 +275,20 @@ def verify(args):
               tail(guest_text, 3))
         # The guest reports a checksum per applied frame and the host compares it: a silent divergence would show up
         # here as a desync status instead of a passing lobby.
+        if args.fault:
+            states = [(int(state), int(gaps), int(stalls)) for state, gaps, stalls in re.findall(
+                r"role=guest interpstate=(\d+) gaps=(\d+) stalls=(\d+)", guest_text)]
+            state_history = [entry[0] for entry in states]
+            last_gaps = states[-1][1] if states else 0
+            last_stalls = states[-1][2] if states else 0
+            check("fault_run_saw_a_gap", 2 in state_history, f"states={state_history}")
+            check("fault_run_saw_a_stall", 3 in state_history, f"states={state_history}")
+            check("fault_run_recovered", bool(state_history) and state_history[-1] == 1,
+                  f"states={state_history}")
+            check("fault_run_counted_losses", last_gaps >= 1 and last_stalls >= 1,
+                  f"gaps={last_gaps} stalls={last_stalls}")
+            check("fault_run_logged_the_armed_switch", f"faultdrop={args.drop:.1f}%" in guest_text,
+                  f"faultdrop={args.drop:.1f}%")
         check("no_desync_was_reported", "desync: " not in host_text and "desync: " not in guest_text,
               "the host compares every guest frame hash")
 
@@ -274,6 +298,7 @@ def verify(args):
             "map": args.map,
             "port": port,
             "seats": args.seats,
+            "fault": bool(args.fault),
             "duration_seconds": round(time.monotonic() - started, 1),
             "host_snapshot": host_sig,
             "guest_snapshot": guest_sig,
@@ -306,6 +331,10 @@ def main():
     parser.add_argument("--map", default="RPG_CreatorDemo")
     parser.add_argument("--seats", type=int, default=2)
     parser.add_argument("--output", default="")
+    parser.add_argument("--fault", action="store_true", help="inject picture-path faults on the guest")
+    parser.add_argument("--drop", type=float, default=25.0, help="drop percent for --fault")
+    parser.add_argument("--stall", type=float, default=0.75, help="stall seconds for --fault")
+    parser.add_argument("--stall-at", type=int, default=20, help="frame index the stall begins at")
     args = parser.parse_args()
     engine = Path(args.engine)
     args.editor = str(engine / "Engine/Binaries/Win64/UnrealEditor-Cmd.exe")

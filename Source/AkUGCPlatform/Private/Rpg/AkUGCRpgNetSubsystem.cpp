@@ -432,8 +432,19 @@ void UAkUGCRpgNetSubsystem::GuestTick(float DeltaTime)
     }
     RpgSubsystem->RefreshPresentation();
     // Each committed frame becomes an interpolation sample: the guest draws between frames, never the raw steps.
-    RpgSubsystem->PushInterpolationSample(Client.GetFrame(),
-        Client.GetFrame() * (AkUGCRpgNetRecipe::FrameMilliseconds / 1000.0));
+    // -RpgNetDrop / -RpgNetStall sit exactly here: they damage the picture path, never the committed frame list,
+    // because a committed frame that was really lost would end the room instead of stuttering it.
+    EnsureFaultConfigured();
+    // A stall-only run has no drop percentage, so the injector is not "enabled" until the stall arms itself.
+    if (FaultInjector.IsEnabled() || FaultStallSeconds > 0.0)
+    {
+        ApplyInterpFaults(Client.GetFrame());
+    }
+    else
+    {
+        RpgSubsystem->PushInterpolationSample(Client.GetFrame(),
+            Client.GetFrame() * (AkUGCRpgNetRecipe::FrameMilliseconds / 1000.0));
+    }
     if (AAkUGCRpgPlayerController* PC = LocalController())
     {
         for (const FAkUGCRpgRoomApplyReport& Report : Reports)
@@ -1362,6 +1373,81 @@ bool UAkUGCRpgNetSubsystem::HostLobbyIntentFrom(AAkUGCRpgPlayerController* PC, c
     return bApplied;
 }
 
+void UAkUGCRpgNetSubsystem::EnsureFaultConfigured()
+{
+    if (bFaultConfigured)
+    {
+        return;
+    }
+    bFaultConfigured = true;
+    FString DropValue, StallValue, StallAtValue;
+    double DropPercent = 0.0;
+    if (FParse::Value(FCommandLine::Get(), TEXT("RpgNetDrop="), DropValue))
+    {
+        DropPercent = FCString::Atod(*DropValue);
+    }
+    if (FParse::Value(FCommandLine::Get(), TEXT("RpgNetStall="), StallValue))
+    {
+        FaultStallSeconds = FCString::Atod(*StallValue);
+    }
+    if (FParse::Value(FCommandLine::Get(), TEXT("RpgNetStallAt="), StallAtValue))
+    {
+        FaultStallAtFrame = FMath::Max(1, FCString::Atoi(*StallAtValue));
+    }
+    if (DropPercent <= 0.0 && FaultStallSeconds <= 0.0)
+    {
+        return;
+    }
+    // Seed fixed: a failing acceptance run has to be replayable frame for frame. The stall is armed later, by
+    // ApplyInterpFaults, because arming needs a wall clock and the stream has to be warm first.
+    FaultInjector.Configure(DropPercent, 0.0, 0.0, 1337);
+    UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNetFault] armed drop=%.1f%% stall=%.2fs at frame %d"),
+        FaultInjector.GetDropPercent(), FaultStallSeconds, FaultStallAtFrame);
+}
+
+void UAkUGCRpgNetSubsystem::ApplyInterpFaults(int32 Frame)
+{
+    UWorld* World = GetWorld();
+    if (!World)
+    {
+        return;
+    }
+    const double Now = World->GetTimeSeconds();
+    // One stall per session: HasStalled() stays true after the first window, so the injector cannot re-arm itself and
+    // turn the acceptance run into an endless freeze.
+    if (!bFaultStallArmed && !FaultInjector.HasStalled() && FaultStallSeconds > 0.0 && Frame >= FaultStallAtFrame)
+    {
+        bFaultStallArmed = true;
+        FaultInjector.ArmStall(Now, FaultStallSeconds);
+        UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNetFault] stall begins at frame %d for %.2fs"), Frame,
+            FaultStallSeconds);
+    }
+    // One-shot: report the end of the stall exactly once, whatever the drop dice say about this frame.
+    if (bFaultStallArmed && FaultInjector.HasStalled() && !FaultInjector.IsStalling(Now))
+    {
+        bFaultStallArmed = false;
+        UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNetFault] stream recovered at frame %d (dropped %d, held %d)"),
+            Frame, InterpFaultDropped, InterpFaultHeld);
+    }
+    const FAkUGCRpgNetFaultResult Result = FaultInjector.Decide(Now);
+    auto* RpgSubsystem = Rpg();
+    if (Result.Decision == EAkUGCRpgNetFaultDecision::Emit && RpgSubsystem)
+    {
+        RpgSubsystem->PushInterpolationSample(Frame, Frame * (AkUGCRpgNetRecipe::FrameMilliseconds / 1000.0));
+        return;
+    }
+    // Dropped and held frames are both simply not fed: replaying a held sample would have to carry its own positions
+    // to be honest, and it would arrive with a stale frame number attached to fresh state.
+    if (Result.Decision == EAkUGCRpgNetFaultDecision::Drop)
+    {
+        ++InterpFaultDropped;
+    }
+    else
+    {
+        ++InterpFaultHeld;
+    }
+}
+
 void UAkUGCRpgNetSubsystem::LobbyProbeLogSnapshot(const TCHAR* RoleLabel)
 {
     FAkUGCRpgLobbyView View;
@@ -1486,6 +1572,22 @@ void UAkUGCRpgNetSubsystem::LobbyProbeTick(float DeltaTime)
         bLobbyProbeFrameLogged = true;
         UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=guest frame=%d buffered=%d"),
             Client.GetFrame(), Client.GetBufferedFrames());
+    }
+    // Fault runs need the transitions, not just the final state: "it went gapped and came back" is the evidence.
+    if (Role == EAkUGCRpgRoomRole::Guest && FaultInjector.IsEnabled())
+    {
+        if (auto* RpgSubsystem = Rpg())
+        {
+            const int32 State = RpgSubsystem->GetInterpolationState();
+            if (State != LastProbeInterpState)
+            {
+                LastProbeInterpState = State;
+                UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=guest interpstate=%d gaps=%d stalls=%d "
+                    "dropped=%d held=%d faultdrop=%.1f%%"), State, RpgSubsystem->GetInterpolationGaps(),
+                    RpgSubsystem->GetInterpolationStalls(), InterpFaultDropped, InterpFaultHeld,
+                    FaultInjector.GetDropPercent());
+            }
+        }
     }
     // Smoothing needs two frames to work with, so it is reported as its own fact instead of being squeezed into the
     // frame-1 line (where the buffer is still too shallow to say anything).

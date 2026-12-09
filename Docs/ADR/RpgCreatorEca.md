@@ -503,3 +503,21 @@
 - 与上一轮一样要老实说明的：这份双进程证据里 `gaps=0 stalls=0 state=1`——本机 loopback 的链路太干净，**没有真的丢过帧、也没有真的断过流**。脚本因此断言的是"状态是 Running、缺口与断流计数可读、健康链路下断流必须为 0"，而"真的丢帧/真的断流会发生什么"由 Core 三个测试逐条钉住。要在实验室里造出真丢帧，需要在传输层注入丢包（下一轮候选）。
 - 已知限制：没有丢包注入，端到端只验证了"健康链路不误报"；缺口处是"保持 + 跳步"，视觉上仍是一次台阶（只是不再穿越中间地形）；断流只冻结画面，不会提示玩家"正在等待主机"（状态只在日志/探针里，HUD 未接）；`StallCount` 与 `GapCount` 只增不清（除 `Reset`），长局里的数值不适合当"当前健康度"；阈值 0.15/0.5 是常数，未按帧距自适应（20Hz 是硬前提）；客机画面仍无肉眼/像素验收。
 - 仍未实现（对照 War3 编辑器）：传输层丢包注入与恢复演练；断流时的玩家可见提示与重连；服务器权威校验与防作弊；观战与回放播放器 UI；跨设备/跨网络的多端验收。
+
+## 第三十三轮：故障注入（真造出丢帧与断流，并断言 Gap/Stall/恢复）
+
+- 目标：上一轮的缺口与断流只有 Core 测试，双进程验收里 `gaps=0 stalls=0`——因为本机 loopback 太干净，那两条代码路径在端到端上从没被走过。本轮给"画面馈线"加可控故障注入，让验收脚本**主动**造出丢帧和断流，并要求证据里真的出现 `Gapped` → `Stalled` → 恢复。
+- 为什么注入在画面馈线而不是在传输层：lockstep 传输**没有重传**，一帧提交过的命令真的丢了，房间直接进 desync/超时收场——那不是"卡一下"，是把被测对象打死。缺口/断流逻辑本来就活在插值器这一层（它决定"画什么"），所以在 `PushInterpolationSample` 之前注入才是诚实的：模拟仍逐帧推进、哈希仍逐帧一致，坏掉的只有画面。
+- Core 模块（`AkUGCCore/Public/Rpg/AkUGCRpgNetFault.h`）：`FAkUGCRpgNetFaultInjector`。
+  - `Configure(DropPercent, DelaySeconds, JitterSeconds, Seed)`：百分比与秒数都被 `Clamp` 到合理上限（100% / 2s / 1s），`Seed` 固定随机序列——**同样的种子丢同样的帧**，失败的运行可以逐帧复现。
+  - `Decide(NowSeconds)` 返回 `Emit | Drop | Hold`（含 `DeliverAt`）：停顿窗口内一律 `Hold` 并给同一个截止时刻；否则按百分比掷骰决定丢不丢；剩下的加上 `Delay + 对称抖动` 变成 `Hold`。
+  - `ArmStall(Now, Seconds)`：**一次性**停顿窗口，`HasStalled()` 之后不会自我重装（这一条是本轮被真跑出来的 bug，见下）。`Reset()` / `IsEnabled()` / `GetSeen/GetDropped/GetHeld/GetDelayed()` 供日志与断言。
+- UE 接线（客机侧）：`-RpgNetDrop=<百分比>`、`-RpgNetStall=<秒>`、`-RpgNetStallAt=<帧号，默认 20>`。`EnsureFaultConfigured()` 只解析一次（种子固定 1337）；`ApplyInterpFaults(Frame)` 在每帧 `ApplyReady` 之后决定"这一帧的插值样本推不推"，并在停顿开始/结束时各打一行 `[AkUGCRpgNetFault]`。被 `Drop`/`Hold` 的样本**不重放**——重放一个延迟样本必须带上它自己的位置，否则就是把当前状态贴上旧帧号，这是本轮明确不做的事（Delay/Jitter 分支已在 Core 实现并测试，但**没有**接到命令行，理由同上）。
+- 探针加状态转变日志：`role=guest interpstate=<0|1|2|3> gaps=… stalls=… dropped=… held=… faultdrop=…`，只在状态变化时打，所以验收能读到完整的 `Idle→Running→Gapped→Stalled→Gapped→Running` 序列，而不是一帧快照。
+- 验收脚本新增 `--fault`（默认 `--drop 25 --stall 0.75 --stall-at 20`）：客机带三个开关启动，脚本**等** `interpstate=3`（停顿）与 `[AkUGCRpgNetFault] stream recovered` 之后再多等 1.5 秒，再断言 `Gapped` 与 `Stalled` 都出现过、最终回到 `Running`、`gaps≥1 && stalls≥1`、注入开关确实生效。
+- **真跑过程中抓到的两个 bug（都是开关写对、逻辑写错）**：
+  1. 停顿会**自我重装**：恢复时把 `bFaultStallArmed` 置回 false，而装填条件是 `Frame >= StallAtFrame` 恒真，于是每 0.8 秒停顿一次，画面永远在冻结——证据里出现 `held=39` 且状态停在 `Stalled`。修法是装填前加 `!FaultInjector.HasStalled()`，一个会话只停一次。
+  2. 恢复日志原本挂在"这一帧恰好 `Emit`"的条件上，被 25% 的丢包骰子一搅就可能永远不打印；改成只判断"停过 + 现在不在窗口内"，一次性上报。
+- 验证（真实数字）：Build.bat `Result: Succeeded`；定向 `Automation RunTests AkUGC.Core.Rpg.NetFault` **3/3**（`NetFaultDrop`：关闭时不丢、30% 实际落在 22%~38%、同种子零差异、150% 被夹到 100%；`NetFaultDelay`：延迟=Hold 且截止时刻 +0.12、抖动在 ±0.04 内且永不为负、固定延迟保持顺序；`NetFaultStall`：窗口内全 Hold 且截止时刻一致、计数正确、窗口后恢复 Emit 且不重装、0 秒停顿是空操作）；全量 `Automation RunTests AkUGC` **266** 项全部通过、0 失败（上一轮 263 + 本轮 3，`Saved/Logs/RpgFull12.log`）；`python Tools/Tests/verify_rpg_lobby.py`（健康链路）**31/31 通过**；`python Tools/Tests/verify_rpg_lobby.py --fault` **36/36 通过、46.7 秒**，状态序列 `[0,1,2,3,2,1,0,1,2,3,2,1]`、`gaps=2 stalls=1 dropped=5`、全程无 desync（`Saved/Acceptance/RpgLobby/20261209_195116/lobby_result.json`）；`Tools/Tests/verify_rpg_boundary.py` 通过。
+- 已知限制：注入只作用于**画面馈线**，传输层的真丢包/真延迟仍未演练（协议无重传，需要先做重传或状态增量同步）；`Delay/Jitter` 分支在 Core 里实现并测试，但命令行没接（缺"暂存样本通道"）；停顿只有一次性窗口，没有"周期性抖动"或"逐步恶化"场景；`held` 样本被丢弃，恢复后的第一帧因此是一次大跳（正是 `Gapped` 的来源，视觉上会看到一次台阶）；阈值与开关都是常数，没有按设备档位抽象；客机画面仍无肉眼/像素验收。
+- 仍未实现（对照 War3 编辑器）：传输层丢包注入与重传演练；断流时玩家可见的"正在等待主机"提示与自动重连；服务器权威校验与防作弊；观战与回放播放器 UI；跨设备/跨网络的多端验收。

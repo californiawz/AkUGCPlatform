@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "Rpg/AkUGCRpgLobby.h"
+#include "Rpg/AkUGCRpgNetFault.h"
 #include "Rpg/AkUGCRpgNet.h"
 #include "Rpg/AkUGCRpgNetRoom.h"
 #include "Rpg/AkUGCRpgReplay.h"
@@ -176,6 +177,10 @@ private:
     void RefreshLobbyJson();
     /** Host: turns a map argument (1-based index, title or id) into a package id from the lobby's own list. */
     bool ResolveMapChoice(const FString& Arg, FGuid& OutId, FString& OutError) const;
+    /** Reads the -RpgNetDrop / -RpgNetStall / -RpgNetStallAt switches once. */
+    void EnsureFaultConfigured();
+    /** Applies the picture-path fault injection to one committed frame before it reaches the interpolator. */
+    void ApplyInterpFaults(int32 Frame);
     /** One probe step; only ever called when LobbyProbeRequested() said so. */
     void LobbyProbeTick(float DeltaTime);
     /** Probe evidence: the lobby digest plus the panel digest, in one line a script can parse. */
@@ -184,6 +189,15 @@ private:
     bool bLobbyProbeStarted = false;
     bool bLobbyProbeFrameLogged = false;
     bool bLobbyProbeInterpLogged = false;
+    /** Last interpolation state the probe reported, so only real transitions are logged. */
+    int32 LastProbeInterpState = -1;
+    FAkUGCRpgNetFaultInjector FaultInjector;
+    bool bFaultConfigured = false;
+    bool bFaultStallArmed = false;
+    double FaultStallSeconds = 0.0;
+    int32 FaultStallAtFrame = 20;
+    int32 InterpFaultDropped = 0;
+    int32 InterpFaultHeld = 0;
     bool bLobbyProbeReadySent = false;
     bool bLobbyProbeWarned = false;
     double LobbyProbeElapsed = 0.0;
