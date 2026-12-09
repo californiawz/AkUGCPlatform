@@ -1,0 +1,178 @@
+#pragma once
+
+#include "CoreMinimal.h"
+
+struct FAkUGCRpgDocument;
+class FAkUGCRpgRuntime;
+
+/**
+ * Multiplayer limits, mirroring the war3 lobby: at most 24 slots, and a frame only runs when every slot has
+ * spoken for it. Everything here is a hard bound so a hostile or lagging peer can never grow our memory.
+ */
+namespace AkUGCRpgNetLimits
+{
+    /** Wire marker: a command that does not carry it is not ours and is refused outright. */
+    inline constexpr const TCHAR* CommandFormat = TEXT("akugc.rpg.netcmd");
+    inline constexpr int32 CommandFormatVersion = 1;
+    /** war3's lobby cap; the authored document has its own, smaller, player limit. */
+    inline constexpr int32 MaxPlayers = 24;
+    /** Frame length bounds. 20 fps is the slowest we accept, matching war3's default turn rate order. */
+    inline constexpr int32 MinFrameMilliseconds = 10;
+    inline constexpr int32 MaxFrameMilliseconds = 200;
+    inline constexpr int32 DefaultFrameMilliseconds = 50;
+    /** A peer may not run ahead of the crowd by more than this many frames. */
+    inline constexpr int32 MaxFrameLag = 32;
+    /** Total buffered commands across all frames; a peer that spams is disconnected by back pressure. */
+    inline constexpr int32 MaxQueuedCommands = 512;
+    inline constexpr int32 MaxCommandJsonBytes = 1024;
+    /** One command per slot per frame, so a frame has at most this many commands. */
+    inline constexpr int32 MaxCommandsPerFrame = MaxPlayers;
+}
+
+/**
+ * One player intent for one frame.
+ *
+ * Lockstep means the command is the *only* thing that crosses the wire: every peer loads the same document and
+ * replays the same ordered command list, so the simulation is reproduced rather than transmitted. Field meaning
+ * follows the document's own Key/Target convention and depends on Type:
+ *  - OrderMove:    Actor = unit to walk, Location = goal.
+ *  - CastAbility:  Actor = caster, Key = ability id, Target = optional explicit target.
+ *  - UseItem:      Actor = unit, Slot = inventory slot, Target = optional explicit target.
+ *  - Interact:     Actor = source unit, Target = interactable entity.
+ *  - DialogButton: Actor = the player slot clicking, Key = dialog id, Target = button id.
+ *  - NoOp:         nothing to do this frame; a silent slot would stall the whole match, so idling is explicit.
+ */
+enum class EAkUGCRpgNetCommandType : uint8
+{
+    NoOp,
+    OrderMove,
+    CastAbility,
+    UseItem,
+    Interact,
+    DialogButton
+};
+
+struct AKUGCCORE_API FAkUGCRpgNetCommand
+{
+    /** Frame this intent belongs to; the session owns the ordering, so peers never negotiate it. */
+    int32 Frame = 0;
+    /** Authored player slot id that issued the intent. */
+    FName Player;
+    EAkUGCRpgNetCommandType Type = EAkUGCRpgNetCommandType::NoOp;
+    /** Unit acting, or the player slot for DialogButton. */
+    FName Actor;
+    /** Ability id, dialog id, or None. */
+    FName Key;
+    /** Explicit target entity, button id, or None. */
+    FName Target;
+    FVector Location = FVector::ZeroVector;
+    int32 Slot = 0;
+};
+
+/**
+ * Command wire format: one flat JSON object per command, small enough to send per frame.
+ *
+ * The codec is symmetric and canonical (a serialize/deserialize round trip is byte-identical), because peers
+ * exchange these texts and any formatting difference would make two identical matches hash differently.
+ */
+struct AKUGCCORE_API FAkUGCRpgNetCommandCodec
+{
+    static FString TypeToString(EAkUGCRpgNetCommandType Type);
+    static bool TypeFromString(const FString& Text, EAkUGCRpgNetCommandType& OutType);
+
+    /** Rejects anything the session would have to guess about: unknown type, missing ids, non-finite location. */
+    static bool Validate(const FAkUGCRpgNetCommand& Command, FString* Error = nullptr);
+    static bool Serialize(const FAkUGCRpgNetCommand& Command, FString& OutJson, FString* Error = nullptr);
+    static bool Deserialize(const FString& Json, FAkUGCRpgNetCommand& OutCommand, FString* Error = nullptr);
+};
+
+/**
+ * Deterministic state checksum.
+ *
+ * Peers compare this after every frame instead of shipping state, which is what makes a desync a *detected*
+ * event rather than a silent drift. Doubles are quantized (positions and resources to 1/100) and every map is
+ * written in sorted order, so the hash depends on the simulation only, never on container layout or float noise.
+ */
+struct AKUGCCORE_API FAkUGCRpgStateHasher
+{
+    /** SHA-256 hex of the canonical text of the simulation state. */
+    static FString Hash(const FAkUGCRpgRuntime& Runtime);
+    /** The canonical text itself, for diagnosing a desync: diff two peers' texts to see what diverged. */
+    static FString Describe(const FAkUGCRpgRuntime& Runtime);
+};
+
+/**
+ * Lockstep session: the multiplayer clock.
+ *
+ * The session advances one fixed frame at a time and only when every configured slot has submitted exactly one
+ * command for that frame. That single rule is what war3's netcode rests on: no peer ever sees a frame the others
+ * have not also decided, so no state is authoritative and no rollback is needed.
+ */
+class AKUGCCORE_API FAkUGCRpgLockstepSession
+{
+public:
+    /** Slots are the document's active player ids; order is the application order, so it must be identical
+     *  on every peer. Reconfiguring clears all buffered commands and the desync state.
+     */
+    bool Configure(const TArray<FName>& PlayerIds,
+        int32 InFrameMilliseconds = AkUGCRpgNetLimits::DefaultFrameMilliseconds, FString* Error = nullptr);
+    bool IsConfigured() const { return Players.Num() > 0 && FrameMilliseconds > 0; }
+    const TArray<FName>& GetPlayers() const { return Players; }
+    int32 GetPlayerCount() const { return Players.Num(); }
+    int32 GetFrameMilliseconds() const { return FrameMilliseconds; }
+    double GetFrameSeconds() const { return FrameMilliseconds / 1000.0; }
+    /** Next frame to run. Frames below it are history and their commands are refused. */
+    int32 GetFrame() const { return Frame; }
+    /** Checksum of the state after the last advanced frame; empty before the first frame. */
+    const FString& GetFrameHash() const { return FrameHash; }
+    int32 GetAdvancedFrames() const { return Frame; }
+
+    bool HasCommand(int32 Frame, FName Player) const;
+    /** Slots that still owe a command for this frame; empty means the frame is ready to run. */
+    TArray<FName> WaitingFor(int32 Frame) const;
+    /** Frames that already have every slot's command, oldest first; the session never buffers more than MaxFrameLag. */
+    int32 CountReadyFrames() const;
+    int32 CountBufferedCommands() const;
+
+    /** Wire entry: parses and submits one peer's command. */
+    bool Submit(const FString& CommandJson, FString* Error = nullptr);
+    bool SubmitCommand(const FAkUGCRpgNetCommand& Command, FString* Error = nullptr);
+    /** Convenience for the local player: stamps the next frame that slot still owes and submits it. */
+    bool QueueLocal(FName Player, EAkUGCRpgNetCommandType Type, FName Actor, FName Key, FName Target,
+        FVector Location, int32 Slot, FString* Error = nullptr);
+    /** Submits NoOp for every frame this slot owes up to the current frontier, i.e. "I am here, nothing to do". */
+    bool Idle(FName Player, FString* Error = nullptr);
+
+    /**
+     * Runs one frame: applies every slot's command in configured slot order, advances the simulation by exactly
+     * one frame length, then recomputes the checksum. Returns false (and changes nothing) while a slot is missing.
+     */
+    bool Advance(FAkUGCRpgRuntime& Runtime, FString* Error = nullptr);
+
+    /**
+     * Compares a peer's checksum for a frame with ours. The first mismatch latches a desync report and every later
+     * frame is refused, because continuing would only make the two states drift further apart.
+     */
+    bool CompareRemoteHash(int32 RemoteFrame, const FString& RemoteHash, FString* Error = nullptr);
+    bool HasDesync() const { return bDesync; }
+    int32 GetDesyncFrame() const { return DesyncFrame; }
+    const FString& GetDesyncDetail() const { return DesyncDetail; }
+
+private:
+    int32 SlotOf(FName Player) const;
+    /** Pre-flight for one command: ownership, live units and reference shape, without touching state. */
+    bool Check(FAkUGCRpgRuntime& Runtime, const FAkUGCRpgNetCommand& Command, FString* Error) const;
+    /** Applies one command; ownership and reference checks happened in Check, so this only mutates. */
+    bool Apply(FAkUGCRpgRuntime& Runtime, const FAkUGCRpgNetCommand& Command, FString* Error) const;
+    void Fail(FString* Error, const FString& Message) const;
+
+    TArray<FName> Players;
+    int32 FrameMilliseconds = AkUGCRpgNetLimits::DefaultFrameMilliseconds;
+    int32 Frame = 0;
+    FString FrameHash;
+    /** Command per (frame, slot), so a duplicate submission is an error instead of a hidden second action. */
+    TMap<int32, TArray<TOptional<FAkUGCRpgNetCommand>>> Pending;
+    bool bDesync = false;
+    int32 DesyncFrame = INDEX_NONE;
+    FString DesyncDetail;
+};

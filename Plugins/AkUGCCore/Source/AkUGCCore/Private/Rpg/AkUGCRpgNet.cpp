@@ -1,0 +1,816 @@
+#include "Rpg/AkUGCRpgNet.h"
+
+#include "Dom/JsonObject.h"
+#include "Pack/AkUGCLogicPackHasher.h"
+#include "Rpg/AkUGCRpgDocument.h"
+#include "Rpg/AkUGCRpgRuntime.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
+
+namespace
+{
+    const TCHAR* const FrameKey = TEXT("frame");
+    const TCHAR* const PlayerKey = TEXT("player");
+    const TCHAR* const TypeKey = TEXT("type");
+    const TCHAR* const ActorKey = TEXT("actor");
+    const TCHAR* const TKey = TEXT("key");
+    const TCHAR* const TargetKey = TEXT("target");
+    const TCHAR* const LocationKey = TEXT("at");
+    const TCHAR* const SlotKey = TEXT("slot");
+    const TCHAR* const FormatKey = TEXT("format");
+    const TCHAR* const VersionKey = TEXT("version");
+
+    /** Fixed-precision text: peers must produce the same bytes for the same value, so no %f culture or noise. */
+    FString Quantize(double Value)
+    {
+        return FString::Printf(TEXT("%d"), FMath::RoundToInt(Value * 100.0));
+    }
+
+    FString JoinNames(const TArray<FName>& Names)
+    {
+        TArray<FString> Parts;
+        Parts.Reserve(Names.Num());
+        for (const FName& Name : Names)
+        {
+            Parts.Add(Name.ToString());
+        }
+        return FString::Join(Parts, TEXT(","));
+    }
+
+    bool IsFiniteLocation(const FVector& Location)
+    {
+        return FMath::IsFinite(Location.X) && FMath::IsFinite(Location.Y) && FMath::IsFinite(Location.Z)
+            && FMath::Abs(Location.X) <= AkUGCRpgLimits::MaxCoordinate
+            && FMath::Abs(Location.Y) <= AkUGCRpgLimits::MaxCoordinate
+            && FMath::Abs(Location.Z) <= AkUGCRpgLimits::MaxCoordinate;
+    }
+}
+
+FString FAkUGCRpgNetCommandCodec::TypeToString(EAkUGCRpgNetCommandType Type)
+{
+    switch (Type)
+    {
+    case EAkUGCRpgNetCommandType::NoOp: return TEXT("noop");
+    case EAkUGCRpgNetCommandType::OrderMove: return TEXT("order-move");
+    case EAkUGCRpgNetCommandType::CastAbility: return TEXT("cast");
+    case EAkUGCRpgNetCommandType::UseItem: return TEXT("use-item");
+    case EAkUGCRpgNetCommandType::Interact: return TEXT("interact");
+    case EAkUGCRpgNetCommandType::DialogButton: return TEXT("dialog-button");
+    }
+    return TEXT("noop");
+}
+
+bool FAkUGCRpgNetCommandCodec::TypeFromString(const FString& Text, EAkUGCRpgNetCommandType& OutType)
+{
+    static const TMap<FString, EAkUGCRpgNetCommandType> Table = {
+        { TEXT("noop"), EAkUGCRpgNetCommandType::NoOp },
+        { TEXT("order-move"), EAkUGCRpgNetCommandType::OrderMove },
+        { TEXT("cast"), EAkUGCRpgNetCommandType::CastAbility },
+        { TEXT("use-item"), EAkUGCRpgNetCommandType::UseItem },
+        { TEXT("interact"), EAkUGCRpgNetCommandType::Interact },
+        { TEXT("dialog-button"), EAkUGCRpgNetCommandType::DialogButton },
+    };
+    if (const EAkUGCRpgNetCommandType* Found = Table.Find(Text))
+    {
+        OutType = *Found;
+        return true;
+    }
+    return false;
+}
+
+bool FAkUGCRpgNetCommandCodec::Validate(const FAkUGCRpgNetCommand& Command, FString* Error)
+{
+    auto Fail = [Error](const FString& Message)
+    {
+        if (Error)
+        {
+            *Error = Message;
+        }
+        return false;
+    };
+
+    if (Command.Frame < 0)
+    {
+        return Fail(TEXT("command frame must not be negative"));
+    }
+    if (Command.Player.IsNone())
+    {
+        return Fail(TEXT("command must name the player slot that issued it"));
+    }
+    if (Command.Player.ToString().Len() > AkUGCRpgLimits::MaxIdLength)
+    {
+        return Fail(TEXT("player slot id is too long"));
+    }
+    switch (Command.Type)
+    {
+    case EAkUGCRpgNetCommandType::NoOp:
+        return true;
+    case EAkUGCRpgNetCommandType::OrderMove:
+        if (Command.Actor.IsNone())
+        {
+            return Fail(TEXT("order-move needs an acting unit"));
+        }
+        if (!IsFiniteLocation(Command.Location))
+        {
+            return Fail(TEXT("order-move needs a finite destination inside the world bounds"));
+        }
+        return true;
+    case EAkUGCRpgNetCommandType::CastAbility:
+        if (Command.Actor.IsNone() || Command.Key.IsNone())
+        {
+            return Fail(TEXT("cast needs a caster and an ability id"));
+        }
+        return true;
+    case EAkUGCRpgNetCommandType::UseItem:
+        if (Command.Actor.IsNone())
+        {
+            return Fail(TEXT("use-item needs an acting unit"));
+        }
+        if (Command.Slot < 0 || Command.Slot > 63)
+        {
+            return Fail(TEXT("use-item slot must be 0..63"));
+        }
+        return true;
+    case EAkUGCRpgNetCommandType::Interact:
+        if (Command.Actor.IsNone() || Command.Target.IsNone())
+        {
+            return Fail(TEXT("interact needs a source unit and a target entity"));
+        }
+        return true;
+    case EAkUGCRpgNetCommandType::DialogButton:
+        if (Command.Actor.IsNone() || Command.Key.IsNone() || Command.Target.IsNone())
+        {
+            return Fail(TEXT("dialog-button needs the clicking slot, the dialog id and the button id"));
+        }
+        return true;
+    }
+    return Fail(TEXT("unknown command type"));
+}
+
+bool FAkUGCRpgNetCommandCodec::Serialize(const FAkUGCRpgNetCommand& Command, FString& OutJson, FString* Error)
+{
+    OutJson.Reset();
+    if (!Validate(Command, Error))
+    {
+        return false;
+    }
+
+    const TSharedRef<FJsonObject> Root = MakeShared<FJsonObject>();
+    Root->SetStringField(FormatKey, AkUGCRpgNetLimits::CommandFormat);
+    Root->SetNumberField(VersionKey, AkUGCRpgNetLimits::CommandFormatVersion);
+    Root->SetNumberField(FrameKey, Command.Frame);
+    Root->SetStringField(PlayerKey, Command.Player.ToString());
+    Root->SetStringField(TypeKey, TypeToString(Command.Type));
+    if (!Command.Actor.IsNone())
+    {
+        Root->SetStringField(ActorKey, Command.Actor.ToString());
+    }
+    if (!Command.Key.IsNone())
+    {
+        Root->SetStringField(TKey, Command.Key.ToString());
+    }
+    if (!Command.Target.IsNone())
+    {
+        Root->SetStringField(TargetKey, Command.Target.ToString());
+    }
+    if (Command.Type == EAkUGCRpgNetCommandType::OrderMove)
+    {
+        Root->SetStringField(LocationKey, FString::Printf(TEXT("%s,%s,%s"),
+            *Quantize(Command.Location.X), *Quantize(Command.Location.Y), *Quantize(Command.Location.Z)));
+    }
+    if (Command.Type == EAkUGCRpgNetCommandType::UseItem)
+    {
+        Root->SetNumberField(SlotKey, Command.Slot);
+    }
+
+    FString Text;
+    const TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&Text);
+    if (!FJsonSerializer::Serialize(Root, Writer))
+    {
+        if (Error)
+        {
+            *Error = TEXT("failed to serialize command");
+        }
+        return false;
+    }
+    if (Text.Len() > AkUGCRpgNetLimits::MaxCommandJsonBytes)
+    {
+        if (Error)
+        {
+            *Error = FString::Printf(TEXT("command exceeds %d bytes"), AkUGCRpgNetLimits::MaxCommandJsonBytes);
+        }
+        return false;
+    }
+    OutJson = MoveTemp(Text);
+    return true;
+}
+
+bool FAkUGCRpgNetCommandCodec::Deserialize(const FString& Json, FAkUGCRpgNetCommand& OutCommand, FString* Error)
+{
+    auto Fail = [Error](const FString& Message)
+    {
+        if (Error)
+        {
+            *Error = Message;
+        }
+        return false;
+    };
+
+    if (Json.Len() > AkUGCRpgNetLimits::MaxCommandJsonBytes)
+    {
+        return Fail(FString::Printf(TEXT("command exceeds %d bytes"), AkUGCRpgNetLimits::MaxCommandJsonBytes));
+    }
+
+    TSharedPtr<FJsonObject> Root;
+    const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Json);
+    if (!FJsonSerializer::Deserialize(Reader, Root) || !Root.IsValid())
+    {
+        return Fail(TEXT("command is not valid JSON"));
+    }
+    FString Format;
+    if (!Root->TryGetStringField(FormatKey, Format) || Format != AkUGCRpgNetLimits::CommandFormat)
+    {
+        return Fail(TEXT("command does not carry the RPG network format marker"));
+    }
+    double Version = 0.0;
+    if (!Root->TryGetNumberField(VersionKey, Version)
+        || FMath::RoundToInt(Version) != AkUGCRpgNetLimits::CommandFormatVersion)
+    {
+        return Fail(TEXT("command format version is not supported"));
+    }
+
+    FAkUGCRpgNetCommand Command;
+    double Frame = 0.0;
+    if (!Root->TryGetNumberField(FrameKey, Frame))
+    {
+        return Fail(TEXT("command has no frame"));
+    }
+    Command.Frame = FMath::RoundToInt(Frame);
+    FString Player;
+    if (!Root->TryGetStringField(PlayerKey, Player))
+    {
+        return Fail(TEXT("command has no player slot"));
+    }
+    Command.Player = FName(Player);
+    FString TypeText;
+    if (!Root->TryGetStringField(TypeKey, TypeText) || !TypeFromString(TypeText, Command.Type))
+    {
+        return Fail(TEXT("command has an unknown type"));
+    }
+
+    FString Actor;
+    if (Root->TryGetStringField(ActorKey, Actor))
+    {
+        Command.Actor = FName(Actor);
+    }
+    FString Key;
+    if (Root->TryGetStringField(TKey, Key))
+    {
+        Command.Key = FName(Key);
+    }
+    FString Target;
+    if (Root->TryGetStringField(TargetKey, Target))
+    {
+        Command.Target = FName(Target);
+    }
+    FString Location;
+    if (Root->TryGetStringField(LocationKey, Location))
+    {
+        TArray<FString> Parts;
+        Location.ParseIntoArray(Parts, TEXT(","), true);
+        if (Parts.Num() != 3
+            || !Parts[0].IsNumeric() || !Parts[1].IsNumeric() || !Parts[2].IsNumeric())
+        {
+            return Fail(TEXT("order-move destination is not a quantized triple"));
+        }
+        Command.Location = FVector(
+            FCString::Atoi(*Parts[0]) / 100.0,
+            FCString::Atoi(*Parts[1]) / 100.0,
+            FCString::Atoi(*Parts[2]) / 100.0);
+    }
+    double Slot = 0.0;
+    if (Root->TryGetNumberField(SlotKey, Slot))
+    {
+        Command.Slot = FMath::RoundToInt(Slot);
+    }
+
+    if (!Validate(Command, Error))
+    {
+        return false;
+    }
+    OutCommand = Command;
+    return true;
+}
+
+FString FAkUGCRpgStateHasher::Describe(const FAkUGCRpgRuntime& Runtime)
+{
+    const FAkUGCRpgSnapshot Snapshot = Runtime.GetSnapshot();
+    TArray<FString> Lines;
+    Lines.Reserve(64);
+
+    Lines.Add(TEXT("fmt=") + FString(AkUGCRpgNetLimits::CommandFormat)
+        + FString::Printf(TEXT(" v%d"), AkUGCRpgNetLimits::CommandFormatVersion));
+    Lines.Add(FString::Printf(TEXT("started=%d elapsed=%s kills=%d actions=%d timers=%d spawn=%d ground=%d"),
+        Snapshot.bStarted ? 1 : 0, *Quantize(Snapshot.ElapsedGameSeconds), Snapshot.KillCount,
+        Snapshot.ExecutedActions, Snapshot.TimerFirings, Snapshot.SpawnSerial, Snapshot.GroundSerial));
+
+    // Maps are written sorted: TMap iteration order is bucket order, which is stable per run but must never be
+    // part of a cross-peer hash.
+    TArray<FName> VariableKeys;
+    Snapshot.Variables.GetKeys(VariableKeys);
+    VariableKeys.Sort(FNameLexicalLess());
+    TArray<FString> VariableParts;
+    for (const FName& VariableKey : VariableKeys)
+    {
+        VariableParts.Add(FString::Printf(TEXT("%s=%d"), *VariableKey.ToString(), Snapshot.Variables.FindRef(VariableKey)));
+    }
+    Lines.Add(TEXT("vars=") + FString::Join(VariableParts, TEXT(";")));
+
+    TArray<FString> ArrayParts;
+    for (const FAkUGCRpgVariableValues& Array : Snapshot.Arrays)
+    {
+        TArray<FString> Values;
+        for (int32 Value : Array.Values)
+        {
+            Values.Add(FString::FromInt(Value));
+        }
+        ArrayParts.Add(Array.Id.ToString() + TEXT("[") + FString::Join(Values, TEXT(",")) + TEXT("]"));
+    }
+    Lines.Add(TEXT("arrays=") + FString::Join(ArrayParts, TEXT(";")));
+
+    TArray<FString> InventoryParts;
+    TArray<FName> ItemKeys;
+    Snapshot.Inventory.GetKeys(ItemKeys);
+    ItemKeys.Sort(FNameLexicalLess());
+    for (const FName& ItemKey : ItemKeys)
+    {
+        InventoryParts.Add(FString::Printf(TEXT("%s=%d"), *ItemKey.ToString(), Snapshot.Inventory.FindRef(ItemKey)));
+    }
+    Lines.Add(TEXT("inv=") + FString::Join(InventoryParts, TEXT(";")));
+
+    for (const FAkUGCRpgPlayerState& Player : Snapshot.Players)
+    {
+        Lines.Add(FString::Printf(TEXT("player=%s team=%d active=%d handicap=%s"),
+            *Player.Id.ToString(), Player.Team, Player.bActive ? 1 : 0, *Quantize(Player.Handicap)));
+    }
+
+    for (const FAkUGCRpgUnitState& Unit : Snapshot.Units)
+    {
+        Lines.Add(FString::Printf(TEXT("unit=%s def=%s owner=%s alive=%d hp=%s mana=%s at=%s,%s,%s order=%d/%s auto=%d move=%d items=%d"),
+            *Unit.Id.ToString(), *Unit.UnitId.ToString(), *Unit.Owner.ToString(), Unit.bAlive ? 1 : 0,
+            *Quantize(Unit.CurrentHealth), *Quantize(Unit.Mana),
+            *Quantize(Unit.Location.X), *Quantize(Unit.Location.Y), *Quantize(Unit.Location.Z),
+            static_cast<int32>(Unit.Order), *Unit.OrderTarget.ToString(), Unit.bAutoOrder ? 1 : 0,
+            Unit.bAttackMove ? 1 : 0, Unit.Items.Num()));
+    }
+
+    for (const FAkUGCRpgDoodadState& Doodad : Snapshot.Doodads)
+    {
+        Lines.Add(FString::Printf(TEXT("doodad=%s hp=%s"), *Doodad.Id.ToString(), *Quantize(Doodad.Health)));
+    }
+
+    for (const FAkUGCRpgQuestProgress& Quest : Snapshot.Quests)
+    {
+        TArray<FString> Values;
+        for (int32 Value : Quest.Objectives)
+        {
+            Values.Add(FString::FromInt(Value));
+        }
+        Lines.Add(FString::Printf(TEXT("quest=%s state=%d %s"), *Quest.QuestId.ToString(),
+            static_cast<int32>(Quest.State), *FString::Join(Values, TEXT(","))));
+    }
+
+    Lines.Add(FString::Printf(TEXT("ground-items=%d"), Snapshot.GroundItems.Num()));
+    Lines.Add(TEXT("disabled-triggers=") + JoinNames(Snapshot.DisabledTriggers.Array()));
+
+    return FString::Join(Lines, TEXT("\n"));
+}
+
+FString FAkUGCRpgStateHasher::Hash(const FAkUGCRpgRuntime& Runtime)
+{
+    return FAkUGCLogicPackHasher::Sha256Hex(Describe(Runtime));
+}
+
+bool FAkUGCRpgLockstepSession::Configure(const TArray<FName>& PlayerIds, int32 InFrameMilliseconds, FString* Error)
+{
+    auto Fail = [Error](const FString& Message)
+    {
+        if (Error)
+        {
+            *Error = Message;
+        }
+        return false;
+    };
+
+    Players.Reset();
+    Pending.Reset();
+    Frame = 0;
+    FrameHash.Reset();
+    bDesync = false;
+    DesyncFrame = INDEX_NONE;
+    DesyncDetail.Reset();
+
+    if (PlayerIds.Num() == 0)
+    {
+        return Fail(TEXT("lockstep needs at least one player slot"));
+    }
+    if (PlayerIds.Num() > AkUGCRpgNetLimits::MaxPlayers)
+    {
+        return Fail(FString::Printf(TEXT("lockstep supports at most %d player slots"), AkUGCRpgNetLimits::MaxPlayers));
+    }
+    if (InFrameMilliseconds < AkUGCRpgNetLimits::MinFrameMilliseconds
+        || InFrameMilliseconds > AkUGCRpgNetLimits::MaxFrameMilliseconds)
+    {
+        return Fail(FString::Printf(TEXT("frame length must be %d..%d ms"),
+            AkUGCRpgNetLimits::MinFrameMilliseconds, AkUGCRpgNetLimits::MaxFrameMilliseconds));
+    }
+    for (const FName& Player : PlayerIds)
+    {
+        if (Player.IsNone() || Player.ToString().Len() > AkUGCRpgLimits::MaxIdLength)
+        {
+            return Fail(TEXT("player slot ids must be non-empty and short"));
+        }
+        if (Players.Contains(Player))
+        {
+            return Fail(FString::Printf(TEXT("player slot '%s' is listed twice"), *Player.ToString()));
+        }
+        Players.Add(Player);
+    }
+
+    FrameMilliseconds = InFrameMilliseconds;
+    return true;
+}
+
+int32 FAkUGCRpgLockstepSession::SlotOf(FName Player) const
+{
+    return Players.IndexOfByKey(Player);
+}
+
+bool FAkUGCRpgLockstepSession::HasCommand(int32 InFrame, FName Player) const
+{
+    const int32 Slot = SlotOf(Player);
+    if (Slot == INDEX_NONE)
+    {
+        return false;
+    }
+    const TArray<TOptional<FAkUGCRpgNetCommand>>* Commands = Pending.Find(InFrame);
+    return Commands && Commands->IsValidIndex(Slot) && (*Commands)[Slot].IsSet();
+}
+
+TArray<FName> FAkUGCRpgLockstepSession::WaitingFor(int32 InFrame) const
+{
+    TArray<FName> Missing;
+    for (const FName& Player : Players)
+    {
+        if (!HasCommand(InFrame, Player))
+        {
+            Missing.Add(Player);
+        }
+    }
+    return Missing;
+}
+
+int32 FAkUGCRpgLockstepSession::CountReadyFrames() const
+{
+    int32 Ready = 0;
+    for (const TPair<int32, TArray<TOptional<FAkUGCRpgNetCommand>>>& Pair : Pending)
+    {
+        if (Pair.Key < Frame)
+        {
+            continue;
+        }
+        bool bComplete = true;
+        for (const TOptional<FAkUGCRpgNetCommand>& Command : Pair.Value)
+        {
+            if (!Command.IsSet())
+            {
+                bComplete = false;
+                break;
+            }
+        }
+        if (bComplete && Pair.Value.Num() == Players.Num())
+        {
+            ++Ready;
+        }
+    }
+    return Ready;
+}
+
+int32 FAkUGCRpgLockstepSession::CountBufferedCommands() const
+{
+    int32 Count = 0;
+    for (const TPair<int32, TArray<TOptional<FAkUGCRpgNetCommand>>>& Pair : Pending)
+    {
+        for (const TOptional<FAkUGCRpgNetCommand>& Command : Pair.Value)
+        {
+            if (Command.IsSet())
+            {
+                ++Count;
+            }
+        }
+    }
+    return Count;
+}
+
+void FAkUGCRpgLockstepSession::Fail(FString* Error, const FString& Message) const
+{
+    if (Error)
+    {
+        *Error = Message;
+    }
+}
+
+bool FAkUGCRpgLockstepSession::Submit(const FString& CommandJson, FString* Error)
+{
+    FAkUGCRpgNetCommand Command;
+    if (!FAkUGCRpgNetCommandCodec::Deserialize(CommandJson, Command, Error))
+    {
+        return false;
+    }
+    return SubmitCommand(Command, Error);
+}
+
+bool FAkUGCRpgLockstepSession::SubmitCommand(const FAkUGCRpgNetCommand& Command, FString* Error)
+{
+    if (!IsConfigured())
+    {
+        Fail(Error, TEXT("lockstep session is not configured"));
+        return false;
+    }
+    if (bDesync)
+    {
+        Fail(Error, FString::Printf(TEXT("frame %d already desynced; this match cannot continue"), DesyncFrame));
+        return false;
+    }
+    if (!FAkUGCRpgNetCommandCodec::Validate(Command, Error))
+    {
+        return false;
+    }
+    const int32 Slot = SlotOf(Command.Player);
+    if (Slot == INDEX_NONE)
+    {
+        Fail(Error, FString::Printf(TEXT("'%s' is not a slot of this session"), *Command.Player.ToString()));
+        return false;
+    }
+    if (Command.Frame < Frame)
+    {
+        Fail(Error, FString::Printf(TEXT("frame %d is already history (simulation is at frame %d)"),
+            Command.Frame, Frame));
+        return false;
+    }
+    if (Command.Frame > Frame + AkUGCRpgNetLimits::MaxFrameLag)
+    {
+        Fail(Error, FString::Printf(TEXT("frame %d is more than %d frames ahead of the simulation (frame %d)"),
+            Command.Frame, AkUGCRpgNetLimits::MaxFrameLag, Frame));
+        return false;
+    }
+    if (HasCommand(Command.Frame, Command.Player))
+    {
+        Fail(Error, FString::Printf(TEXT("slot '%s' already submitted a command for frame %d"),
+            *Command.Player.ToString(), Command.Frame));
+        return false;
+    }
+    if (CountBufferedCommands() >= AkUGCRpgNetLimits::MaxQueuedCommands)
+    {
+        Fail(Error, FString::Printf(TEXT("command buffer is full (%d)"), AkUGCRpgNetLimits::MaxQueuedCommands));
+        return false;
+    }
+
+    TArray<TOptional<FAkUGCRpgNetCommand>>& FrameCommands = Pending.FindOrAdd(Command.Frame);
+    if (FrameCommands.Num() < Players.Num())
+    {
+        FrameCommands.SetNum(Players.Num());
+    }
+    FrameCommands[Slot] = Command;
+    return true;
+}
+
+bool FAkUGCRpgLockstepSession::QueueLocal(FName Player, EAkUGCRpgNetCommandType Type, FName Actor, FName Key,
+    FName Target, FVector Location, int32 Slot, FString* Error)
+{
+    if (!IsConfigured())
+    {
+        Fail(Error, TEXT("lockstep session is not configured"));
+        return false;
+    }
+    const int32 PlayerSlot = SlotOf(Player);
+    if (PlayerSlot == INDEX_NONE)
+    {
+        Fail(Error, FString::Printf(TEXT("'%s' is not a slot of this session"), *Player.ToString()));
+        return false;
+    }
+    int32 Target2 = Frame;
+    while (HasCommand(Target2, Player))
+    {
+        ++Target2;
+    }
+    if (Target2 > Frame + AkUGCRpgNetLimits::MaxFrameLag)
+    {
+        Fail(Error, FString::Printf(TEXT("slot '%s' is already queued %d frames ahead"),
+            *Player.ToString(), AkUGCRpgNetLimits::MaxFrameLag));
+        return false;
+    }
+
+    FAkUGCRpgNetCommand Command;
+    Command.Frame = Target2;
+    Command.Player = Player;
+    Command.Type = Type;
+    Command.Actor = Actor;
+    Command.Key = Key;
+    Command.Target = Target;
+    Command.Location = Location;
+    Command.Slot = Slot;
+    return SubmitCommand(Command, Error);
+}
+
+bool FAkUGCRpgLockstepSession::Idle(FName Player, FString* Error)
+{
+    if (!IsConfigured())
+    {
+        Fail(Error, TEXT("lockstep session is not configured"));
+        return false;
+    }
+    if (SlotOf(Player) == INDEX_NONE)
+    {
+        Fail(Error, FString::Printf(TEXT("'%s' is not a slot of this session"), *Player.ToString()));
+        return false;
+    }
+    int32 Frontier = Frame;
+    for (const TPair<int32, TArray<TOptional<FAkUGCRpgNetCommand>>>& Pair : Pending)
+    {
+        Frontier = FMath::Max(Frontier, Pair.Key);
+    }
+    for (int32 InFrame = Frame; InFrame <= Frontier; ++InFrame)
+    {
+        if (HasCommand(InFrame, Player))
+        {
+            continue;
+        }
+        FAkUGCRpgNetCommand Command;
+        Command.Frame = InFrame;
+        Command.Player = Player;
+        Command.Type = EAkUGCRpgNetCommandType::NoOp;
+        if (!SubmitCommand(Command, Error))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool FAkUGCRpgLockstepSession::Check(FAkUGCRpgRuntime& Runtime, const FAkUGCRpgNetCommand& Command,
+    FString* Error) const
+{
+    const FAkUGCRpgSnapshot Snapshot = Runtime.GetSnapshot();
+    if (Command.Type == EAkUGCRpgNetCommandType::NoOp)
+    {
+        return true;
+    }
+    if (Command.Type == EAkUGCRpgNetCommandType::DialogButton)
+    {
+        // A dialog is shared work state, but only the clicking slot may claim the click.
+        if (Command.Actor != Command.Player)
+        {
+            Fail(Error, FString::Printf(TEXT("slot '%s' cannot click for '%s'"),
+                *Command.Player.ToString(), *Command.Actor.ToString()));
+            return false;
+        }
+        return true;
+    }
+
+    const FAkUGCRpgUnitState* Unit = Snapshot.Units.FindByPredicate(
+        [&Command](const FAkUGCRpgUnitState& Candidate) { return Candidate.Id == Command.Actor; });
+    if (!Unit)
+    {
+        Fail(Error, FString::Printf(TEXT("unit '%s' does not exist"), *Command.Actor.ToString()));
+        return false;
+    }
+    if (!Unit->bAlive)
+    {
+        Fail(Error, FString::Printf(TEXT("unit '%s' is not alive"), *Command.Actor.ToString()));
+        return false;
+    }
+    if (Snapshot.Players.Num() > 0)
+    {
+        const FName Owner = Runtime.GetUnitOwner(Command.Actor);
+        if (Owner != Command.Player)
+        {
+            Fail(Error, FString::Printf(TEXT("unit '%s' belongs to '%s', not '%s'"),
+                *Command.Actor.ToString(), *Owner.ToString(), *Command.Player.ToString()));
+            return false;
+        }
+    }
+    if (Command.Type == EAkUGCRpgNetCommandType::Interact)
+    {
+        const bool bIsUnit = Snapshot.Units.ContainsByPredicate(
+            [&Command](const FAkUGCRpgUnitState& Candidate) { return Candidate.Id == Command.Target; });
+        const bool bIsDoodad = Snapshot.Doodads.ContainsByPredicate(
+            [&Command](const FAkUGCRpgDoodadState& Candidate) { return Candidate.Id == Command.Target; });
+        if (!bIsUnit && !bIsDoodad)
+        {
+            Fail(Error, FString::Printf(TEXT("'%s' is not an interactable entity"), *Command.Target.ToString()));
+            return false;
+        }
+    }
+    return true;
+}
+
+bool FAkUGCRpgLockstepSession::Apply(FAkUGCRpgRuntime& Runtime, const FAkUGCRpgNetCommand& Command,
+    FString* Error) const
+{
+    switch (Command.Type)
+    {
+    case EAkUGCRpgNetCommandType::NoOp:
+        return true;
+    case EAkUGCRpgNetCommandType::OrderMove:
+        return Runtime.OrderMove(Command.Actor, Command.Location, Error);
+    case EAkUGCRpgNetCommandType::CastAbility:
+        return Runtime.CastAbility(Command.Actor, Command.Key, Command.Target, Error);
+    case EAkUGCRpgNetCommandType::UseItem:
+        return Runtime.UseItem(Command.Actor, Command.Slot, Command.Target, Error);
+    case EAkUGCRpgNetCommandType::Interact:
+        return Runtime.Dispatch(EAkUGCRpgEventType::Interact, Command.Target, Command.Actor, Error);
+    case EAkUGCRpgNetCommandType::DialogButton:
+        return Runtime.ClickDialogButton(Command.Key, Command.Target, Error);
+    }
+    Fail(Error, TEXT("unknown command type"));
+    return false;
+}
+
+bool FAkUGCRpgLockstepSession::Advance(FAkUGCRpgRuntime& Runtime, FString* Error)
+{
+    if (!IsConfigured())
+    {
+        Fail(Error, TEXT("lockstep session is not configured"));
+        return false;
+    }
+    if (bDesync)
+    {
+        Fail(Error, FString::Printf(TEXT("frame %d desynced; this match is over"), DesyncFrame));
+        return false;
+    }
+
+    const TArray<FName> Missing = WaitingFor(Frame);
+    if (Missing.Num() > 0)
+    {
+        Fail(Error, FString::Printf(TEXT("frame %d is waiting for: %s"), Frame, *JoinNames(Missing)));
+        return false;
+    }
+    const TArray<TOptional<FAkUGCRpgNetCommand>>* Commands = Pending.Find(Frame);
+    if (!Commands || Commands->Num() != Players.Num())
+    {
+        Fail(Error, FString::Printf(TEXT("frame %d has no command list"), Frame));
+        return false;
+    }
+
+    // Two phases: check every command first, so a rejected frame never leaves the simulation half-applied.
+    for (const TOptional<FAkUGCRpgNetCommand>& Entry : *Commands)
+    {
+        if (!Entry.IsSet())
+        {
+            Fail(Error, FString::Printf(TEXT("frame %d has a gap"), Frame));
+            return false;
+        }
+        if (!Check(Runtime, Entry.GetValue(), Error))
+        {
+            return false;
+        }
+    }
+
+    const int32 FrameToRun = Frame;
+    Pending.Remove(FrameToRun);
+    Frame = FrameToRun + 1;
+
+    for (const TOptional<FAkUGCRpgNetCommand>& Entry : *Commands)
+    {
+        if (!Apply(Runtime, Entry.GetValue(), Error))
+        {
+            return false;
+        }
+    }
+    if (!Runtime.AdvanceTime(GetFrameSeconds(), Error))
+    {
+        return false;
+    }
+    FrameHash = FAkUGCRpgStateHasher::Hash(Runtime);
+    return true;
+}
+
+bool FAkUGCRpgLockstepSession::CompareRemoteHash(int32 RemoteFrame, const FString& RemoteHash, FString* Error)
+{
+    if (RemoteFrame != Frame - 1 || FrameHash.IsEmpty())
+    {
+        Fail(Error, FString::Printf(TEXT("no local hash for frame %d (local simulation is at frame %d)"),
+            RemoteFrame, Frame));
+        return false;
+    }
+    if (RemoteHash == FrameHash)
+    {
+        return true;
+    }
+    bDesync = true;
+    DesyncFrame = RemoteFrame;
+    DesyncDetail = FString::Printf(TEXT("frame %d: local %s, remote %s"), RemoteFrame, *FrameHash, *RemoteHash);
+    Fail(Error, DesyncDetail);
+    return false;
+}
