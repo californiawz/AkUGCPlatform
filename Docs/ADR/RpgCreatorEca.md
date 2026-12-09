@@ -295,3 +295,18 @@
 - 验证：新增 `AkUGC.Core.Rpg.UiDefinitions`（无 ui 不含键、往返逐字节稳定、默认 kind/满格值省略、FindUi/颜色映射唯一性）、`AkUGC.Core.Rpg.UiValidation`（12 组非法候选全部被拒，用示例文档的 `quest_state/kills/gold` 标量变量）、`AkUGC.Core.Rpg.UiLayout`（9 锚点坐标、越界 clamp、超大元素钉 (0,0)、退化视口输出有限值、绘制顺序）与 `AkUGC.Editor.RpgCreator.UiAuthoring`（新增是一步撤销、未知占位符被拒、绑定即变 Bar、零满格值/数组变量被拒、变量改名跟随绑定与占位符、解绑回 Text、删除、48 条预算上限）。回归：Build.bat `Result: Succeeded`；Automation RunTests AkUGC 222 项全部通过（0 失败）；Tools/Tests/verify_rpg_boundary.py 通过。
 - 已知限制：像素是固定值，不随分辨率或 DPI 缩放（没有 war3 的锚点百分比与相对尺寸）；只有 6 色调色板与纯色块，没有图片/九宫格/字体样式；没有按钮与命中交互（按钮仍走模态对话），也没有 Tooltip；进度条只读标量变量，不能显示数组、单位血量或物品数量；没有 UI 动画与淡入淡出；面板与 HUD 只做过编译与自动化验证，没有逐控件人手摆位验收。
 - 仍未实现（对照 War3 编辑器）：多人同步与地图打包分发（下一轮候选）。
+
+## 第二十二轮：地图打包分发（.rpkg 单文件包 + 清单哈希 + 本机安装库）
+
+- 目标：补上 War3 编辑器的"地图文件"能力。此前一张地图只是编辑器里的 `Saved/Rpg/Project.json`，作者没法交给别人、也分不清"同一个名字的地图到底改没改内容"。本轮把整张地图打成一个可校验、可安装、可试玩的 `.rpkg` 文件。
+- 为什么这一轮只做分发不做多人同步：同步要跑网络会话与延迟断言，成本高、跑得慢；分发是纯 Core 的编解码加本机文件写入，可以写确定性断言，先把"地图是一件可交付的产物"钉死。
+- 容器格式（`AkUGCCore/Public/Rpg/AkUGCRpgPackage.h`）：JSON 文本 `{format:"akugc.rpg.map", formatVersion:1, manifest:{...}, document:{...}}`。`FAkUGCRpgPackageManifest{PackageId,Title,Author,Version,FormatVersion,ContentHash,SoundAssets}`。上限集中在 `AkUGCRpgPackLimits`：`MaxTitleCharacters=64`、`MaxAuthorCharacters=64`、`MaxVersion=1000000`、`MaxSoundAssets=32`、`MaxPackageBytes=2MB`。
+- 哈希语义：`ContentHash` = 规范化文档 JSON（`ToJson(FromJson(...))`）的 SHA-256 hex，因此键序、空白、缩进都不影响哈希，而任何玩法内容改动都会让哈希变。清单里的标题/作者/版本**不进哈希**，改文案不会让已发布的包失效。
+- 读入路径：`Deserialize` 校验格式标记与 formatVersion（保证不会把随便一个 JSON 当地图装进来）、`Verify` 重算哈希；`FAkUGCRpgPackLibrary::ReadFile` 是唯一运行入口，哈希不符就整包拒绝，绝不"部分加载"。
+- 安装库：`Saved/Rpg/Packs/<packageId 小写 32 位>.rpkg`。放在 Saved 而不是 Content，因为发行版 Content 是只读的；`Install` 先序列化 → 建目录 → 强制 UTF-8 无 BOM 写盘 → 回读校验，被篡改或非法的包不会落盘。`ListInstalled` 逐个 `ReadFile` 校验，坏文件跳过并给出告警，按标题再 ID 排序，所以安装列表不会因为一个坏文件整体失败。
+- 作者身份：由 `UAkUGCRpgCreatorSubsystem` 持有，`PackageId` 在首次打开地图时生成一次并写进 sidecar `Saved/Rpg/Identity/<工程路径哈希>.json`，之后一直复用——否则每次导出都会变成"另一张地图"，哈希也就失去意义。`SetPackageIdentity` 用 `Pack` 做一次 dry-run 校验后才提交，非法标题/作者/版本当场拒绝。
+- 作者能力（面板第 10 个页签"分发"）：标题、作者、版本号输入（提交即应用身份，不重建面板以免清掉正在输入的内容）；"导出地图包"写 `Saved/Rpg/Exports/<标题清洗后>.rpkg`（文件名会把 `\ / : * ? " < > |` 换成 `_`，跨平台安全）；"安装到本机"直接进安装库；"刷新已安装"列出每张地图（标题 + 版本 + 卸载按钮）；面板顶部常显地图 ID，底部提示试玩命令。
+- 运行端：`AAkUGCRpgGameMode::BeginPlay` 认 `-RpgPack=<地图 ID>`（接受带连字符与小写 32 位两种 GUID 形式），走 `PackagePath` + `ReadFile`（含哈希校验）→ `LoadProjectJson` → `StartProject`。包有问题时记一条 warning 后回落到默认示例，保证"包坏了也进得去一张能玩的图"，不会黑屏。
+- 验证：新增 `AkUGC.Core.Rpg.PackageFormat`（往返、格式标记、默认值省略、哈希稳定、容器内文档为规范化文本）、`AkUGC.Core.Rpg.PackageValidation`（格式标记错/版本号错/哈希被改/标题超长/作者超长/版本越界/音效清单超限/文档非法全部被拒，且都是结构化改写而非文本替换，不依赖 JSON 缩进）、`AkUGC.Core.Rpg.PackLibrary`（安装→列出→读取→卸载闭环、坏文件被跳过、未知 ID 卸载被拒、重复安装覆盖）与 `AkUGC.Editor.RpgCreator.Packaging`（身份默认与非法值、导出文本含格式标记、身份跨保存/加载存活、导出到手写路径后按运行端同一函数读回且文档逐字节相同、安装/列出/描述/卸载、改内容后哈希变化）。回归：Build.bat `Result: Succeeded`；Automation RunTests AkUGC 226 项全部通过（0 失败）；Tools/Tests/verify_rpg_boundary.py 通过。
+- 已知限制：包是纯 JSON 文本，没有压缩也没有二进制段，`MaxPackageBytes` 2MB 对当前文档体量足够但没有做流式读写；`SoundAssets` 只记录音效引用的资源路径清单，**不会把音频资产本身打进去**，接收方仍需拥有一致的内容资源；只有本机安装库，没有在线仓库、下载源、签名与增量更新（哈希能防误改，不防恶意伪造——同一份文档仍可算出同样的哈希，没有作者私钥签名）；没有地图版本升级/迁移，formatVersion 变化即整包作废；卸载是直接删文件，没有回收站；`-RpgPack` 只在加载阶段生效，运行中切换地图仍需重启 PIE；多人同步与联机分发仍未实现。
+- 仍未实现（对照 War3 编辑器）：多人同步（下一轮候选）。

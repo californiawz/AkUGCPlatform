@@ -1,6 +1,7 @@
 #pragma once
 #include "EditorSubsystem.h"
 #include "Rpg/AkUGCRpgDocument.h"
+#include "Rpg/AkUGCRpgPackage.h"
 #include "AkUGCRpgCreatorSubsystem.generated.h"
 
 UENUM(BlueprintType)
@@ -27,6 +28,37 @@ public:
     bool SaveProject(const FString& Path,FString& Error);
     UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
     bool LoadProject(const FString& Path,FString& Error);
+    // ---- Distribution: ship the edited map as one verifiable .rpkg file ----
+    /** Identity of the map being edited; the ID is created once and then kept so re-exports stay one map. */
+    UFUNCTION(BlueprintPure,Category="UGC|RPG Creator")
+    FString GetPackageId() const;
+    UFUNCTION(BlueprintPure,Category="UGC|RPG Creator")
+    FString GetPackageTitle() const;
+    UFUNCTION(BlueprintPure,Category="UGC|RPG Creator")
+    FString GetPackageAuthor() const;
+    UFUNCTION(BlueprintPure,Category="UGC|RPG Creator")
+    int32 GetPackageVersion() const;
+    /** Author-supplied identity. Version must never move backwards for a published map. */
+    UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
+    bool SetPackageIdentity(const FString& Title,const FString& Author,int32 Version,FString& Error);
+    /** Serialized .rpkg content of the edited map, without touching the disk; empty when the map is invalid. */
+    UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
+    FString ExportPackageJson();
+    UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
+    bool SavePackage(const FString& Path,FString& OutPath,FString& Error);
+    /** Installs the edited map into Saved/Rpg/Packs so this machine can play it. */
+    UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
+    bool InstallPackage(FString& OutPath,FString& Error);
+    UFUNCTION(BlueprintPure,Category="UGC|RPG Creator")
+    TArray<FAkUGCRpgPackEntry> ListInstalledPackages();
+    UFUNCTION(BlueprintPure,Category="UGC|RPG Creator")
+    FString DescribeInstalledPackages();
+    UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
+    bool UninstallPackage(const FString& PackageId,FString& Error);
+    /** Saves and loads the map identity next to the project path, so a map keeps its ID between sessions. */
+    static FString IdentityPath(const FString& ProjectPath);
+    /** Fills defaults from the document; never overwrites an identity the author already set. */
+    void EnsurePackageIdentity();
     UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
     bool Undo();
     UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
@@ -119,4 +151,10 @@ private:
     TArray<FAkUGCRpgDocument> UndoHistory,RedoHistory;
     int64 Revision=0;
     bool bOpen=false;
+    /** Distribution identity of the edited map; PackageId survives saves through IdentityPath. */
+    FAkUGCRpgPackageManifest PackIdentity;
+    FString ProjectPath;
+    bool LoadIdentity(const FString& Path);
+    bool SaveIdentity(const FString& Path);
+    bool BuildPackage(FAkUGCRpgPackage& OutPackage,FString& Error);
 };

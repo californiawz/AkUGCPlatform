@@ -28,6 +28,10 @@ private:
     void BuildDebug();
     /** Authored HUD layout: anchor/offset/size per element plus the bar binding, previewed live in PIE. */
     void BuildUi();
+    /** Distribution section: map identity, the exported .rpkg and the packages installed on this machine. */
+    void BuildPack();
+    /** Applies the panel's identity fields, keeping the author in the loop when validation refuses. */
+    void ApplyPackIdentity();
     void RunDebugTrace();
     void Mutate(TFunction<void(FAkUGCRpgDocument&)> Edit);
     TSharedRef<SWidget> Choice(const FString& Label,const TArray<FString>& Options,TFunction<void(int32)> Select);
@@ -50,6 +54,11 @@ private:
     TSharedPtr<SVerticalBox> UnitsBox,WorldBox,TriggersBox,QuestBox,TerrainBox,HeightmapBox,DialogSection;
     TSharedPtr<SVerticalBox> DebugBox,DebugStepList,DebugWatchList;
     TSharedPtr<SVerticalBox> UiBox;
+    TSharedPtr<SVerticalBox> PackBox;
+    /** Identity fields are cached on the panel so a rebuild never erases what the author typed. */
+    FString PackTitle,PackAuthor;
+    int32 PackVersion=1;
+    FString PackStatus;
     /** Newest traced run, in execution order; the cursor selects which step the panel explains. */
     TArray<FAkUGCRpgDebugStep> DebugSteps;
     int32 DebugCursor=-1;

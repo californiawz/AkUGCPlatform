@@ -131,6 +131,7 @@ void SAkUGCRpgCreatorPanel::Construct(const FArguments&,UAkUGCRpgCreatorSubsyste
             +SHorizontalBox::Slot().AutoWidth().Padding(2)[SNew(SButton).Text(FText::FromString(TEXT("对话与按钮"))).OnClicked_Lambda([this](){SectionSwitcher->SetActiveWidgetIndex(6);return FReply::Handled();})]
             +SHorizontalBox::Slot().AutoWidth().Padding(2)[SNew(SButton).Text(FText::FromString(TEXT("触发器调试器"))).OnClicked_Lambda([this](){SectionSwitcher->SetActiveWidgetIndex(7);return FReply::Handled();})]
             +SHorizontalBox::Slot().AutoWidth().Padding(2)[SNew(SButton).Text(FText::FromString(TEXT("自定义UI"))).OnClicked_Lambda([this](){SectionSwitcher->SetActiveWidgetIndex(8);return FReply::Handled();})]
+            +SHorizontalBox::Slot().AutoWidth().Padding(2)[SNew(SButton).Text(FText::FromString(TEXT("地图分发"))).OnClicked_Lambda([this](){SectionSwitcher->SetActiveWidgetIndex(9);return FReply::Handled();})]
         ]
         +SVerticalBox::Slot().AutoHeight().Padding(8)[SAssignNew(SectionSwitcher,SWidgetSwitcher)
             +SWidgetSwitcher::Slot()[SAssignNew(UnitsBox,SVerticalBox)]
@@ -142,6 +143,7 @@ void SAkUGCRpgCreatorPanel::Construct(const FArguments&,UAkUGCRpgCreatorSubsyste
             +SWidgetSwitcher::Slot()[SAssignNew(DialogSection,SVerticalBox)]
             +SWidgetSwitcher::Slot()[SAssignNew(DebugBox,SVerticalBox)]
             +SWidgetSwitcher::Slot()[SAssignNew(UiBox,SVerticalBox)]
+            +SWidgetSwitcher::Slot()[SAssignNew(PackBox,SVerticalBox)]
         ]
         +SVerticalBox::Slot().AutoHeight().Padding(8)[SNew(SExpandableArea).InitiallyCollapsed(true)
             .HeaderContent()[SNew(STextBlock).Text(FText::FromString(TEXT("高级JSON（可选，不是必需的创作入口）")))]
@@ -149,7 +151,7 @@ void SAkUGCRpgCreatorPanel::Construct(const FArguments&,UAkUGCRpgCreatorSubsyste
                 +SVerticalBox::Slot().AutoHeight()[SAssignNew(JsonBox,SMultiLineEditableTextBox)]
                 +SVerticalBox::Slot().AutoHeight()[SNew(SButton).Text(FText::FromString(TEXT("校验并应用JSON（一次撤销）"))).OnClicked_Lambda([this](){FString E;Status=Subsystem->ApplyDocumentJson(JsonBox->GetText().ToString(),E)?TEXT("已应用JSON。"):E;return FReply::Handled();})]
             ]]
-        +SVerticalBox::Slot().AutoHeight().Padding(8)[SNew(STextBlock).AutoWrapText(true).Text(FText::FromString(TEXT("试玩：/Game/Maps/RPG_CreatorDemo。保存后重新Play读取文档。I交互；点击地面移动；近距离空格攻击；Enter重置。数字键1-4施放英雄技能，5-0使用物品栏。命令行-RpgExample=BountyHunt、TotemTrial、GnollRaid、ArcaneSkirmish、LootRun、QuestRun、TerrainRun、HeightmapRun、GatherRun、PaintRun、DialogRun或ArrayRun试玩示例。已支持表达式、数组变量与触发器局部变量、带参与嵌套的函数调用、控制流、创建单位、单位命令、警戒AI、技能与Buff、物品栏/装备/掉落、任务与任务日志、地形块与装饰物（含2D阻挡与沿墙绕行）、高度图刷子与网格A*寻路、可破坏装饰物与采集、调色板分层地表纹理（混合/擦除笔刷）、模态对话面板与按钮事件；触发器调试器（记录/逐步回看/观察变量）已在作者的隔离调试运行与PIE叠加层中提供；玩家自定义UI布局（锚点/偏移/尺寸/进度条绑定）与公开Mod发布仍待建设。")))]
+        +SVerticalBox::Slot().AutoHeight().Padding(8)[SNew(STextBlock).AutoWrapText(true).Text(FText::FromString(TEXT("试玩：/Game/Maps/RPG_CreatorDemo。保存后重新Play读取文档。I交互；点击地面移动；近距离空格攻击；Enter重置。数字键1-4施放英雄技能，5-0使用物品栏。命令行-RpgExample=BountyHunt、TotemTrial、GnollRaid、ArcaneSkirmish、LootRun、QuestRun、TerrainRun、HeightmapRun、GatherRun、PaintRun、DialogRun或ArrayRun试玩示例。已支持表达式、数组变量与触发器局部变量、带参与嵌套的函数调用、控制流、创建单位、单位命令、警戒AI、技能与Buff、物品栏/装备/掉落、任务与任务日志、地形块与装饰物（含2D阻挡与沿墙绕行）、高度图刷子与网格A*寻路、可破坏装饰物与采集、调色板分层地表纹理（混合/擦除笔刷）、模态对话面板与按钮事件；触发器调试器（记录/逐步回看/观察变量）已在作者的隔离调试运行与PIE叠加层中提供；玩家自定义UI布局（锚点/偏移/尺寸/进度条绑定）；地图分发（.rpkg单文件包、清单+内容哈希校验、本机安装库）已在“地图分发”页签提供，公开在线Mod仓库仍待建设。")))]
     ]];
     if(Subsystem.IsValid()&&!Subsystem->HasProject())
     {FString E;if(!Subsystem->LoadProject(UAkUGCRpgCreatorSubsystem::DefaultPath(),E)){Subsystem->NewExample(E);}}
@@ -171,7 +173,10 @@ void SAkUGCRpgCreatorPanel::Mutate(TFunction<void(FAkUGCRpgDocument&)> Edit)
 void SAkUGCRpgCreatorPanel::Refresh()
 {
     if(!Subsystem.IsValid()){Status=TEXT("作者子系统不可用。");return;}
-    Revision=Subsystem->GetRevision();BuildUnits();BuildWorld();BuildTriggers();BuildQuests();BuildTerrain();BuildHeightmap();BuildDialogs();BuildSounds();BuildUi();BuildDebug();
+    Revision=Subsystem->GetRevision();
+    // First refresh adopts the subsystem identity; later refreshes keep the author's in-progress edits.
+    if(PackTitle.IsEmpty()){PackTitle=Subsystem->GetPackageTitle();PackAuthor=Subsystem->GetPackageAuthor();PackVersion=Subsystem->GetPackageVersion();}
+    BuildUnits();BuildWorld();BuildTriggers();BuildQuests();BuildTerrain();BuildHeightmap();BuildDialogs();BuildSounds();BuildUi();BuildPack();BuildDebug();
     if(JsonBox){JsonBox->SetText(FText::FromString(Subsystem->ExportDocumentJson()));}
 }
 TSharedRef<SWidget> SAkUGCRpgCreatorPanel::Choice(const FString& Label,const TArray<FString>& Options,TFunction<void(int32)> Select)
@@ -1172,5 +1177,79 @@ void SAkUGCRpgCreatorPanel::BuildDebug()
         {
             DebugWatchList->AddSlot().AutoHeight()[SNew(STextBlock).Text(FText::FromString(FString::Printf(TEXT("  %s = %d"),*Watch.Id.ToString(),Watch.Value)))];
         }
+    }
+}
+
+void SAkUGCRpgCreatorPanel::ApplyPackIdentity()
+{
+    if(!Subsystem.IsValid()){return;}
+    FString Error;
+    PackStatus=Subsystem->SetPackageIdentity(PackTitle,PackAuthor,PackVersion,Error)?TEXT("地图身份已应用。"):Error;
+    BuildPack();
+}
+
+void SAkUGCRpgCreatorPanel::BuildPack()
+{
+    if(!PackBox){return;}
+    PackBox->ClearChildren();
+    PackBox->AddSlot().AutoHeight().Padding(4)[SNew(STextBlock).AutoWrapText(true).Text(FText::FromString(
+        TEXT("分发把整张地图打成一个 .rpkg 文件：清单（ID/标题/作者/版本/随包音效资源清单）+ 文档内容哈希。"
+             "哈希只覆盖文档，因此改组名或说明不会让已发布的包失效；任何玩法内容改动都会让旧哈希校验失败，"
+             "这是防止“改过内容却还叫同一个版本”的唯一闸门。安装库位于 Saved/Rpg/Packs，同名ID覆盖安装。")) )];
+    PackBox->AddSlot().AutoHeight().Padding(4)[SNew(STextBlock).Text(FText::FromString(
+        FString::Printf(TEXT("地图ID：%s"),Subsystem.IsValid()?*Subsystem->GetPackageId():TEXT("（无）"))))];
+    PackBox->AddSlot().AutoHeight().Padding(4)[TextField(TEXT("地图标题"),PackTitle,[this](FString V){PackTitle=V;})];
+    PackBox->AddSlot().AutoHeight().Padding(4)[TextField(TEXT("作者"),PackAuthor,[this](FString V){PackAuthor=V;})];
+    PackBox->AddSlot().AutoHeight().Padding(4)[NumberField(TEXT("版本号"),PackVersion,1,AkUGCRpgPackLimits::MaxVersion,
+        [this](double V){PackVersion=FMath::RoundToInt(V);})];
+    PackBox->AddSlot().AutoHeight().Padding(4)[SNew(SHorizontalBox)
+        +SHorizontalBox::Slot().AutoWidth().Padding(2)[SNew(SButton).Text(FText::FromString(TEXT("应用身份"))).OnClicked_Lambda([this](){ApplyPackIdentity();return FReply::Handled();})]
+        +SHorizontalBox::Slot().AutoWidth().Padding(2)[SNew(SButton).Text(FText::FromString(TEXT("导出地图包"))).OnClicked_Lambda([this]()
+        {
+            if(!Subsystem.IsValid()){return FReply::Handled();}
+            ApplyPackIdentity();
+            // File names must survive every platform, so the title only supplies a readable stem.
+            FString Stem=PackTitle;
+            for(const TCHAR* Bad:{TEXT("/"),TEXT("\\"),TEXT(":"),TEXT("*"),TEXT("?"),TEXT("\""),TEXT("<"),TEXT(">"),TEXT("|")})
+            {Stem.ReplaceInline(Bad,TEXT("_"));}
+            if(Stem.IsEmpty()){Stem=TEXT("map");}
+            FString Out,Error;
+            PackStatus=Subsystem->SavePackage(FPaths::ProjectSavedDir()/TEXT("Rpg/Exports")/(Stem+TEXT(".rpkg")),Out,Error)
+                ?FString::Printf(TEXT("已导出：%s"),*Out):Error;
+            BuildPack();
+            return FReply::Handled();
+        })]
+        +SHorizontalBox::Slot().AutoWidth().Padding(2)[SNew(SButton).Text(FText::FromString(TEXT("安装到本机"))).OnClicked_Lambda([this]()
+        {
+            if(!Subsystem.IsValid()){return FReply::Handled();}
+            FString Out,Error;
+            PackStatus=Subsystem->InstallPackage(Out,Error)?FString::Printf(TEXT("已安装：%s"),*Out):Error;
+            BuildPack();
+            return FReply::Handled();
+        })]
+        +SHorizontalBox::Slot().AutoWidth().Padding(2)[SNew(SButton).Text(FText::FromString(TEXT("刷新已安装"))).OnClicked_Lambda([this](){PackStatus=TEXT("已刷新安装列表。");BuildPack();return FReply::Handled();})]
+    ];
+    PackBox->AddSlot().AutoHeight().Padding(4)[SNew(STextBlock).AutoWrapText(true).Text_Lambda([this](){return FText::FromString(PackStatus);})];
+    PackBox->AddSlot().AutoHeight().Padding(4)[SNew(STextBlock).Text(FText::FromString(TEXT("已安装地图包：")) )];
+    PackBox->AddSlot().AutoHeight().Padding(4)[SNew(STextBlock).AutoWrapText(true).Text(FText::FromString(
+        Subsystem.IsValid()?Subsystem->DescribeInstalledPackages():FString(TEXT("作者子系统不可用。"))))];
+    if(Subsystem.IsValid())
+    {
+        for(const FAkUGCRpgPackEntry& Entry:Subsystem->ListInstalledPackages())
+        {
+            const FString Id=Entry.Manifest.PackageId.ToString(EGuidFormats::DigitsWithHyphens).ToLower();
+            PackBox->AddSlot().AutoHeight().Padding(4)[SNew(SHorizontalBox)
+                +SHorizontalBox::Slot().FillWidth(0.8f)[SNew(STextBlock).Text(FText::FromString(FString::Printf(TEXT("%s v%d"),*Entry.Manifest.Title,Entry.Manifest.Version)))]
+                +SHorizontalBox::Slot().AutoWidth().Padding(2)[SNew(SButton).Text(FText::FromString(TEXT("卸载"))).OnClicked_Lambda([this,Id]()
+                {
+                    FString Error;
+                    PackStatus=Subsystem.IsValid()&&Subsystem->UninstallPackage(Id,Error)?FString::Printf(TEXT("已卸载 %s。"),*Id):Error;
+                    BuildPack();
+                    return FReply::Handled();
+                })]
+            ];
+        }
+        PackBox->AddSlot().AutoHeight().Padding(4)[SNew(STextBlock).AutoWrapText(true).Text(FText::FromString(
+            TEXT("试玩已安装的包：PIE命令行加 -RpgPack=<地图ID>，运行端会从 Saved/Rpg/Packs 读取并校验哈希后再加载。")) )];
     }
 }

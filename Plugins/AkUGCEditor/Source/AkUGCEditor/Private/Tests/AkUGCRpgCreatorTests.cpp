@@ -1,6 +1,7 @@
 #include "Misc/AutomationTest.h"
 #include "Editor.h"
 #include "Rpg/AkUGCRpgCreatorSubsystem.h"
+#include "HAL/FileManager.h"
 #include "Rpg/AkUGCRpgRuntime.h"
 #include "Misc/Paths.h"
 #include "Widgets/SAkUGCRpgMapCanvas.h"
@@ -593,4 +594,82 @@ bool FAkUGCRpgAuthorUiTest::RunTest(const FString& Parameters)
     C->NewExample(E);
     return true;
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgCreatorPackagingTest,"AkUGC.Editor.RpgCreator.Packaging",EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgCreatorPackagingTest::RunTest(const FString& Parameters)
+{
+    auto* C=GEditor?GEditor->GetEditorSubsystem<UAkUGCRpgCreatorSubsystem>():nullptr;
+    if(!TestNotNull(TEXT("Creator"),C)){return false;}
+    FString E;
+    C->NewExample(E);
+    // A fresh map gets an identity at once, so exporting never depends on the author remembering a step.
+    TestFalse(TEXT("Identity has an id"),C->GetPackageId().IsEmpty());
+    TestFalse(TEXT("Identity has a title"),C->GetPackageTitle().IsEmpty());
+    TestEqual(TEXT("Identity starts at version 1"),C->GetPackageVersion(),1);
+    TestFalse(TEXT("Version zero rejected"),C->SetPackageIdentity(TEXT("塔防测试地图"),TEXT("AGE"),0,E));
+    TestFalse(TEXT("Over-long title rejected"),C->SetPackageIdentity(FString::ChrN(AkUGCRpgPackLimits::MaxTitleCharacters+1,TEXT('a')),TEXT("AGE"),1,E));
+    TestTrue(TEXT("Valid identity accepted"),C->SetPackageIdentity(TEXT("塔防测试地图"),TEXT("AGE"),2,E));
+    TestEqual(TEXT("Title applied"),C->GetPackageTitle(),FString(TEXT("塔防测试地图")));
+    TestEqual(TEXT("Author applied"),C->GetPackageAuthor(),FString(TEXT("AGE")));
+    TestEqual(TEXT("Version applied"),C->GetPackageVersion(),2);
+
+    // The container is verifiable text: format marker, manifest and the document that runs it.
+    const FString Container=C->ExportPackageJson();
+    TestTrue(TEXT("Container is produced"),!Container.IsEmpty());
+    TestTrue(TEXT("Container names the format"),Container.Contains(AkUGCRpgPackLimits::Format));
+    FAkUGCRpgPackage Package;
+    TestTrue(TEXT("Container parses"),FAkUGCRpgPackageCodec::Deserialize(Container,Package,&E));
+    TestEqual(TEXT("Identity survives the round trip"),Package.Manifest.Title,FString(TEXT("塔防测试地图")));
+    TestTrue(TEXT("Content hash present"),!Package.Manifest.ContentHash.IsEmpty());
+    TestTrue(TEXT("Document hash verifies"),FAkUGCRpgPackageCodec::Verify(Package,&E));
+
+    // Identity must survive a save/load cycle, otherwise every session would publish a different map.
+    const FString Id=C->GetPackageId();
+    FString Path=C->SaveProject(UAkUGCRpgCreatorSubsystem::DefaultPath(),E)?UAkUGCRpgCreatorSubsystem::DefaultPath():FString();
+    if(Path.IsEmpty()){AddError(FString::Printf(TEXT("SaveProject failed: %s"),*E));return false;}
+    TestTrue(TEXT("Identity sidecar exists"),FPaths::FileExists(UAkUGCRpgCreatorSubsystem::IdentityPath(Path)));
+    C->NewExample(E);
+    TestTrue(TEXT("Reload succeeds"),C->LoadProject(Path,E));
+    TestEqual(TEXT("Id survives reload"),C->GetPackageId(),Id);
+    TestEqual(TEXT("Title survives reload"),C->GetPackageTitle(),FString(TEXT("塔防测试地图")));
+
+    // Export to disk and read it back through the same path the runtime uses.
+    const FString ExportPath=FPaths::ProjectSavedDir()/TEXT("Rpg/Exports/AkUGCPackagingTest.rpkg");
+    FString Out,Error;
+    TestTrue(TEXT("Export writes a package"),C->SavePackage(ExportPath,Out,E));
+    TestEqual(TEXT("Export path honoured"),FPaths::ConvertRelativePathToFull(Out),FPaths::ConvertRelativePathToFull(ExportPath));
+    FAkUGCRpgPackage FromDisk;
+    TestTrue(TEXT("Exported package reads back"),FAkUGCRpgPackLibrary::ReadFile(ExportPath,FromDisk,&E));
+    TestEqual(TEXT("Exported document is canonical"),FromDisk.DocumentJson,Package.DocumentJson);
+    IFileManager::Get().Delete(*ExportPath,false,true,true);
+
+    // Install/list/uninstall is the whole distribution loop on one machine.
+    TestTrue(TEXT("Install succeeds"),C->InstallPackage(Out,E));
+    TestTrue(TEXT("Installed file exists"),FPaths::FileExists(Out));
+    bool bListed=false;
+    for(const FAkUGCRpgPackEntry& Entry:C->ListInstalledPackages())
+    {
+        if(Entry.Manifest.PackageId.ToString(EGuidFormats::DigitsWithHyphens).ToLower()==Id){bListed=true;
+            TestEqual(TEXT("Installed title"),Entry.Manifest.Title,C->GetPackageTitle());}
+    }
+    TestTrue(TEXT("Installed map is listed"),bListed);
+    TestTrue(TEXT("Description names the map"),C->DescribeInstalledPackages().Contains(C->GetPackageTitle()));
+    // Editing the document invalidates the old hash, which is exactly what stops a silent content swap.
+    FName UnitId;
+    TestTrue(TEXT("Author an edit after install"),C->AddElement(EAkUGCRpgAuthorElement::Unit,UnitId,E));
+    FAkUGCRpgPackage Edited;
+    TestTrue(TEXT("Edited map exports"),FAkUGCRpgPackageCodec::Deserialize(C->ExportPackageJson(),Edited,&E));
+    TestNotEqual(TEXT("Edited document changes the hash"),Edited.Manifest.ContentHash,FromDisk.Manifest.ContentHash);
+    TestFalse(TEXT("Uninstall rejects an unknown id"),C->UninstallPackage(TEXT("00000000-0000-0000-0000-000000000000"),E));
+    TestTrue(TEXT("Uninstall removes the map"),C->UninstallPackage(Id,E));
+    bListed=false;
+    for(const FAkUGCRpgPackEntry& Entry:C->ListInstalledPackages())
+    {
+        if(Entry.Manifest.PackageId.ToString(EGuidFormats::DigitsWithHyphens).ToLower()==Id){bListed=true;}
+    }
+    TestFalse(TEXT("Uninstalled map is gone from the list"),bListed);
+    C->NewExample(E);
+    return true;
+}
+
 #endif
