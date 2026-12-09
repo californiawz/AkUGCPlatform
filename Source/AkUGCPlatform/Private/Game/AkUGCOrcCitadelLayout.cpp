@@ -8,7 +8,7 @@
 
 namespace
 {
-    bool LayoutFail(FString* OutError, const FString& Message)
+    bool OrcCitadelLayoutFail(FString* OutError, const FString& Message)
     {
         if (OutError) { *OutError = Message; }
         return false;
@@ -115,7 +115,7 @@ bool AkUGCorcCitadel::BuildDocument(const FAkUGCPrefabRegistry& Registry, FAkUGC
     FAkUGCCommandTransaction Transaction;
     if (!FAkUGCTowerDefenseTemplate::BuildTransaction(Document, Scene.SceneId, Parameters, Registry, Transaction, OutError)) { return false; }
     const FAkUGCCommandExecutionResult Applied = FAkUGCCommandExecutor::Apply(Document, Transaction);
-    if (!Applied.bSucceeded) { return LayoutFail(OutError, Applied.ErrorPath + TEXT(": ") + Applied.ErrorMessage); }
+    if (!Applied.bSucceeded) { return OrcCitadelLayoutFail(OutError, Applied.ErrorPath + TEXT(": ") + Applied.ErrorMessage); }
 
     // 每波每路使用独立锚点，避免后续波次覆盖共享出生点的血量/数量，导致三波实际相同。
     FAkUGCSceneDocument& ResultScene = Document.Scenes[0];
@@ -125,7 +125,7 @@ bool AkUGCorcCitadel::BuildDocument(const FAkUGCPrefabRegistry& Registry, FAkUGC
         FAkUGCTowerDefenseWave& Wave = ResultScene.Ruleset.Waves[WaveIndex];
         const FAkUGCEntityRecord* TemplateSpawn = ResultScene.Entities.FindByPredicate(
             [&Wave](const FAkUGCEntityRecord& Entity) { return Entity.EntityId == Wave.SpawnPointEntityId; });
-        if (!TemplateSpawn) { return LayoutFail(OutError, TEXT("Wave template spawn is missing.")); }
+        if (!TemplateSpawn) { return OrcCitadelLayoutFail(OutError, TEXT("Wave template spawn is missing.")); }
         Wave.SpawnPointEntityIds.Reset();
         for (int32 LaneIndex = 0; LaneIndex < Lanes.Num(); ++LaneIndex)
         {
@@ -144,7 +144,7 @@ bool AkUGCorcCitadel::BuildDocument(const FAkUGCPrefabRegistry& Registry, FAkUGC
     });
     ResultScene.Entities.Append(MoveTemp(NewSpawns));
     const FAkUGCValidationResult Validation = FAkUGCDocumentValidator::Validate(Document);
-    if (!Validation.IsValid()) { return LayoutFail(OutError, TEXT("Orc Citadel document validation failed.")); }
+    if (!Validation.IsValid()) { return OrcCitadelLayoutFail(OutError, TEXT("Orc Citadel document validation failed.")); }
     if (!FAkUGCTowerDefenseTemplate::ValidateDocumentBudgets(Document, Registry, OutError)) { return false; }
     OutDocument = MoveTemp(Document);
     return true;

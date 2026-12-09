@@ -535,9 +535,10 @@ void AAkUGCPlayerController::ApplyDefaultOverview()
     // 这两张地图都以原点为中心，默认机位需要拉远并对准中心。
     const bool bGreyValley = AkUGCGreyValley::IsPlayerBuildMap(GetWorld());
     const bool bOrcCitadel = AkUGCorcCitadel::IsOrcCitadelMap(GetWorld());
-    OverviewFocus = bGreyValley ? FVector::ZeroVector : FVector(-780.0, 0.0, 0.0);
-    // 默认先看城堡和内圈植被，滚轮可拉远到整张300米战场。
-    OverviewDistance = bOrcCitadel ? 14000.0f : (bGreyValley ? 6200.0f : 5600.0f);
+    const bool bRpgDemo = GetWorld() && UWorld::RemovePIEPrefix(GetWorld()->GetOutermost()->GetName()).EndsWith(TEXT("RPG_CreatorDemo"));
+    OverviewFocus = bRpgDemo ? FVector(400.0, 0.0, 0.0) : (bGreyValley ? FVector::ZeroVector : FVector(-780.0, 0.0, 0.0));
+    // RPG示例采用近景；兽族城堡仍可拉远到整张300米战场。
+    OverviewDistance = bRpgDemo ? 2600.0f : (bOrcCitadel ? 14000.0f : (bGreyValley ? 6200.0f : 5600.0f));
     OverviewYaw = 0.0f;
     OverviewPitch = GetOverviewPitchForDistance();
 }
