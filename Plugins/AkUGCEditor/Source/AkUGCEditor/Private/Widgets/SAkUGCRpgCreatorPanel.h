@@ -22,6 +22,8 @@ private:
     void BuildTerrain();
     void BuildHeightmap();
     void BuildDialogs();
+    /** Sound cues a PlaySound action can name; the panel only stores paths, the runtime resolves them. */
+    void BuildSounds();
     /** Trigger debugger section: trace list from an isolated traced run, plus the step cursor and watch list. */
     void BuildDebug();
     void RunDebugTrace();

@@ -247,6 +247,31 @@ struct AKUGCCORE_API FAkUGCRpgDebugStep
     TArray<FAkUGCRpgWatchValue> Watch;
 };
 
+/** One cue a PlaySound action raised. The runtime only queues it; the UE audio layer drains the queue each tick. */
+USTRUCT(BlueprintType)
+struct AKUGCCORE_API FAkUGCRpgSoundEvent
+{
+    GENERATED_BODY()
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    FName Id;
+    /** Entity that played the cue, or None for a cue with no source unit. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    FName Source;
+    /** Location captured when the cue was raised. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    FVector Location = FVector::ZeroVector;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    double Volume = 1.0;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    double Pitch = 1.0;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    bool bLoop = false;
+    /** False means the cue has no source unit, so the audio layer plays it as a 2D sound. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    bool b3D = false;
+};
+
 USTRUCT(BlueprintType)
 struct AKUGCCORE_API FAkUGCRpgSnapshot
 {
@@ -274,6 +299,9 @@ struct AKUGCCORE_API FAkUGCRpgSnapshot
     /** Oldest to newest, retaining the last MaxMessages messages. */
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
     TArray<FString> Messages;
+    /** Oldest to newest, retaining the last MaxSoundEvents cues; the audio layer drains what it has not played. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    TArray<FAkUGCRpgSoundEvent> SoundEvents;
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
     int32 ExecutedActions = 0;
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
@@ -378,6 +406,10 @@ public:
     bool AdvanceTime(double DeltaSeconds, FString* Error = nullptr);
     const FAkUGCRpgDocument& GetDocument() const { return Document; }
     FAkUGCRpgSnapshot GetSnapshot() const { return Snapshot; }
+    /** Audio layer drain: drops the cues it has already played. Cues are a snapshot ring, so the presentation
+     * consumer calls this once per frame; dropping them never changes simulation state.
+     */
+    void DrainSoundEvents() { Snapshot.SoundEvents.Reset(); }
     /** Dialog body with {variable} placeholders resolved against current state; empty for unknown dialogs.
      * Presentation-only helper: it never changes state.
      */

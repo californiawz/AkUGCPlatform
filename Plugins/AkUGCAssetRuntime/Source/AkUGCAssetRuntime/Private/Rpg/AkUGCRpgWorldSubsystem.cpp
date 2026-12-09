@@ -9,7 +9,9 @@
 #include "Engine/World.h"
 #include "Engine/StaticMesh.h"
 #include "Materials/MaterialInterface.h"
+#include "Kismet/GameplayStatics.h"
 #include "ProceduralMeshComponent.h"
+#include "Sound/SoundBase.h"
 
 namespace
 {
@@ -311,6 +313,40 @@ void UAkUGCRpgWorldSubsystem::Tick(float DeltaTime)
         return; // Failed time commands are atomic; never continue movement on a rejected tick.
     }
     UpdateVisuals();
+    PlayPendingSounds();
+}
+
+void UAkUGCRpgWorldSubsystem::PlayPendingSounds()
+{
+    if (!GetWorld()) { return; }
+    const auto Snapshot = Runtime.GetSnapshot();
+    if (Snapshot.SoundEvents.Num() == 0) { return; }
+    const auto& Document = Runtime.GetDocument();
+    for (const auto& Event : Snapshot.SoundEvents)
+    {
+        // The cue carries an id only; the document is the single place a path lives, so a renamed or
+        // missing asset degrades to a log line instead of breaking the tick.
+        const auto* Definition = Document.Sounds.FindByPredicate(
+            [&Event](const FAkUGCRpgSoundDefinition& Sound) { return Sound.Id == Event.Id; });
+        auto* Cue = Definition ? LoadObject<USoundBase>(nullptr, *Definition->AssetPath) : nullptr;
+        if (!Cue)
+        {
+            UE_LOG(LogTemp, Warning, TEXT("[AkUGCRpg] sound %s skipped: could not load %s"),
+                *Event.Id.ToString(), Definition ? *Definition->AssetPath : TEXT("<unregistered>"));
+            continue;
+        }
+        if (Event.b3D)
+        {
+            UGameplayStatics::SpawnSoundAtLocation(this, Cue, Event.Location, FRotator::ZeroRotator,
+                Event.Volume, Event.Pitch, 0.0f, nullptr, nullptr, Event.bLoop);
+        }
+        else
+        {
+            UGameplayStatics::SpawnSound2D(this, Cue, Event.Volume, Event.Pitch, 0.0f, nullptr,
+                Event.bLoop, false);
+        }
+    }
+    Runtime.DrainSoundEvents();
 }
 
 double UAkUGCRpgWorldSubsystem::GroundHeightAt(const FVector& Location) const

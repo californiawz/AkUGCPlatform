@@ -8,7 +8,7 @@ namespace AkUGCRpgAuthoringPrivate
         const auto Contains=[Id](const auto& List){return List.ContainsByPredicate([Id](const auto& E){return E.Id==Id;});};
         if(Contains(D.Units)||Contains(D.Items)||Contains(D.Entities)||Contains(D.Regions)||Contains(D.Variables)||Contains(D.Triggers)
             ||Contains(D.Abilities)||Contains(D.Buffs)||Contains(D.Quests)||Contains(D.Terrain)||Contains(D.Doodads)
-            ||Contains(D.Dialogs)||Contains(D.Players)){return true;}
+            ||Contains(D.Dialogs)||Contains(D.Players)||Contains(D.Sounds)){return true;}
         for(const auto& Quest:D.Quests)
         {for(const auto& Objective:Quest.Objectives){if(Objective.Id==Id){return true;}}}
         // Dialog button ids share the same global namespace as every other element.
@@ -146,6 +146,9 @@ namespace AkUGCRpgAuthoringPrivate
             if(!Target){return Fail(Error,TEXT("请先创建至少有一个按钮的对话。"));}
             A.Key=Target->Id;A.Target=Target->Buttons[0].Id;A.Amount=1;return true;
         }
+        case EAkUGCRpgActionType::PlaySound:
+            if(D.Sounds.IsEmpty()){return Fail(Error,TEXT("请先创建音效。"));}
+            A.Key=D.Sounds[0].Id;return true;
         default:return Fail(Error,TEXT("不支持的动作类型。"));
         }
     }
@@ -207,6 +210,11 @@ bool UAkUGCRpgCreatorSubsystem::AddElement(EAkUGCRpgAuthorElement Kind,FName& Ou
         E.Team=Index%AkUGCRpgLimits::MaxTeams;
         E.Control=Index==0?EAkUGCRpgPlayerControl::Human:EAkUGCRpgPlayerControl::Computer;
         D.Players.Add(E);break;}
+    case EAkUGCRpgAuthorElement::Sound:{
+        // A fresh cue points at the engine's default click so the document stays valid before the author picks one.
+        FAkUGCRpgSoundDefinition E;Id=NewId(D,TEXT("sound"));E.Id=Id;E.DisplayName=TEXT("新音效");
+        E.AssetPath=TEXT("/Engine/EditorSounds/Notifications/CompileSuccess");
+        D.Sounds.Add(E);break;}
     default:return Fail(Error,TEXT("不支持的元素类型。"));
     }
     if(!ApplyDocument(D,Error)){return false;}OutId=Id;return true;
@@ -250,6 +258,7 @@ bool UAkUGCRpgCreatorSubsystem::DuplicateElement(EAkUGCRpgAuthorElement Kind,FNa
         break;}
     case EAkUGCRpgAuthorElement::Terrain:Found=Copy(D.Terrain);break;
     case EAkUGCRpgAuthorElement::Doodad:Found=Copy(D.Doodads);break;
+    case EAkUGCRpgAuthorElement::Sound:Found=Copy(D.Sounds);break;
     case EAkUGCRpgAuthorElement::Dialog:{
         const auto* Source=D.Dialogs.FindByPredicate([Id](const auto& V){return V.Id==Id;});
         if(Source)
@@ -295,6 +304,7 @@ bool UAkUGCRpgCreatorSubsystem::DeleteElement(EAkUGCRpgAuthorElement Kind,FName 
     case EAkUGCRpgAuthorElement::Terrain:Found=Remove(D.Terrain);break;
     case EAkUGCRpgAuthorElement::Doodad:Found=Remove(D.Doodads);break;
     case EAkUGCRpgAuthorElement::Dialog:Found=Remove(D.Dialogs);break;
+    case EAkUGCRpgAuthorElement::Sound:Found=Remove(D.Sounds);break;
     case EAkUGCRpgAuthorElement::Player:{
         Found=Remove(D.Players);
         // Removing a slot only unsides its units; their definition faction takes over again.
@@ -318,6 +328,7 @@ bool UAkUGCRpgCreatorSubsystem::RenameIdentifier(FName Id,FName NewId,FString& E
     const auto Rename=[Id,NewId](auto& List){for(auto& E:List){if(E.Id==Id){E.Id=NewId;}}};
     Rename(D.Units);Rename(D.Items);Rename(D.Entities);Rename(D.Regions);Rename(D.Variables);Rename(D.Triggers);
     Rename(D.Abilities);Rename(D.Buffs);Rename(D.Quests);Rename(D.Terrain);Rename(D.Doodads);Rename(D.Dialogs);Rename(D.Players);
+    Rename(D.Sounds);
     for(auto& Dialog:D.Dialogs)
     {
         // Button ids are referenced by SetDialogButtonEnabled and DialogButtonClicked, not by name.
@@ -459,6 +470,20 @@ bool UAkUGCRpgCreatorSubsystem::SetPlayerTeam(FName Id,int32 Team,FString& Error
     if(!Slot){return Fail(Error,TEXT("找不到玩家槽位。"));}
     Slot->Team=Team;
     if(!ApplyDocument(D,Error)){return false;}return true;
+}
+
+bool UAkUGCRpgCreatorSubsystem::AddSound(FName& OutId,FString& Error)
+{
+    return AddElement(EAkUGCRpgAuthorElement::Sound,OutId,Error);
+}
+
+bool UAkUGCRpgCreatorSubsystem::SetSoundAsset(FName Id,const FString& AssetPath,FString& Error)
+{
+    auto D=Document;
+    auto* Sound=D.Sounds.FindByPredicate([Id](const FAkUGCRpgSoundDefinition& V){return V.Id==Id;});
+    if(!Sound){return AkUGCRpgAuthoringPrivate::Fail(Error,TEXT("找不到音效。"));}
+    Sound->AssetPath=AssetPath;
+    return ApplyDocument(D,Error);
 }
 
 bool UAkUGCRpgCreatorSubsystem::SetPlayerControl(FName Id,EAkUGCRpgPlayerControl Control,FString& Error)

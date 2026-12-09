@@ -26,7 +26,7 @@ namespace AkUGCRpgPanelPrivate
         TEXT("如果"),TEXT("否则"),TEXT("结束"),TEXT("重复执行"),TEXT("遍历某类单位"),TEXT("遍历区域内单位"),TEXT("运行触发器"),
         TEXT("创建单位"),TEXT("命令移动"),TEXT("命令攻击"),TEXT("命令停止"),TEXT("施放技能"),TEXT("添加Buff"),TEXT("移除Buff"),
         TEXT("给予单位物品"),TEXT("收回单位物品"),TEXT("放置地面物品"),TEXT("接受任务"),TEXT("完成任务"),TEXT("放弃任务"),TEXT("推进任务目标"),TEXT("破坏装饰物"),
-        TEXT("显示对话"),TEXT("隐藏对话"),TEXT("设置对话按钮可点"),TEXT("运行函数（带参数）")};
+        TEXT("显示对话"),TEXT("隐藏对话"),TEXT("设置对话按钮可点"),TEXT("运行函数（带参数）"),TEXT("播放音效")};
     const TArray<FString> Operands={TEXT("常量"),TEXT("变量"),TEXT("随机整数"),TEXT("物品数量"),TEXT("单位生命"),TEXT("存活单位数"),TEXT("游戏秒数"),TEXT("击杀总数"),
         TEXT("单位法力"),TEXT("当前单位有Buff（1/0）"),TEXT("当前单位携带数"),TEXT("单位空余物品栏"),TEXT("任务状态（0未开始/1进行中/2已完成/3已失败）"),TEXT("任务目标进度"),TEXT("装饰物生命"),
         TEXT("对话是否显示（1/0）"),TEXT("对话按钮点击次数"),TEXT("数组元素（按下标取值）")};
@@ -166,7 +166,7 @@ void SAkUGCRpgCreatorPanel::Mutate(TFunction<void(FAkUGCRpgDocument&)> Edit)
 void SAkUGCRpgCreatorPanel::Refresh()
 {
     if(!Subsystem.IsValid()){Status=TEXT("作者子系统不可用。");return;}
-    Revision=Subsystem->GetRevision();BuildUnits();BuildWorld();BuildTriggers();BuildQuests();BuildTerrain();BuildHeightmap();BuildDialogs();BuildDebug();
+    Revision=Subsystem->GetRevision();BuildUnits();BuildWorld();BuildTriggers();BuildQuests();BuildTerrain();BuildHeightmap();BuildDialogs();BuildSounds();BuildDebug();
     if(JsonBox){JsonBox->SetText(FText::FromString(Subsystem->ExportDocumentJson()));}
 }
 TSharedRef<SWidget> SAkUGCRpgCreatorPanel::Choice(const FString& Label,const TArray<FString>& Options,TFunction<void(int32)> Select)
@@ -789,6 +789,19 @@ void SAkUGCRpgCreatorPanel::BuildTriggers()
                     .OnCheckStateChanged_Lambda([EditAction](ECheckBoxState S){EditAction([S](FAkUGCRpgAction& Out){Out.Amount=S==ECheckBoxState::Checked?1:0;});})
                     [SNew(STextBlock).Text(FText::FromString(TEXT("先检查目标触发器的条件")))]];
             }
+            else if(A.Type==EAkUGCRpgActionType::PlaySound)
+            {
+                // Empty target means "play at the triggering unit, or 2D when the event has no unit".
+                const auto SetTarget=[EditAction](FName V){EditAction([V](FAkUGCRpgAction& Out){Out.Target=V;});};
+                TArray<FName> SoundIds;for(const auto& S:D.Sounds){SoundIds.Add(S.Id);}
+                if(SoundIds.IsEmpty())
+                {Row->AddSlot().AutoHeight()[SNew(STextBlock).Text(FText::FromString(TEXT("请先在“对话与音效”里新增一个音效。"))) ];}
+                else
+                {
+                    Row->AddSlot().AutoHeight()[Reference(A.Key,SoundIds,SetKey)];
+                    Row->AddSlot().AutoHeight()[UnitReference(A.Target,bTriggering,SetTarget)];
+                }
+            }
             else if(A.Type==EAkUGCRpgActionType::CreateUnit)
             {
                 const auto SetTarget=[EditAction](FName V){EditAction([V](FAkUGCRpgAction& Out){Out.Target=V;});};
@@ -1023,6 +1036,36 @@ void SAkUGCRpgCreatorPanel::RunDebugTrace()
     else{DebugStatus=Error;}
     BuildDebug();
 }
+void SAkUGCRpgCreatorPanel::BuildSounds()
+{
+    using namespace AkUGCRpgPanelPrivate;const auto D=Subsystem->GetDocument();
+    DialogSection->AddSlot().AutoHeight().Padding(0,10,0,0)[SNew(STextBlock).AutoWrapText(true).Text(FText::FromString(
+        TEXT("音效只登记资源路径（/Game/… 或 /Engine/…），由运行时按需加载：触发器用“播放音效”指定音效和可选目标，没有目标时在触发单位身上播放，事件没有触发单位则按 2D 播放。")))];
+    DialogSection->AddSlot().AutoHeight()[AddButton(EAkUGCRpgAuthorElement::Sound,TEXT("新增音效"))];
+    for(const auto& S:D.Sounds)
+    {
+        const FName Id=S.Id;TSharedPtr<SVerticalBox> B;
+        const auto Edit=[this,Id](TFunction<void(FAkUGCRpgSoundDefinition&)> Change){Mutate([&](auto& X){for(auto& E:X.Sounds){if(E.Id==Id){Change(E);}}});};
+        DialogSection->AddSlot().AutoHeight().Padding(3)[SNew(SExpandableArea).InitiallyCollapsed(!ExpandedElements.Contains(Id))
+            .OnAreaExpansionChanged_Lambda([this,Id](bool Open){if(Open){ExpandedElements.Add(Id);}else{ExpandedElements.Remove(Id);}})
+            .HeaderContent()[SNew(STextBlock).Text(FText::FromString(FString::Printf(TEXT("音效 · %s · ×%.2f · %s"),*S.DisplayName,S.Volume,S.b3D?TEXT("3D"):TEXT("2D"))))]
+            .BodyContent()[SAssignNew(B,SVerticalBox)]];
+        B->AddSlot().AutoHeight()[Identity(EAkUGCRpgAuthorElement::Sound,Id)];
+        B->AddSlot().AutoHeight()[TextField(TEXT("别名"),S.DisplayName,[Edit](FString V){Edit([&V](auto& E){E.DisplayName=V;});})];
+        B->AddSlot().AutoHeight()[TextField(TEXT("资源路径（如 /Game/Audio/Hit）"),S.AssetPath,[this,Id](FString V){
+            FString E;Status=Subsystem->SetSoundAsset(Id,V,E)?TEXT("音效资源路径已更新。"):E;})];
+        B->AddSlot().AutoHeight()[NumberField(TEXT("音量"),S.Volume,0.0,1.0,[Edit](double V){Edit([V](auto& E){E.Volume=V;});})];
+        B->AddSlot().AutoHeight()[NumberField(TEXT("音高"),S.Pitch,AkUGCRpgLimits::MinSoundPitch,AkUGCRpgLimits::MaxSoundPitch,[Edit](double V){Edit([V](auto& E){E.Pitch=V;});})];
+        B->AddSlot().AutoHeight()[SNew(SHorizontalBox)
+            +SHorizontalBox::Slot().AutoWidth().Padding(2)[SNew(SCheckBox).IsChecked(S.b3D?ECheckBoxState::Checked:ECheckBoxState::Unchecked)
+                .OnCheckStateChanged_Lambda([Edit](ECheckBoxState State){Edit([State](auto& E){E.b3D=State==ECheckBoxState::Checked;});})
+                [SNew(STextBlock).Text(FText::FromString(TEXT("3D（按目标位置衰减）")))]]
+            +SHorizontalBox::Slot().AutoWidth().Padding(2)[SNew(SCheckBox).IsChecked(S.bLoop?ECheckBoxState::Checked:ECheckBoxState::Unchecked)
+                .OnCheckStateChanged_Lambda([Edit](ECheckBoxState State){Edit([State](auto& E){E.bLoop=State==ECheckBoxState::Checked;});})
+                [SNew(STextBlock).Text(FText::FromString(TEXT("循环播放")))] ]];
+    }
+}
+
 void SAkUGCRpgCreatorPanel::BuildDebug()
 {
     if(!DebugBox){return;}DebugBox->ClearChildren();

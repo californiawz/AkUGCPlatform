@@ -6,7 +6,7 @@
 UENUM(BlueprintType)
 enum class EAkUGCRpgAuthorElement : uint8
 {
-    Unit, Item, Entity, Region, Variable, Trigger, Ability, Buff, Quest, Terrain, Doodad, Dialog, Player
+    Unit, Item, Entity, Region, Variable, Trigger, Ability, Buff, Quest, Terrain, Doodad, Dialog, Player, Sound
 };
 
 /** Authoring state is separate from RPG runtime state. */
@@ -83,6 +83,12 @@ public:
     bool SetPlayerTeam(FName Id,int32 Team,FString& Error);
     UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
     bool SetPlayerControl(FName Id,EAkUGCRpgPlayerControl Control,FString& Error);
+    /** Adds a sound cue (war3 PlaySound) whose asset path the author then points at a content asset. */
+    UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
+    bool AddSound(FName& OutId,FString& Error);
+    /** Sets the content asset path of a sound cue; empty is rejected so a cue always resolves to something. */
+    UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
+    bool SetSoundAsset(FName Id,const FString& AssetPath,FString& Error);
     /** Sides one unit instance with a player slot; None returns it to its definition faction. */
     UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
     bool SetEntityOwner(FName EntityId,FName Owner,FString& Error);

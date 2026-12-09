@@ -914,6 +914,27 @@ bool FAkUGCRpgRuntime::RunAction(FAkUGCRpgSnapshot& State, const FAkUGCRpgAction
         if (State.Messages.Num() >= AkUGCRpgLimits::MaxMessages) { State.Messages.RemoveAt(0); }
         State.Messages.Add(Interpolate(State, A.Text));
         return true;
+    case EAkUGCRpgActionType::PlaySound:
+    {
+        const FAkUGCRpgSoundDefinition* Sound = AkUGCRpgFindSound(Document, A.Key);
+        if (!Sound) { return Fail(Error, TEXT("RPG sound action references an unregistered sound.")); }
+        FAkUGCRpgSoundEvent Event;
+        Event.Id = Sound->Id;
+        Event.Volume = Sound->Volume;
+        Event.Pitch = Sound->Pitch;
+        Event.bLoop = Sound->bLoop;
+        // The source is the explicit target, else the current unit; a cue with no unit is 2D.
+        const FName SourceId = A.Target.IsNone() ? Triggering : A.Target;
+        if (const auto* Source = Unit(State, SourceId))
+        {
+            Event.Source = SourceId;
+            Event.Location = Source->Location;
+            Event.b3D = Sound->b3D;
+        }
+        if (State.SoundEvents.Num() >= AkUGCRpgLimits::MaxSoundEvents) { State.SoundEvents.RemoveAt(0); }
+        State.SoundEvents.Add(Event);
+        return true;
+    }
     case EAkUGCRpgActionType::DamageUnit:
     case EAkUGCRpgActionType::HealUnit:
     {

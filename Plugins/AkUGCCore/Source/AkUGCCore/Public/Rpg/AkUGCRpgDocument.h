@@ -66,6 +66,12 @@ namespace AkUGCRpgLimits
     inline constexpr int32 MaxTeams = 4;
     inline constexpr double MinHandicap = 0.25;
     inline constexpr double MaxHandicap = 4.0;
+    /** Authored sound cues (war3 PlaySound), their pitch band and the runtime queue that feeds the audio layer. */
+    inline constexpr int32 MaxSounds = 32;
+    inline constexpr double MinSoundPitch = 0.25;
+    inline constexpr double MaxSoundPitch = 4.0;
+    inline constexpr int32 MaxAssetPathLength = 256;
+    inline constexpr int32 MaxSoundEvents = 32;
     /** Array variables (war3 variable arrays): element count per variable, and per-trigger locals. */
     inline constexpr int32 MaxArraySize = 64;
     inline constexpr int32 MaxLocalsPerTrigger = 8;
@@ -310,7 +316,11 @@ enum class EAkUGCRpgActionType : uint8
     /** Key is a Function trigger; Arguments feed its Parameters in order. Conditions are never checked, and
      * locals of the caller are invisible inside the callee (one fresh scope per call).
      */
-    RunFunction
+    RunFunction,
+    /** Key is a sound; Target, when set, is the entity that plays it at its own location. With neither a target
+     * nor a current unit the cue is a 2D sound. No amount.
+     */
+    PlaySound
 };
 
 UENUM(BlueprintType)
@@ -882,6 +892,36 @@ struct AKUGCCORE_API FAkUGCRpgTriggerDefinition
     TArray<FName> Parameters;
 };
 
+/** One authored sound cue. The document stores only the content path of the asset, so the schema stays free of
+ * engine audio types and a headless run keeps validating; the UE layer resolves the path when it plays the cue.
+ */
+USTRUCT(BlueprintType)
+struct AKUGCCORE_API FAkUGCRpgSoundDefinition
+{
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FName Id;
+    /** Palette label; empty shows the ID instead. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FString DisplayName;
+    /** Content path of a USoundBase asset, e.g. /Game/Audio/SwordSwing. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FString AssetPath;
+    /** Playback volume 0..1; 1 is the default and is not written. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    double Volume = 1.0;
+    /** Pitch multiplier 0.25..4; 1 is the default and is not written. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    double Pitch = 1.0;
+    /** A looping cue keeps playing; the audio layer stops it when the work unloads. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    bool bLoop = false;
+    /** True plays at the source unit's location; false is a 2D cue. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    bool b3D = true;
+};
+
 USTRUCT(BlueprintType)
 struct AKUGCCORE_API FAkUGCRpgDocument
 {
@@ -917,6 +957,9 @@ struct AKUGCCORE_API FAkUGCRpgDocument
     /** Optional, written only when non-empty: lobby slots. Entities name one of these in their Owner. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
     TArray<FAkUGCRpgPlayerDefinition> Players;
+    /** Optional, written only when non-empty: sound cues a PlaySound action can name. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    TArray<FAkUGCRpgSoundDefinition> Sounds;
     /** Optional, written only when non-empty: authored height platforms. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
     TArray<FAkUGCRpgTerrainPatch> Terrain;
@@ -940,6 +983,9 @@ AKUGCCORE_API bool AkUGCRpgIsBlockedAt(const FAkUGCRpgDocument& Document, FVecto
 
 /** Authored player slot with this ID, or nullptr. */
 AKUGCCORE_API const FAkUGCRpgPlayerDefinition* AkUGCRpgFindPlayer(const FAkUGCRpgDocument& Document, FName PlayerId);
+
+/** Authored sound cue with this ID, or nullptr. */
+AKUGCCORE_API const FAkUGCRpgSoundDefinition* AkUGCRpgFindSound(const FAkUGCRpgDocument& Document, FName SoundId);
 
 /** Presentation colour of a slot colour (team-agnostic, like the war3 lobby swatch). */
 AKUGCCORE_API FLinearColor AkUGCRpgPlayerColorValue(EAkUGCRpgPlayerColor Color);

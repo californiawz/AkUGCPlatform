@@ -26,6 +26,17 @@ namespace AkUGCRpgDocumentPrivate
         return true;
     }
 
+    /** Content-relative package path of an imported asset, e.g. /Game/Audio/SwordSwing. */
+    bool ContentPath(const FString& Value)
+    {
+        return Text(Value, AkUGCRpgLimits::MaxAssetPathLength, true)
+            && (Value.StartsWith(TEXT("/Game/"), ESearchCase::CaseSensitive)
+                || Value.StartsWith(TEXT("/Engine/"), ESearchCase::CaseSensitive))
+            && !Value.EndsWith(TEXT("/"), ESearchCase::CaseSensitive)
+            && !Value.Contains(TEXT("//"))
+            && !Value.Contains(TEXT(".."));
+    }
+
     bool Identifier(const FString& Value)
     {
         if (Value.IsEmpty() || Value.Len() > AkUGCRpgLimits::MaxIdLength
@@ -65,7 +76,8 @@ namespace AkUGCRpgDocumentPrivate
         TEXT("CreateUnit"), TEXT("OrderMove"), TEXT("OrderAttack"), TEXT("OrderStop"),
         TEXT("CastAbility"), TEXT("ApplyBuff"), TEXT("RemoveBuff"), TEXT("GiveUnitItem"), TEXT("TakeUnitItem"), TEXT("CreateGroundItem"),
         TEXT("AcceptQuest"), TEXT("CompleteQuest"), TEXT("FailQuest"), TEXT("AdvanceObjective"), TEXT("DamageDoodad"),
-        TEXT("ShowDialog"), TEXT("HideDialog"), TEXT("SetDialogButtonEnabled"), TEXT("RunFunction") };
+        TEXT("ShowDialog"), TEXT("HideDialog"), TEXT("SetDialogButtonEnabled"), TEXT("RunFunction"),
+        TEXT("PlaySound") };
     const TCHAR* const Operands[] = { TEXT("Literal"), TEXT("Variable"), TEXT("Random"), TEXT("ItemCount"),
         TEXT("UnitHealth"), TEXT("AliveUnits"), TEXT("ElapsedSeconds"), TEXT("KillCount"), TEXT("UnitMana"), TEXT("UnitHasBuff"), TEXT("UnitItemCount"), TEXT("UnitFreeSlots"),
         TEXT("QuestState"), TEXT("QuestProgress"), TEXT("DoodadHealth"), TEXT("DialogVisible"), TEXT("DialogButtonClicks"),
@@ -532,7 +544,7 @@ namespace AkUGCRpgDocumentPrivate
     {
         if (!Fields(O, { TEXT("schemaVersion"), TEXT("displayName"), TEXT("units"), TEXT("items"),
             TEXT("entities"), TEXT("regions"), TEXT("variables"), TEXT("triggers") }, E, { TEXT("abilities"), TEXT("buffs"), TEXT("quests"),
-            TEXT("dialogs"), TEXT("terrain"), TEXT("doodads"), TEXT("heightmap"), TEXT("players") })
+            TEXT("dialogs"), TEXT("terrain"), TEXT("doodads"), TEXT("heightmap"), TEXT("players"), TEXT("sounds") })
             || !Integer(O, TEXT("schemaVersion"), D.SchemaVersion, E)
             || !String(O, TEXT("displayName"), D.DisplayName, AkUGCRpgLimits::MaxDisplayNameLength, E)) { return false; }
         return Array(O, TEXT("units"), D.Units, AkUGCRpgLimits::MaxUnits,
@@ -733,6 +745,27 @@ namespace AkUGCRpgDocumentPrivate
                     V.bActive = Active->AsBool();
                 }
                 return true;
+            }, E)
+            && OptionalArray(O, TEXT("sounds"), D.Sounds, AkUGCRpgLimits::MaxSounds,
+            [E](const FObject& I, FAkUGCRpgSoundDefinition& V)
+            {
+                if (!Fields(I, { TEXT("id"), TEXT("displayName"), TEXT("assetPath") }, E,
+                        { TEXT("volume"), TEXT("pitch"), TEXT("loop"), TEXT("b3D") })
+                    || !Name(I, TEXT("id"), V.Id, E)
+                    || !String(I, TEXT("displayName"), V.DisplayName, AkUGCRpgLimits::MaxDisplayNameLength, E)
+                    || !String(I, TEXT("assetPath"), V.AssetPath, AkUGCRpgLimits::MaxAssetPathLength, E)
+                    || !OptionalNumber(I, TEXT("volume"), 1.0, V.Volume, E)
+                    || !OptionalNumber(I, TEXT("pitch"), 1.0, V.Pitch, E)) { return false; }
+                const auto OptionalBool = [E, &I](const TCHAR* Key, bool& Out)
+                {
+                    if (!Has(I, Key)) { return true; }
+                    const FValue Value = Field(I, Key, EJson::Boolean);
+                    if (!Value.IsValid()) { return Fail(E, TEXT("RPG sound flags must be booleans.")); }
+                    Out = Value->AsBool();
+                    return true;
+                };
+                if (!OptionalBool(TEXT("loop"), V.bLoop)) { return false; }
+                return OptionalBool(TEXT("b3D"), V.b3D);
             }, E)
             && OptionalArray(O, TEXT("terrain"), D.Terrain, AkUGCRpgLimits::MaxTerrainPatches,
             [E](const FObject& I, FAkUGCRpgTerrainPatch& V)
@@ -1036,6 +1069,20 @@ namespace AkUGCRpgDocumentPrivate
                 return I;
             });
         }
+        if (!D.Sounds.IsEmpty())
+        {
+            WriteArray(O, TEXT("sounds"), D.Sounds, [](const FAkUGCRpgSoundDefinition& V)
+            {
+                FObject I = MakeShared<FJsonObject>(); WriteName(I, TEXT("id"), V.Id);
+                I->SetStringField(TEXT("displayName"), V.DisplayName);
+                I->SetStringField(TEXT("assetPath"), V.AssetPath);
+                if (V.Volume != 1.0) { I->SetNumberField(TEXT("volume"), V.Volume); }
+                if (V.Pitch != 1.0) { I->SetNumberField(TEXT("pitch"), V.Pitch); }
+                if (V.bLoop) { I->SetBoolField(TEXT("loop"), true); }
+                if (!V.b3D) { I->SetBoolField(TEXT("b3D"), false); }
+                return I;
+            });
+        }
         if (!D.Terrain.IsEmpty())
         {
             WriteArray(O, TEXT("terrain"), D.Terrain, [](const FAkUGCRpgTerrainPatch& V)
@@ -1127,7 +1174,7 @@ bool FAkUGCRpgDocumentCodec::Validate(const FAkUGCRpgDocument& D, FString* Error
     if (D.Units.Num() > AkUGCRpgLimits::MaxUnits || D.Items.Num() > AkUGCRpgLimits::MaxItems
         || D.Entities.Num() > AkUGCRpgLimits::MaxEntities || D.Regions.Num() > AkUGCRpgLimits::MaxRegions
         || D.Variables.Num() > AkUGCRpgLimits::MaxVariables || D.Triggers.Num() > AkUGCRpgLimits::MaxTriggers
-        || D.Players.Num() > AkUGCRpgLimits::MaxPlayers)
+        || D.Players.Num() > AkUGCRpgLimits::MaxPlayers || D.Sounds.Num() > AkUGCRpgLimits::MaxSounds)
     {
         return Fail(Error, TEXT("RPG document exceeds its array budget."));
     }
@@ -1183,6 +1230,19 @@ bool FAkUGCRpgDocumentCodec::Validate(const FAkUGCRpgDocument& D, FString* Error
             || static_cast<uint8>(P.Control) >= UE_ARRAY_COUNT(PlayerControls)
             || !FMath::IsFinite(P.Handicap) || P.Handicap < AkUGCRpgLimits::MinHandicap || P.Handicap > AkUGCRpgLimits::MaxHandicap
             || !Vector(P.StartLocation)) { return Fail(Error, TEXT("Invalid RPG player slot.")); }
+    }
+    TSet<FName> SoundIds;
+    for (const auto& S : D.Sounds)
+    {
+        if (!Register(S.Id, &SoundIds)) { return false; }
+        if (!Text(S.DisplayName, AkUGCRpgLimits::MaxDisplayNameLength)
+            || !ContentPath(S.AssetPath)
+            || !FMath::IsFinite(S.Volume) || S.Volume < 0.0 || S.Volume > 1.0
+            || !FMath::IsFinite(S.Pitch) || S.Pitch < AkUGCRpgLimits::MinSoundPitch
+            || S.Pitch > AkUGCRpgLimits::MaxSoundPitch)
+        {
+            return Fail(Error, TEXT("Invalid RPG sound: needs a content asset path, volume 0..1 and pitch 0.25..4."));
+        }
     }
     for (const auto& E : D.Entities)
     {
@@ -1617,7 +1677,8 @@ bool FAkUGCRpgDocumentCodec::Validate(const FAkUGCRpgDocument& D, FString* Error
                 || A.Type == EAkUGCRpgActionType::OrderAttack || A.Type == EAkUGCRpgActionType::CastAbility
                 || A.Type == EAkUGCRpgActionType::ApplyBuff || A.Type == EAkUGCRpgActionType::RemoveBuff
                 || A.Type == EAkUGCRpgActionType::GiveUnitItem || A.Type == EAkUGCRpgActionType::TakeUnitItem
-                || A.Type == EAkUGCRpgActionType::CreateGroundItem || A.Type == EAkUGCRpgActionType::SetDialogButtonEnabled;
+                || A.Type == EAkUGCRpgActionType::CreateGroundItem || A.Type == EAkUGCRpgActionType::SetDialogButtonEnabled
+                || A.Type == EAkUGCRpgActionType::PlaySound;
             if (!bTargeted && !A.Target.IsNone()) { return Fail(Error, TEXT("Only unit-creation, order, ability and buff actions may carry a target.")); }
             if (A.Type != EAkUGCRpgActionType::RunFunction && !A.Arguments.IsEmpty())
             {
@@ -1829,6 +1890,13 @@ bool FAkUGCRpgDocumentCodec::Validate(const FAkUGCRpgDocument& D, FString* Error
                     return Fail(Error, TEXT("SetDialogButtonEnabled requires a dialog, one of its buttons and amount 0 (disable) or 1 (enable)."));
                 }
                 break;
+            case EAkUGCRpgActionType::PlaySound:
+                if (bExpression || A.Amount != 0 || !SoundIds.Contains(A.Key)
+                    || (!A.Target.IsNone() && !EntityIds.Contains(A.Target)))
+                {
+                    return Fail(Error, TEXT("PlaySound requires a registered sound and no amount; an optional entity target plays it there."));
+                }
+                break;
             default: return Fail(Error, TEXT("Unknown RPG action type."));
             }
         }
@@ -2017,6 +2085,11 @@ FAkUGCRpgDocument FAkUGCRpgDocumentCodec::CreateExample()
 const FAkUGCRpgPlayerDefinition* AkUGCRpgFindPlayer(const FAkUGCRpgDocument& Document, FName PlayerId)
 {
     return Document.Players.FindByPredicate([PlayerId](const FAkUGCRpgPlayerDefinition& P) { return P.Id == PlayerId; });
+}
+
+const FAkUGCRpgSoundDefinition* AkUGCRpgFindSound(const FAkUGCRpgDocument& Document, FName SoundId)
+{
+    return Document.Sounds.FindByPredicate([SoundId](const FAkUGCRpgSoundDefinition& S) { return S.Id == SoundId; });
 }
 
 FLinearColor AkUGCRpgPlayerColorValue(EAkUGCRpgPlayerColor Color)

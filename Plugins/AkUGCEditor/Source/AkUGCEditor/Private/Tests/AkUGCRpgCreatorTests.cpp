@@ -506,4 +506,35 @@ bool FAkUGCRpgAuthorPlayerTest::RunTest(const FString& Parameters)
     C->NewExample(E);
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgAuthorSoundTest,"AkUGC.Editor.RpgCreator.SoundAuthoring",EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgAuthorSoundTest::RunTest(const FString& Parameters)
+{
+    auto* C=GEditor?GEditor->GetEditorSubsystem<UAkUGCRpgCreatorSubsystem>():nullptr;
+    if(!TestNotNull(TEXT("Creator"),C)){return false;}
+    FString E;FName Id;
+    C->NewExample(E);
+    const FString Before=C->ExportDocumentJson();
+    TestTrue(TEXT("Add cue"),C->AddSound(Id,E));
+    TestEqual(TEXT("One cue authored"),C->GetDocument().Sounds.Num(),1);
+    TestTrue(TEXT("Fresh cue has a path"),!C->GetDocument().Sounds[0].AssetPath.IsEmpty());
+    TestTrue(TEXT("Undo add"),C->Undo());
+    TestEqual(TEXT("Add is exactly one undo step"),C->ExportDocumentJson(),Before);
+    TestTrue(TEXT("Redo add"),C->Redo());
+    // The cue id is in the global namespace, so a trigger name cannot steal it.
+    TestFalse(TEXT("Duplicate id rejected"),C->RenameIdentifier(TEXT("hero_unit"),Id,E));
+    TestTrue(TEXT("Set asset path"),C->SetSoundAsset(Id,TEXT("/Game/Audio/Sword"),E));
+    TestEqual(TEXT("Path applied"),C->GetDocument().Sounds[0].AssetPath,FString(TEXT("/Game/Audio/Sword")));
+    TestFalse(TEXT("Non content path rejected"),C->SetSoundAsset(Id,TEXT("C:/Temp/Hit.wav"),E));
+    FName TriggerId;
+    TestTrue(TEXT("Add trigger"),C->AddElement(EAkUGCRpgAuthorElement::Trigger,TriggerId,E));
+    TestTrue(TEXT("Add PlaySound action"),C->AddAction(TriggerId,EAkUGCRpgActionType::PlaySound,E));
+    TestEqual(TEXT("PlaySound defaults to the first cue"),C->GetDocument().Triggers.Last().Actions[0].Key,
+        C->GetDocument().Sounds[0].Id);
+    TestTrue(TEXT("Rename cue"),C->RenameIdentifier(C->GetDocument().Sounds[0].Id,TEXT("sword"),E));
+    TestEqual(TEXT("Action follows cue rename"),C->GetDocument().Triggers.Last().Actions[0].Key,FName(TEXT("sword")));
+    TestFalse(TEXT("Delete refuses a cue a trigger still plays"),C->DeleteElement(EAkUGCRpgAuthorElement::Sound,TEXT("sword"),E));
+    TestEqual(TEXT("Delete left the cue in place"),C->GetDocument().Sounds.Num(),1);
+    C->NewExample(E);
+    return true;
+}
 #endif

@@ -100,6 +100,9 @@ private:
     bool ValidateCommandPair(FName SourceId, FName TargetId, double Range, FString& Error) const;
     /** Logs the visible dialogs and their button state; makes a PIE session readable from AkUGCPlatform.log. */
     void LogDialogState(const TCHAR* Why) const;
+    /** Plays the sound cues the runtime queued since the last tick, then drains them. Paths resolve lazily;
+     * a missing asset only logs, because authored audio must never break a running game. */
+    void PlayPendingSounds();
     FAkUGCRpgRuntime Runtime;
     TMap<FName,TWeakObjectPtr<AActor>> Visuals;
     TMap<FName,TWeakObjectPtr<AActor>> GroundVisuals;
