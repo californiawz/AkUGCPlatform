@@ -56,6 +56,7 @@ FString FAkUGCRpgNetCommandCodec::TypeToString(EAkUGCRpgNetCommandType Type)
     case EAkUGCRpgNetCommandType::UseItem: return TEXT("use-item");
     case EAkUGCRpgNetCommandType::Interact: return TEXT("interact");
     case EAkUGCRpgNetCommandType::DialogButton: return TEXT("dialog-button");
+    case EAkUGCRpgNetCommandType::Attack: return TEXT("attack");
     }
     return TEXT("noop");
 }
@@ -69,6 +70,7 @@ bool FAkUGCRpgNetCommandCodec::TypeFromString(const FString& Text, EAkUGCRpgNetC
         { TEXT("use-item"), EAkUGCRpgNetCommandType::UseItem },
         { TEXT("interact"), EAkUGCRpgNetCommandType::Interact },
         { TEXT("dialog-button"), EAkUGCRpgNetCommandType::DialogButton },
+        { TEXT("attack"), EAkUGCRpgNetCommandType::Attack },
     };
     if (const EAkUGCRpgNetCommandType* Found = Table.Find(Text))
     {
@@ -141,6 +143,12 @@ bool FAkUGCRpgNetCommandCodec::Validate(const FAkUGCRpgNetCommand& Command, FStr
         if (Command.Actor.IsNone() || Command.Key.IsNone() || Command.Target.IsNone())
         {
             return Fail(TEXT("dialog-button needs the clicking slot, the dialog id and the button id"));
+        }
+        return true;
+    case EAkUGCRpgNetCommandType::Attack:
+        if (Command.Actor.IsNone() || Command.Target.IsNone())
+        {
+            return Fail(TEXT("attack needs an attacker and a victim"));
         }
         return true;
     }
@@ -512,6 +520,35 @@ int32 FAkUGCRpgLockstepSession::CountBufferedCommands() const
     return Count;
 }
 
+bool FAkUGCRpgLockstepSession::GetFrameCommands(int32 InFrame, TArray<FAkUGCRpgNetCommand>& OutCommands,
+    FString* Error) const
+{
+    if (!IsConfigured())
+    {
+        Fail(Error, TEXT("lockstep session is not configured"));
+        return false;
+    }
+    const TArray<TOptional<FAkUGCRpgNetCommand>>* FrameCommands = Pending.Find(InFrame);
+    if (!FrameCommands || FrameCommands->Num() != Players.Num())
+    {
+        Fail(Error, FString::Printf(TEXT("frame %d has no commands buffered"), InFrame));
+        return false;
+    }
+    OutCommands.Reset(Players.Num());
+    for (int32 Index = 0; Index < FrameCommands->Num(); ++Index)
+    {
+        const TOptional<FAkUGCRpgNetCommand>& Command = (*FrameCommands)[Index];
+        if (!Command.IsSet())
+        {
+            Fail(Error, FString::Printf(TEXT("frame %d is still waiting for slot '%s'"),
+                InFrame, *Players[Index].ToString()));
+            return false;
+        }
+        OutCommands.Add(Command.GetValue());
+    }
+    return true;
+}
+
 void FAkUGCRpgLockstepSession::Fail(FString* Error, const FString& Message) const
 {
     if (Error)
@@ -700,7 +737,7 @@ bool FAkUGCRpgLockstepSession::Check(FAkUGCRpgRuntime& Runtime, const FAkUGCRpgN
             return false;
         }
     }
-    if (Command.Type == EAkUGCRpgNetCommandType::Interact)
+    if (Command.Type == EAkUGCRpgNetCommandType::Interact || Command.Type == EAkUGCRpgNetCommandType::Attack)
     {
         const bool bIsUnit = Snapshot.Units.ContainsByPredicate(
             [&Command](const FAkUGCRpgUnitState& Candidate) { return Candidate.Id == Command.Target; });
@@ -732,6 +769,8 @@ bool FAkUGCRpgLockstepSession::Apply(FAkUGCRpgRuntime& Runtime, const FAkUGCRpgN
         return Runtime.Dispatch(EAkUGCRpgEventType::Interact, Command.Target, Command.Actor, Error);
     case EAkUGCRpgNetCommandType::DialogButton:
         return Runtime.ClickDialogButton(Command.Key, Command.Target, Error);
+    case EAkUGCRpgNetCommandType::Attack:
+        return Runtime.Attack(Command.Actor, Command.Target, Error);
     }
     Fail(Error, TEXT("unknown command type"));
     return false;

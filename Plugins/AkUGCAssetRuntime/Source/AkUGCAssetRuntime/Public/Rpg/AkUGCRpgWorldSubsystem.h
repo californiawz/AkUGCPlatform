@@ -58,6 +58,15 @@ public:
     FAkUGCRpgSnapshot GetSnapshot() const;
     UFUNCTION(BlueprintPure, Category="UGC|RPG")
     bool HasProject() const { return bLoaded; }
+    /** The live simulation, for adapters that own the clock themselves (lockstep rooms). */
+    FAkUGCRpgRuntime& GetRuntimeMutable() { return Runtime; }
+    /** True once a room owns the clock: this adapter then only renders what the room committed. */
+    UFUNCTION(BlueprintPure, Category="UGC|RPG")
+    bool IsExternalClock() const { return bExternalClock; }
+    /** Hands the clock to a room (true) or takes it back (false); visuals are driven by RefreshPresentation. */
+    void SetExternalClock(bool bEnabled) { bExternalClock = bEnabled; }
+    /** Re-renders the current snapshot without advancing time; external clock drivers call this each tick. */
+    void RefreshPresentation() { UpdateVisuals(); PlayPendingSounds(); }
     /** Trigger debugger switch: while on, every executed action is appended to the snapshot's DebugTrace. */
     UFUNCTION(BlueprintCallable, Category="UGC|RPG")
     void SetDebugTraceEnabled(bool bEnabled) { Runtime.SetDebugTraceEnabled(bEnabled); }
@@ -116,5 +125,7 @@ private:
     FVector PlayerMoveTarget = FVector::ZeroVector;
     bool bMoving = false;
     bool bLoaded = false;
+    /** A lockstep room advances the runtime; this subsystem must not advance it a second time. */
+    bool bExternalClock = false;
     FString LastStatus;
 };

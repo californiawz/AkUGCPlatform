@@ -40,6 +40,7 @@ namespace AkUGCRpgNetLimits
  *  - UseItem:      Actor = unit, Slot = inventory slot, Target = optional explicit target.
  *  - Interact:     Actor = source unit, Target = interactable entity.
  *  - DialogButton: Actor = the player slot clicking, Key = dialog id, Target = button id.
+ *  - Attack:       Actor = attacker, Target = victim unit or destructible prop.
  *  - NoOp:         nothing to do this frame; a silent slot would stall the whole match, so idling is explicit.
  */
 enum class EAkUGCRpgNetCommandType : uint8
@@ -49,7 +50,9 @@ enum class EAkUGCRpgNetCommandType : uint8
     CastAbility,
     UseItem,
     Interact,
-    DialogButton
+    DialogButton,
+    /** Appended after 1.0 shipped, so existing wire values keep meaning; an RPG without combat is not an RPG. */
+    Attack
 };
 
 struct AKUGCCORE_API FAkUGCRpgNetCommand
@@ -132,6 +135,8 @@ public:
     TArray<FName> WaitingFor(int32 Frame) const;
     /** Frames that already have every slot's command, oldest first; the session never buffers more than MaxFrameLag. */
     int32 CountReadyFrames() const;
+    /** The complete command list of a ready frame, in slot order - exactly what a host broadcasts before advancing. */
+    bool GetFrameCommands(int32 Frame, TArray<FAkUGCRpgNetCommand>& OutCommands, FString* Error = nullptr) const;
     int32 CountBufferedCommands() const;
 
     /** Wire entry: parses and submits one peer's command. */

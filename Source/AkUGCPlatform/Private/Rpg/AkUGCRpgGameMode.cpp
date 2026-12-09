@@ -1,4 +1,5 @@
 #include "Rpg/AkUGCRpgGameMode.h"
+#include "Rpg/AkUGCRpgNetSubsystem.h"
 #include "Rpg/AkUGCRpgPlayerController.h"
 #include "Rpg/AkUGCRpgHUD.h"
 #include "Rpg/AkUGCRpgWorldSubsystem.h"
@@ -9,6 +10,22 @@
 #include "Misc/Paths.h"
 #include "Validation/AkUGCInputBudget.h"
 #include "Rpg/AkUGCRpgPackage.h"
+
+namespace
+{
+    /** -RpgNet=host turns the freshly started single-player world into the authority of a lockstep room. */
+    void StartRoomIfRequested(UWorld* World)
+    {
+        if (!World || UAkUGCRpgNetSubsystem::RequestedRole() != EAkUGCRpgRoomRole::Host) { return; }
+        auto* Net = World->GetSubsystem<UAkUGCRpgNetSubsystem>();
+        FString RoomError;
+        if (!Net || !Net->StartHost(RoomError))
+        {
+            // A room that cannot start must not cost the match: the world it already started stays playable solo.
+            UE_LOG(LogTemp, Warning, TEXT("[AkUGCRpg] Room start failed, playing standalone: %s"), *RoomError);
+        }
+    }
+}
 
 AAkUGCRpgGameMode::AAkUGCRpgGameMode()
 {
@@ -45,6 +62,7 @@ void AAkUGCRpgGameMode::BeginPlay()
             {
                 const bool Loaded = Rpg->LoadProjectJson(Package.DocumentJson, Error) && Rpg->StartProject(Error);
                 if (!Loaded) { UE_LOG(LogTemp, Error, TEXT("[AkUGCRpg] Map package start failed: %s"), *Error); }
+                else { StartRoomIfRequested(GetWorld()); }
                 return;
             }
             UE_LOG(LogTemp, Warning, TEXT("[AkUGCRpg] Map package rejected: %s"), *Error);
@@ -61,5 +79,7 @@ void AAkUGCRpgGameMode::BeginPlay()
     if (!Loaded || !Rpg->StartProject(Error))
     {
         UE_LOG(LogTemp, Error, TEXT("[AkUGCRpg] Document start failed: %s"), *Error);
+        return;
     }
+    StartRoomIfRequested(GetWorld());
 }

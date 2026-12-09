@@ -209,6 +209,51 @@ bool FAkUGCRpgUnitOrderTest::RunTest(const FString& Parameters)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgAttackCommandTest, "AkUGC.Core.Rpg.AttackCommand",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgAttackCommandTest::RunTest(const FString& Parameters)
+{
+    using namespace AkUGCRpgUnitAITestsPrivate;
+    // A right-click swing is a command, not a client gesture: the rules below are what every peer replays.
+    FString Error;
+    auto D = Base();
+    FAkUGCRpgDoodadDefinition Oak; Oak.Id = TEXT("oak"); Oak.Kind = EAkUGCRpgDoodadKind::Tree;
+    Oak.Location = FVector(300.0, 0.0, 0.0); Oak.bBlocking = true; Oak.Health = 40;
+    D.Doodads = { Oak };
+    FAkUGCRpgRuntime R;
+    if (!R.Load(D, &Error) || !R.Start(&Error)) { AddError(Error); return false; }
+
+    TestFalse(TEXT("Reach is the document's range"), R.Attack(TEXT("hero"), TEXT("wolf_2"), &Error));
+    TestTrue(TEXT("Out of range is reported"), Error.Contains(TEXT("out of range")));
+    TestFalse(TEXT("Neutrals are not valid victims"), R.Attack(TEXT("hero"), TEXT("quest_giver"), &Error));
+    TestTrue(TEXT("Hostility is reported"), Error.Contains(TEXT("not hostile")));
+    TestFalse(TEXT("Unknown victim"), R.Attack(TEXT("hero"), TEXT("nobody"), &Error));
+
+    const double Swing = R.EffectiveAttackDamage(TEXT("hero"));
+    TestTrue(TEXT("Prop in reach is hit"), R.Attack(TEXT("hero"), TEXT("oak"), &Error));
+    TestTrue(TEXT("A prop at 40 hp dies to one player swing"), R.GetSnapshot().Doodads.FindByPredicate(
+        [](const FAkUGCRpgDoodadState& S) { return S.Id == FName(TEXT("oak")); })->bDestroyed);
+    TestFalse(TEXT("Cooldown blocks an immediate second swing"), R.Attack(TEXT("hero"), TEXT("oak"), &Error));
+    TestTrue(TEXT("Cooldown is reported"), Error.Contains(TEXT("cooldown")));
+    TestTrue(TEXT("Game time, not wall clock"), Run(R, 1.0, Error));
+    TestFalse(TEXT("A destroyed prop cannot be re-hit"), R.Attack(TEXT("hero"), TEXT("oak"), &Error));
+    TestTrue(TEXT("Destroyed prop is reported"), Error.Contains(TEXT("already destroyed")));
+
+    TestTrue(TEXT("Walk into range"), R.Move(TEXT("hero"), FVector(600.0, 0.0, 0.0), &Error));
+    TestTrue(TEXT("Unit hit lands"), R.Attack(TEXT("hero"), TEXT("wolf_2"), &Error));
+    TestEqual(TEXT("Damage is the effective attack damage"), Unit(R, TEXT("wolf_2"))->CurrentHealth, 90.0 - Swing);
+    TestTrue(TEXT("Half a cooldown"), Run(R, 0.5, Error));
+    TestFalse(TEXT("Still cooling"), R.Attack(TEXT("hero"), TEXT("wolf_2"), &Error));
+    TestTrue(TEXT("Cooldown expires in 1.0s"), Run(R, 0.5, Error));
+    TestTrue(TEXT("Second hit"), R.Attack(TEXT("hero"), TEXT("wolf_2"), &Error));
+    TestTrue(TEXT("Two swings kill a 90 hp gnoll"), Unit(R, TEXT("wolf_2"))->CurrentHealth <= 0.0 && !Unit(R, TEXT("wolf_2"))->bAlive);
+
+    TestTrue(TEXT("Kill the hero"), R.Damage(TEXT("quest_giver"), TEXT("hero"), 1000.0, &Error));
+    TestFalse(TEXT("Corpses cannot swing"), R.Attack(TEXT("hero"), TEXT("wolf_2"), &Error));
+    TestTrue(TEXT("Live attacker is required"), Error.Contains(TEXT("live attacker")));
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgGnollRaidExampleTest, "AkUGC.Core.Rpg.GnollRaidExample",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FAkUGCRpgGnollRaidExampleTest::RunTest(const FString& Parameters)

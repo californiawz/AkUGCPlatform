@@ -398,6 +398,12 @@ public:
      * ability) and consumes Consumables. Fails without side effects when not usable.
      */
     bool UseItem(FName UnitId, int32 Slot, FName Target, FString* Error = nullptr);
+    /** One swing of the attacker's own weapon: the policy every peer must reproduce when a player right-clicks.
+     * The attacker must be live and off cooldown, the victim a hostile unit or a destructible prop in reach;
+     * damage is EffectiveAttackDamage and the cooldown is Def->AttackCooldown, counted in game time (no wall
+     * clock), so a replayed command list always lands the same hits.
+     */
+    bool Attack(FName Attacker, FName Victim, FString* Error = nullptr);
     /** Definition damage plus equipment and buff bonuses (never below 0); 0 for unknown units. */
     double EffectiveAttackDamage(FName UnitId) const;
     /** Atomic game-time advance. Timers fire at exact due times (document order on ties); units move/attack in

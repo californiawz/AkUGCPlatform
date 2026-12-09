@@ -1,5 +1,6 @@
 #include "Rpg/AkUGCRpgPlayerController.h"
 #include "Rpg/AkUGCRpgHUD.h"
+#include "Rpg/AkUGCRpgNetSubsystem.h"
 #include "Rpg/AkUGCRpgWorldSubsystem.h"
 #include "Engine/World.h"
 #include "InputCoreTypes.h"
@@ -25,6 +26,105 @@ void AAkUGCRpgPlayerController::SetupInputComponent()
     InputComponent->BindKey(EKeys::Zero, IE_Pressed, this, &AAkUGCRpgPlayerController::UseSlot6);
     InputComponent->BindKey(EKeys::F9, IE_Pressed, this, &AAkUGCRpgPlayerController::ToggleQuestLog);
     InputComponent->BindKey(EKeys::F10, IE_Pressed, this, &AAkUGCRpgPlayerController::ToggleDebugView);
+}
+
+UAkUGCRpgNetSubsystem* AAkUGCRpgPlayerController::Room() const
+{
+    auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr;
+    return (Net && Net->IsActive()) ? Net : nullptr;
+}
+
+bool AAkUGCRpgPlayerController::RouteCommand(EAkUGCRpgNetCommandType Type, FName Actor, FName Key, FName Target,
+    const FVector& Location, int32 Slot)
+{
+    UAkUGCRpgNetSubsystem* Net = Room();
+    return Net && Net->SubmitLocalInput(Type, Actor, Key, Target, Location, Slot);
+}
+
+void AAkUGCRpgPlayerController::BeginPlay()
+{
+    Super::BeginPlay();
+    // Only the machine that was launched to join opens a connection, and only from its own local seat.
+    if (GetNetMode() != NM_Client || !IsLocalController()) { return; }
+    if (UAkUGCRpgNetSubsystem::RequestedRole() != EAkUGCRpgRoomRole::Guest) { return; }
+    ServerRpgJoin();
+}
+
+void AAkUGCRpgPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+    // Leaving frees the seat: the relay turns a departed peer into an idling slot instead of a frozen match.
+    if (auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr)
+    {
+        Net->HostDrop(this);
+    }
+    Super::EndPlay(EndPlayReason);
+}
+
+void AAkUGCRpgPlayerController::RpgNet(const FString& Mode)
+{
+    auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr;
+    if (!Net) { return; }
+    FString Error;
+    if (Mode.Equals(TEXT("host"), ESearchCase::IgnoreCase))
+    {
+        UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] host: %s"), Net->StartHost(Error) ? TEXT("ok") : *Error);
+    }
+    else if (Mode.Equals(TEXT("join"), ESearchCase::IgnoreCase))
+    {
+        UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] join: %s"), Net->StartGuest(Net->GetLocalPlayerSlot(), Error) ? TEXT("ok") : *Error);
+    }
+    else
+    {
+        Net->StopRoom(TEXT("stopped from the console"));
+    }
+}
+
+void AAkUGCRpgPlayerController::ServerRpgJoin_Implementation()
+{
+    if (auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr) { Net->HostAccept(this); }
+}
+
+void AAkUGCRpgPlayerController::ServerRpgCommand_Implementation(const FString& CommandJson)
+{
+    if (auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr) { Net->HostSubmit(this, CommandJson); }
+}
+
+void AAkUGCRpgPlayerController::ServerRpgHash_Implementation(int32 Frame, const FString& Hash)
+{
+    if (auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr) { Net->HostReportHash(this, Frame, Hash); }
+}
+
+void AAkUGCRpgPlayerController::ClientRpgJoined_Implementation(int32 Slot, const FString& PlayerId, const FString& DocumentJson)
+{
+    if (auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr)
+    {
+        Net->GuestJoined(Slot, FName(*PlayerId), DocumentJson);
+    }
+}
+
+void AAkUGCRpgPlayerController::ClientRpgFrame_Implementation(const FString& FrameJson)
+{
+    if (auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr) { Net->GuestReceiveFrame(FrameJson); }
+}
+
+void AAkUGCRpgPlayerController::ClientRpgDesync_Implementation(const FString& Detail)
+{
+    if (auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr) { Net->GuestDesync(Detail); }
+}
+
+void AAkUGCRpgPlayerController::ClientRpgClosed_Implementation(const FString& Reason)
+{
+    if (auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr) { Net->GuestClosed(Reason); }
+}
+
+FName AAkUGCRpgPlayerController::AbilityForSlot(int32 Slot) const
+{
+    const auto* Rpg = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgWorldSubsystem>() : nullptr;
+    if (!Rpg) { return NAME_None; }
+    const FName Hero = Rpg->GetPlayerEntityId();
+    const auto* State = Rpg->GetSnapshot().Units.FindByPredicate([&](const auto& U) { return U.Id == Hero; });
+    const auto* Def = State ? Rpg->GetDocument().Units.FindByPredicate([&](const auto& D) { return D.Id == State->UnitId; }) : nullptr;
+    return (Def && Def->Abilities.IsValidIndex(Slot - 1)) ? Def->Abilities[Slot - 1] : NAME_None;
 }
 
 void AAkUGCRpgPlayerController::ToggleQuestLog()
@@ -53,6 +153,13 @@ void AAkUGCRpgPlayerController::RpgDebugClear()
 
 void AAkUGCRpgPlayerController::RpgClickDialog(const FString& DialogId, const FString& ButtonId)
 {
+    if (UAkUGCRpgNetSubsystem* Net = Room())
+    {
+        // A dialog press is an intent like any other: the room decides which frame it happens on.
+        Net->SubmitLocalInput(EAkUGCRpgNetCommandType::DialogButton, Net->GetLocalPlayerSlot(),
+            FName(*DialogId), FName(*ButtonId), FVector::ZeroVector, 0);
+        return;
+    }
     if (auto* Rpg = GetWorld()->GetSubsystem<UAkUGCRpgWorldSubsystem>())
     {
         FString Error;
@@ -72,6 +179,15 @@ void AAkUGCRpgPlayerController::RpgCast(int32 Slot)
 {
     auto* Rpg = GetWorld()->GetSubsystem<UAkUGCRpgWorldSubsystem>();
     if (!Rpg) { return; }
+    if (Room())
+    {
+        // The wire carries an ability id, not a button index: every peer resolves the slot off the same document.
+        const FName Ability = AbilityForSlot(Slot);
+        if (Ability.IsNone()) { UE_LOG(LogTemp, Warning, TEXT("RPG cast slot %d has no ability."), Slot); return; }
+        RouteCommand(EAkUGCRpgNetCommandType::CastAbility, Rpg->GetPlayerEntityId(), Ability, UnitUnderCursor(),
+            FVector::ZeroVector, 0);
+        return;
+    }
     FString Error;
     Rpg->CastAbilitySlot(Rpg->GetPlayerEntityId(), Slot - 1, UnitUnderCursor(), Error);
 }
@@ -80,6 +196,11 @@ void AAkUGCRpgPlayerController::RpgUseItem(int32 Slot)
 {
     auto* Rpg = GetWorld()->GetSubsystem<UAkUGCRpgWorldSubsystem>();
     if (!Rpg) { return; }
+    if (RouteCommand(EAkUGCRpgNetCommandType::UseItem, Rpg->GetPlayerEntityId(), NAME_None, UnitUnderCursor(),
+        FVector::ZeroVector, Slot - 1))
+    {
+        return;
+    }
     FString Error;
     Rpg->UseItemSlot(Rpg->GetPlayerEntityId(), Slot - 1, UnitUnderCursor(), Error);
 }
@@ -98,8 +219,8 @@ void AAkUGCRpgPlayerController::ClickWorld()
             const FAkUGCRpgDialogHit* Button = Hud->HitDialogButton(FVector2D(MouseX, MouseY));
             if (Button && Button->bEnabled)
             {
-                FString Error;
-                Rpg->ClickDialogButton(Button->DialogId, Button->ButtonId, Error);
+                // Route through the public entry point so a rented room sees the press as a command too.
+                RpgClickDialog(Button->DialogId.ToString(), Button->ButtonId.ToString());
             }
         }
         return;
@@ -108,11 +229,30 @@ void AAkUGCRpgPlayerController::ClickWorld()
     if (!GetHitResultUnderCursor(ECC_Visibility, true, Hit)) { return; }
     FString Error;
     const FName Target = Rpg->GetEntityForActor(Hit.GetActor());
-    if (Target.IsNone()) { Rpg->MovePlayerTo(Hit.Location, Error); return; }
     const auto S = Rpg->GetSnapshot();
     const auto* Unit = S.Units.FindByPredicate([&](const auto& U) { return U.Id == Target; });
     const auto* Def = Unit ? Rpg->GetDocument().Units.FindByPredicate([&](const auto& U) { return U.Id == Unit->UnitId; }) : nullptr;
     const auto* Prop = Def ? nullptr : Rpg->GetDocument().Doodads.FindByPredicate([&](const auto& D) { return D.Id == Target; });
+    // In a room the click becomes a command; the classification below is the same on every peer.
+    if (Room())
+    {
+        const FName Hero = Rpg->GetPlayerEntityId();
+        const bool bHostile = Def && Def->Faction == EAkUGCRpgFaction::Hostile;
+        if (bHostile || Prop)
+        {
+            RouteCommand(EAkUGCRpgNetCommandType::Attack, Hero, NAME_None, Target, Hit.Location, 0);
+        }
+        else if (Target.IsNone())
+        {
+            RouteCommand(EAkUGCRpgNetCommandType::OrderMove, Hero, NAME_None, NAME_None, Hit.Location, 0);
+        }
+        else
+        {
+            RouteCommand(EAkUGCRpgNetCommandType::Interact, Hero, NAME_None, Target, Hit.Location, 0);
+        }
+        return;
+    }
+    if (Target.IsNone()) { Rpg->MovePlayerTo(Hit.Location, Error); return; }
     if (Def && Def->Faction == EAkUGCRpgFaction::Hostile) { Rpg->Attack(Rpg->GetPlayerEntityId(), Target, Error); }
     else if (Prop) { Rpg->Attack(Rpg->GetPlayerEntityId(), Target, Error); }
     else { Rpg->Interact(Rpg->GetPlayerEntityId(), Target, Error); }
@@ -120,21 +260,50 @@ void AAkUGCRpgPlayerController::ClickWorld()
 
 void AAkUGCRpgPlayerController::RpgInteract(const FString& TargetId)
 {
+    if (auto* Rpg0 = GetWorld()->GetSubsystem<UAkUGCRpgWorldSubsystem>())
+    {
+        if (RouteCommand(EAkUGCRpgNetCommandType::Interact, Rpg0->GetPlayerEntityId(), NAME_None,
+            FName(*TargetId), FVector::ZeroVector, 0))
+        {
+            return;
+        }
+    }
     if (auto* Rpg = GetWorld()->GetSubsystem<UAkUGCRpgWorldSubsystem>())
     { FString Error; Rpg->Interact(Rpg->GetPlayerEntityId(), FName(*TargetId), Error); }
 }
 void AAkUGCRpgPlayerController::RpgAttack(const FString& TargetId)
 {
+    if (auto* Rpg0 = GetWorld()->GetSubsystem<UAkUGCRpgWorldSubsystem>())
+    {
+        if (RouteCommand(EAkUGCRpgNetCommandType::Attack, Rpg0->GetPlayerEntityId(), NAME_None,
+            FName(*TargetId), FVector::ZeroVector, 0))
+        {
+            return;
+        }
+    }
     if (auto* Rpg = GetWorld()->GetSubsystem<UAkUGCRpgWorldSubsystem>())
     { FString Error; Rpg->Attack(Rpg->GetPlayerEntityId(), FName(*TargetId), Error); }
 }
 void AAkUGCRpgPlayerController::RpgMove(float X, float Y)
 {
     if (auto* Rpg = GetWorld()->GetSubsystem<UAkUGCRpgWorldSubsystem>())
-    { FString Error; Rpg->MovePlayerTo(FVector(X,Y,0),Error); }
+    {
+        if (RouteCommand(EAkUGCRpgNetCommandType::OrderMove, Rpg->GetPlayerEntityId(), NAME_None, NAME_None,
+            FVector(X, Y, 0), 0))
+        {
+            return;
+        }
+        FString Error; Rpg->MovePlayerTo(FVector(X, Y, 0), Error);
+    }
 }
 void AAkUGCRpgPlayerController::RpgRestart()
 {
+    if (Room())
+    {
+        // Restarting is a room decision: a peer that reloads the map on its own has already left the match.
+        UE_LOG(LogTemp, Warning, TEXT("RPG restart refused: a lockstep room owns the world."));
+        return;
+    }
     if (auto* Rpg = GetWorld()->GetSubsystem<UAkUGCRpgWorldSubsystem>())
     {
         FString Json, Error;

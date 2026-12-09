@@ -1,6 +1,9 @@
 #pragma once
 #include "Game/AkUGCPlayerController.h"
+#include "Rpg/AkUGCRpgNet.h"
 #include "AkUGCRpgPlayerController.generated.h"
+
+class UAkUGCRpgNetSubsystem;
 
 UCLASS()
 class AKUGCPLATFORM_API AAkUGCRpgPlayerController : public AAkUGCPlayerController
@@ -8,6 +11,8 @@ class AKUGCPLATFORM_API AAkUGCRpgPlayerController : public AAkUGCPlayerControlle
     GENERATED_BODY()
 public:
     virtual void SetupInputComponent() override;
+    virtual void BeginPlay() override;
+    virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
     UFUNCTION(Exec)
     void RpgInteract(const FString& TargetId);
     UFUNCTION(Exec)
@@ -31,6 +36,32 @@ public:
     /** Exec: RpgDebugClear drops the recorded trace without changing the tracing switch. */
     UFUNCTION(Exec)
     void RpgDebugClear();
+    /** Exec: RpgNet host|join opens a lockstep room on this machine; RpgNet off returns to standalone. */
+    UFUNCTION(Exec)
+    void RpgNet(const FString& Mode);
+
+    // --- Lockstep transport. The protocol itself lives in AkUGCCore; these calls only carry it over the wire.
+    /** Guest -> host: take a seat in the room. */
+    UFUNCTION(Server, Reliable)
+    void ServerRpgJoin();
+    /** Guest -> host: the intent this guest stamped for a given frame. */
+    UFUNCTION(Server, Reliable)
+    void ServerRpgCommand(const FString& CommandJson);
+    /** Guest -> host: the state hash of a frame it just applied, so the host can catch a divergence. */
+    UFUNCTION(Server, Reliable)
+    void ServerRpgHash(int32 Frame, const FString& Hash);
+    /** Host -> guest: your seat, and the map document everyone must replay. */
+    UFUNCTION(Client, Reliable)
+    void ClientRpgJoined(int32 Slot, const FString& PlayerId, const FString& DocumentJson);
+    /** Host -> guest: a committed frame with one command per slot. */
+    UFUNCTION(Client, Reliable)
+    void ClientRpgFrame(const FString& FrameJson);
+    /** Host -> guest: the match has already diverged; stop pretending the two worlds still agree. */
+    UFUNCTION(Client, Reliable)
+    void ClientRpgDesync(const FString& Detail);
+    /** Host -> guest: the room is gone. */
+    UFUNCTION(Client, Reliable)
+    void ClientRpgClosed(const FString& Reason);
 private:
     void UseSlot1() { RpgUseItem(1); }
     void UseSlot2() { RpgUseItem(2); }
@@ -39,6 +70,12 @@ private:
     void UseSlot5() { RpgUseItem(5); }
     void UseSlot6() { RpgUseItem(6); }
     FName UnitUnderCursor() const;
+    /** Ability id behind a quick-cast slot, resolved off the authored document so every peer agrees. */
+    FName AbilityForSlot(int32 Slot) const;
+    /** The room, but only while it is actually running: standalone play keeps calling the runtime directly. */
+    UAkUGCRpgNetSubsystem* Room() const;
+    bool RouteCommand(EAkUGCRpgNetCommandType Type, FName Actor, FName Key, FName Target,
+        const FVector& Location, int32 Slot);
     void CastSlot1() { RpgCast(1); }
     void CastSlot2() { RpgCast(2); }
     void CastSlot3() { RpgCast(3); }

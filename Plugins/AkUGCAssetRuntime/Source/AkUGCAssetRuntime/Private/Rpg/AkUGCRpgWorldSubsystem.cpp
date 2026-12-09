@@ -175,13 +175,10 @@ bool UAkUGCRpgWorldSubsystem::Attack(FName SourceId, FName TargetId, FString& Er
         const double Reach = Def->AttackRange + AkUGCRpgDoodadBlockingRadius(PropDef->Kind) * PropDef->Scale;
         if (FVector::Dist2D(Source->Location, PropDef->Location) > Reach)
         { Error = TEXT("目标太远，请靠近后再破坏。"); LastStatus = Error; return false; }
-        const double PropNow = GetWorld()->GetTimeSeconds();
-        if (AttackReadyTime.FindRef(SourceId) > PropNow)
-        { Error = TEXT("攻击冷却中（0.6 秒）。"); LastStatus = Error; return false; }
         const FVector PropSource = Source->Location;
         const double PropDamage = Runtime.EffectiveAttackDamage(SourceId);
-        if (!Runtime.DamageDoodad(TargetId, PropDamage, SourceId, &Error)) { LastStatus = PlayerFacing(Error); return false; }
-        AttackReadyTime.Add(SourceId, PropNow + 0.6);
+        // One swing is one rule: the same core call a lockstep wire replays, so solo and online agree.
+        if (!Runtime.Attack(SourceId, TargetId, &Error)) { LastStatus = PlayerFacing(Error); return false; }
         bMoving = false;
         const bool bStillStanding = Runtime.GetSnapshot().Doodads.ContainsByPredicate(
             [&](const auto& D) { return D.Id == TargetId && !D.bDestroyed && D.Health > 0; });
@@ -200,15 +197,11 @@ bool UAkUGCRpgWorldSubsystem::Attack(FName SourceId, FName TargetId, FString& Er
     if (!Def || !TargetDef || TargetDef->Faction != EAkUGCRpgFaction::Hostile
         || !ValidateCommandPair(SourceId, TargetId, Def->AttackRange, Error))
     { if (Error.IsEmpty()) { Error = TEXT("请选择一个存活的敌人。"); } LastStatus = Error; return false; }
-    const double Now = GetWorld()->GetTimeSeconds();
-    if (AttackReadyTime.FindRef(SourceId) > Now)
-    { Error = TEXT("攻击冷却中（0.6 秒）。"); LastStatus = Error; return false; }
     const FVector SourceLocation = Source->Location;
     const FVector TargetLocation = Target->Location;
-    // Equipment and buff bonuses apply to player attacks too.
+    // Equipment and buff bonuses apply to player attacks too; the cooldown is the document's, in game time.
     const double AttackDamage = Runtime.EffectiveAttackDamage(SourceId);
-    if (!Runtime.Damage(SourceId, TargetId, AttackDamage, &Error)) { LastStatus = PlayerFacing(Error); return false; }
-    AttackReadyTime.Add(SourceId, Now + 0.6);
+    if (!Runtime.Attack(SourceId, TargetId, &Error)) { LastStatus = PlayerFacing(Error); return false; }
     bMoving = false;
     if (GetWorld()->GetNetMode() != NM_DedicatedServer)
     {
@@ -306,6 +299,12 @@ void UAkUGCRpgWorldSubsystem::LogDialogState(const TCHAR* Why) const
 void UAkUGCRpgWorldSubsystem::Tick(float DeltaTime)
 {
     if (!IsTickable()) { return; }
+    if (bExternalClock)
+    {
+        // A room owns the clock; advancing here as well would play the match twice and desync every peer.
+        RefreshPresentation();
+        return;
+    }
     FString TimeError;    if (!Runtime.AdvanceTime(DeltaTime, &TimeError))
     {
         LastStatus = PlayerFacing(TimeError);

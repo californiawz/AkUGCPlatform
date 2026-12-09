@@ -1556,6 +1556,50 @@ bool FAkUGCRpgRuntime::DamageDoodad(FName DoodadId, double Amount, FName SourceE
     return Succeed(Error);
 }
 
+bool FAkUGCRpgRuntime::Attack(FName Attacker, FName Victim, FString* Error)
+{
+    using namespace AkUGCRpgRuntimePrivate;
+    if (!RequireStarted(Error)) { return false; }
+    const auto* Source = Unit(Snapshot, Attacker);
+    if (!Source || !Source->bAlive) { return Fail(Error, TEXT("RPG attack requires a live attacker.")); }
+    const FAkUGCRpgUnitDefinition* Def = Definition(Source->UnitId);
+    if (!Def) { return Fail(Error, TEXT("RPG attack requires an authored attacker.")); }
+    if (Source->AttackCooldownRemaining > 0.0) { return Fail(Error, TEXT("RPG attack is on cooldown.")); }
+    const double Swing = EffectiveAttackDamage(Attacker);
+    if (Swing <= 0.0) { return Fail(Error, TEXT("RPG attacker deals no damage.")); }
+    // Copy the parts we need: damage may raise events that grow (or reallocate) the unit array.
+    const FVector Origin = Source->Location;
+
+    if (const FAkUGCRpgDoodadDefinition* Prop = AkUGCRpgFindDoodad(Document, Victim))
+    {
+        const auto* PropState = Snapshot.Doodads.FindByPredicate([Victim](const FAkUGCRpgDoodadState& D) { return D.Id == Victim; });
+        if (Prop->Health <= 0 || (PropState && PropState->bDestroyed))
+        {
+            return Fail(Error, TEXT("RPG attack target is already destroyed."));
+        }
+        // A prop is hit at its surface, so its blocking radius is part of the attacker's reach.
+        const double Reach = Def->AttackRange + AkUGCRpgDoodadBlockingRadius(Prop->Kind) * Prop->Scale;
+        if (FVector::Dist2D(Origin, Prop->Location) > Reach)
+        {
+            return Fail(Error, TEXT("RPG attack target is out of range."));
+        }
+        if (!DamageDoodad(Victim, Swing, Attacker, Error)) { return false; }
+        if (auto* Self = Unit(Snapshot, Attacker)) { Self->AttackCooldownRemaining = Def->AttackCooldown; }
+        return Succeed(Error);
+    }
+
+    const auto* Target = Unit(Snapshot, Victim);
+    if (!Target || !Target->bAlive) { return Fail(Error, TEXT("RPG attack requires a live target.")); }
+    if (!IsHostile(*Source, *Target)) { return Fail(Error, TEXT("RPG attack target is not hostile.")); }
+    if (FVector::Dist2D(Origin, Target->Location) > Def->AttackRange)
+    {
+        return Fail(Error, TEXT("RPG attack target is out of range."));
+    }
+    if (!Damage(Attacker, Victim, Swing, Error)) { return false; }
+    if (auto* Self = Unit(Snapshot, Attacker)) { Self->AttackCooldownRemaining = Def->AttackCooldown; }
+    return Succeed(Error);
+}
+
 TSet<FName> FAkUGCRpgRuntime::BrokenDoodads(const FAkUGCRpgSnapshot& State) const
 {
     TSet<FName> Result;
