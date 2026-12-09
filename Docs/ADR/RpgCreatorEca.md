@@ -567,3 +567,17 @@
 - 验证（真实数字）：Build.bat `Result: Succeeded`；定向 `RunTests AkUGC.Core.Rpg.Rejoin` **2/2**（`RejoinBuffer`：连续帧接受、跳帧/重复拒绝并报期望帧号、非 0 起点拒绝、1800 上限；`RejoinPlan`：从录制拷到前沿、`-1` 拷整局、帧被新客户端按序接受且无洞、空录制拒绝并说明）；全量 `Automation RunTests AkUGC` **272** 项全部通过、0 失败（上一轮 271 + 本轮 1，`Saved/Logs/RpgFull15.log`）；`python Tools/Tests/verify_rpg_lobby.py --rejoin` **35/35 通过、37.3 秒**：客机 `KICKED` → `rejoin requested as 'guest'` → 主机 `re-admitted at frame 6 with 6 recorded frame(s)` → 客机 `REJOINED frame=6 replayed=6 of 6 applied=6` → 链路回到 `1(Live)`，随后客机继续推进到 `frame 64`（`Saved/Acceptance/RpgLobby/20261209_210107/lobby_result.json`）；健康链路 31/31、`--waiting` 35/35 复跑仍绿；`Tools/Tests/verify_rpg_boundary.py` 通过。
 - 已知限制：重放的是**整局**命令，因此重连代价随对局长度线性增长，90 秒（1800 帧）以上直接拒绝——真正的长局重连需要状态快照（序列化 runtime 状态），本轮没做；重连期间主机仍在推进，客机追上后是"从当前帧继续"，中间那段画面不会补播；`Relay.Leave` + `Reconnect` 的组合会把座位短暂释放，理论上有个窗口能让别人抢座（本地两人房不会发生，多人房间需要再看）；重连请求只有 `-RpgLobbyProbe` 会自动发一次，玩家侧没有按键/按钮入口，HUD 只显示"已断开"，不提供"重新加入"交互；重连不做身份校验（座位名是自报的），谁都能用别人的名字抢回座位。
 - 仍未实现（对照 War3 编辑器）：状态快照式重连（长局）；玩家侧重连按钮与观战；不可靠通道 + 序号/确认的完整传输层；服务器权威校验与防作弊；回放播放器 UI；跨设备/跨网络的多端验收。
+
+## 第三十七轮：重连的身份（座位票据 + R 键入口）
+
+- 目标：上一轮重连能用了，但两个洞还在——玩家没有任何入口（只有探针自动发一次），而且**谁都能顶着别人的名字抢回座位**。本轮补：主机给每个入座的人发一张重连票据，重连必须带着它；玩家在断开提示下按 **R** 重连，走的是和探针完全相同的那条路径。
+- 为什么票据而不是密码：座位名是自报的（`-RpgPlayer=guest` 想叫什么都行），这在大厅里无伤——座位只发一次；但重连是把**已经装着某人单位的位置**还回去，必须证明"我就是当初坐这儿的人"。票据在入座时由主机发出，只存在这两台机器上，重连时带回来核对即可。
+- Core（`AkUGCCore/Public/Rpg/AkUGCRpgNetTicket.h` 的 `FAkUGCRpgSeatTicketBook`）：`Issue(Player, ConnectionId)` 生成 `crc32(name)-seq-connection` 形式的票据（**确定性**，同一局同座位同票，便于复现），`Verify(Player, Token)` 只比票据、**不**比连接——重连本来就是换一条连接，比连接等于禁止重连；`Revoke` 在玩家离开时收回；`ViewTicket` 只给日志与测试看。计数 `Issued/Rejected` 用于诊断。
+- UE 接线：
+  - 主机入座时（大厅阶段 `HostAccept`）`Tickets.Issue` + `PC->ClientRpgTicket(Seat, Ticket)`，日志 `TICKET seat='guest' issued`。
+  - 客机 `GuestTicket` 存下票据，日志 `rejoin ticket received for seat N`。
+  - `ServerRpgRejoin(RequestedSlot, Ticket)` 把票据带回主机；`HostRejoin` **先** `Tickets.Verify`，不过就直接拒（`rejoin refused: <原因>`），过了才做上一轮的 `Leave + Reconnect + 重放`。
+  - 玩家入口：`RequestRejoin()` 一条函数，`R` 键（`EKeys::R`）和 `RpgRejoin` exec 都调它；HUD 断开提示改成"按 R 重新加入（按座位名 + 重连票据校验）"。探针也**改走这条路径**（不是直接发 RPC），所以验收跑的就是玩家按下的那条路，日志里能看到 `rejoin requested (R) as 'guest' ticket=<held>`。
+- 验证（真实数字）：Build.bat `Result: Succeeded`；定向 `RunTests AkUGC.Core.Rpg.SeatTicket` **1/1**（未知座位拒绝且说明"没有票据"、正确票据通过、**换连接后仍然通过**、空票据与错票据各自被拒并说明、重新入座让旧票作废、一个座位只持一张票、`Revoke` 后失效、两个座位的票互不通用、`Reset` 清空）；全量 `Automation RunTests AkUGC` **273** 项全部通过、0 失败（上一轮 272 + 本轮 1，`Saved/Logs/RpgFull16.log`）；`python Tools/Tests/verify_rpg_lobby.py --rejoin` **38/38 通过、41.8 秒**，四段证据齐全：主机 `TICKET seat='guest' issued` → 客机 `rejoin ticket received for seat 2` → 客机 `rejoin requested (R) as 'guest' ticket=<held>` → 主机 `re-admitted at frame 6 with 6 recorded frame(s)` → 客机 `REJOINED frame=6 replayed=6 of 6 applied=6`（`Saved/Acceptance/RpgLobby/20261209_212559/lobby_result.json`）；健康链路 31/31、`--waiting` 35/35 复跑仍绿；`Tools/Tests/verify_rpg_boundary.py` 通过。
+- 已知限制：**错票据的端到端拒绝只在 Core 测过**，双进程里没有跑"拿别人的票去抢座"的场景（要在同一台机器上起第三个进程或用命令行把票据写坏，本轮没做）；票据是确定性派生的，不是秘密——能读到日志的人就能伪造，真正的身份需要账号体系；票据不过期，只在重新入座或离开时失效；`R` 键是单纯的按键绑定，没有 UI 按钮，也没有"重连中…"的等待反馈（按下去之后要么回局要么继续显示断开）；重连仍受上一轮的 1800 帧（90 秒）上限约束。
+- 仍未实现（对照 War3 编辑器）：账号级身份与票据过期；状态快照式长局重连；重连中的进度反馈与观战；不可靠通道 + 序号/确认的完整传输层；服务器权威校验与防作弊；回放播放器 UI；跨设备/跨网络的多端验收。

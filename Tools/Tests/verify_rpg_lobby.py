@@ -321,6 +321,12 @@ def verify(args):
         if args.rejoin:
             rejoin_frame = re.search(r"\[AkUGCRpgNet\] REJOINED frame=(\d+) replayed=(\d+) of (\d+)", guest_text)
             check("guest_was_kicked_first", "KICKED:" in guest_text, tail(guest_text, 3))
+            check("guest_holds_a_rejoin_ticket", "rejoin ticket received for seat" in guest_text,
+                  "no ticket line in the guest log")
+            check("rejoin_went_through_the_player_entry", "rejoin requested (R)" in guest_text,
+                  "the R-key path was not used")
+            check("host_verified_the_ticket", "re-addmitted" not in host_text and "re-admitted" in host_text,
+                  "no successful re-admission in the host log")
             check("guest_rejoined_from_the_recording", rejoin_frame is not None,
                   rejoin_frame.group(0) if rejoin_frame else "no REJOINED line")
             check("rejoined_guest_replayed_a_real_prefix",

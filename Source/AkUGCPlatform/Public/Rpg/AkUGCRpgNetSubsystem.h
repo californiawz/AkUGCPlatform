@@ -6,6 +6,7 @@
 #include "Rpg/AkUGCRpgNetFault.h"
 #include "Rpg/AkUGCRpgNetResend.h"
 #include "Rpg/AkUGCRpgNetLink.h"
+#include "Rpg/AkUGCRpgNetTicket.h"
 #include "Rpg/AkUGCRpgNet.h"
 #include "Rpg/AkUGCRpgNetRoom.h"
 #include "Rpg/AkUGCRpgReplay.h"
@@ -139,10 +140,15 @@ public:
      * match from frame 0 and ends up exactly where the room is. Deterministic lockstep makes that a command log
      * instead of a state snapshot.
      */
-    bool HostRejoin(AAkUGCRpgPlayerController* PC, FName Player, FString& OutMessage);
+    bool HostRejoin(AAkUGCRpgPlayerController* PC, FName Player, const FString& Ticket, FString& OutMessage);
     /** Guest: replay the host's recording, then continue live from the frontier. */
     void GuestRejoin(int32 Slot, FName PlayerId, const TArray<FName>& RoomPlayers, const FString& DocumentJson,
         const FString& MapHash, const TArray<FString>& Frames);
+    /** Guest: the ticket the host issued for this seat; empty before it was seated. */
+    UFUNCTION(BlueprintPure, Category = "UGC|RPG|Net")
+    FString GetRejoinTicket() const { return LocalTicket; }
+    /** Guest: recorded the ticket the host sent with the seat. */
+    void GuestTicket(int32 Seat, const FString& Token);
     /** Frames the host still holds for resending; 0 on a guest. */
     UFUNCTION(BlueprintPure, Category = "UGC|RPG|Net")
     int32 GetHistoricFrames() const { return History.Num(); }
@@ -222,6 +228,11 @@ private:
     FAkUGCRpgFrameResendPolicy ResendPolicy;
     /** Guest: the player-facing verdict; the HUD reads this and nothing else. */
     FAkUGCRpgClientLink Link;
+    /** Host: proof that a rejoin comes from the player it seated, not from somebody using their name. */
+    FAkUGCRpgSeatTicketBook Tickets;
+    /** Guest: the ticket this seat was given, sent back with a rejoin request. */
+    FString LocalTicket;
+    int32 LocalTicketSeat = INDEX_NONE;
     /** Last link phase the probe reported, so only real transitions are logged. */
     int32 LastProbeLinkPhase = -1;
     double TransportDropPercent = 0.0;

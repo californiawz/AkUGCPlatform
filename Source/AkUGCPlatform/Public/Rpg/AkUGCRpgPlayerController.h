@@ -50,6 +50,11 @@ public:
     /** Exec: RpgLobbyUI [1|0] shows or hides the lobby panel; no argument toggles it. */
     UFUNCTION(Exec)
     void RpgLobbyUI(const FString& Args);
+    /** Exec / R key: ask the host to put this machine back in the seat it was kicked from. */
+    UFUNCTION(Exec)
+    void RpgRejoin(const FString& Args);
+    /** The one path both the R key and the probe take, so the acceptance run exercises the player's entry. */
+    void RequestRejoin();
     /** Opens or closes the room panel. Clicks inside it come back through SubmitLobbyOp. */
     void ShowLobbyPanel(bool bShow);
     bool IsLobbyPanelVisible() const { return LobbyWidget.IsValid(); }
@@ -83,9 +88,15 @@ public:
     /** Guest -> host: "I am missing frames From..To, please send them again" (the hole is the guest's knowledge). */
     UFUNCTION(Server, Reliable)
     void ServerRpgFrameRequest(int32 From, int32 To);
-    /** Guest -> host: "put me back in the seat I was kicked from" (the host answers with the recorded replay). */
+    /**
+     * Guest -> host: "put me back in the seat I was kicked from". The ticket is what makes the claim meaningful -
+     * the seat name is self-reported, so the host checks it against the ticket it issued when it seated this player.
+     */
     UFUNCTION(Server, Reliable)
-    void ServerRpgRejoin(const FString& RequestedSlot);
+    void ServerRpgRejoin(const FString& RequestedSlot, const FString& Ticket);
+    /** Host -> guest: the rejoin ticket for this seat, sent when the seat is handed out. */
+    UFUNCTION(Client, Reliable)
+    void ClientRpgTicket(int32 Seat, const FString& Ticket);
     /** Host -> guest: the recorded frames from 0 to the host's frontier, so the guest can catch up by replaying. */
     UFUNCTION(Client, Reliable)
     void ClientRpgRejoin(int32 Slot, const FString& PlayerId, const TArray<FString>& RoomPlayers,

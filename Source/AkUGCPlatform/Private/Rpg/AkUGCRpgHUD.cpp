@@ -416,7 +416,7 @@ void AAkUGCRpgHUD::DrawLinkHint()
     if (!Link.ShouldShowHint()) { return; }
     const bool bKicked = Link.NeedsRejoin();
     const FString Line = bKicked
-        ? FString::Printf(TEXT("已断开：%s　（重新加入可继续观战，本局不回填）"), *Link.GetReason())
+        ? FString::Printf(TEXT("已断开：%s　按 R 重新加入（按座位名 + 重连票据校验）"), *Link.GetReason())
         : FString::Printf(TEXT("正在等待主机…　%s　已等 %.1f 秒"), *Link.GetReason(), Link.GetSecondsSinceFrame());
     UFont* Font = GEngine->GetSmallFont();
     const float W = Canvas->ClipX;

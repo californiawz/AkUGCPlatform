@@ -575,6 +575,10 @@ bool UAkUGCRpgNetSubsystem::HostAccept(AAkUGCRpgPlayerController* PC, const FStr
         LobbyPlayers.Add(PC, Name);
         // The guest has to be able to find its own row: the host invented the name, so the host says it out loud.
         PC->ClientRpgLobbySeat(Name.ToString());
+        // And it gets a rejoin ticket: a name is not an identity, a ticket is.
+        const FString Ticket = Tickets.Issue(Name, ConnectionIdFor(PC));
+        PC->ClientRpgTicket(Lobby.FindSeat(Name) ? Lobby.FindSeat(Name)->Slot : 0, Ticket);
+        UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] TICKET seat='%s' issued"), *Name.ToString());
         UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobby] '%s' joined the lobby"), *Name.ToString());
         BroadcastLobbyState();
         return true;
@@ -772,11 +776,21 @@ void UAkUGCRpgNetSubsystem::GuestReceiveFrame(const FString& FrameJson)
     }
 }
 
-bool UAkUGCRpgNetSubsystem::HostRejoin(AAkUGCRpgPlayerController* PC, FName Player, FString& OutMessage)
+bool UAkUGCRpgNetSubsystem::HostRejoin(AAkUGCRpgPlayerController* PC, FName Player, const FString& Ticket,
+    FString& OutMessage)
 {
     if (Role != EAkUGCRpgRoomRole::Host || !PC || Player.IsNone())
     {
         OutMessage = TEXT("only the host re-admits a player");
+        return false;
+    }
+    // A rejoin hands back a seat that already holds somebody's units: the ticket is the only thing that makes
+    // "I am guest" mean anything, because the name itself is self-reported.
+    FString TicketError;
+    if (!Tickets.Verify(Player, Ticket, &TicketError))
+    {
+        OutMessage = TicketError;
+        UE_LOG(LogTemp, Warning, TEXT("[AkUGCRpgNet] rejoin refused: %s"), *TicketError);
         return false;
     }
     FAkUGCRpgRoomSlot Slot;
@@ -829,6 +843,13 @@ bool UAkUGCRpgNetSubsystem::HostRejoin(AAkUGCRpgPlayerController* PC, FName Play
         FrameJsons.Num());
     UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] %s"), *OutMessage);
     return true;
+}
+
+void UAkUGCRpgNetSubsystem::GuestTicket(int32 Seat, const FString& Token)
+{
+    LocalTicket = Token;
+    LocalTicketSeat = Seat;
+    UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] rejoin ticket received for seat %d"), Seat);
 }
 
 void UAkUGCRpgNetSubsystem::GuestRejoin(int32 Slot, FName PlayerId, const TArray<FName>& RoomPlayers,
@@ -1828,7 +1849,9 @@ void UAkUGCRpgNetSubsystem::LobbyProbeTick(float DeltaTime)
     if (PC && Link.NeedsRejoin() && !bLobbyProbeRejoinSent)
     {
         bLobbyProbeRejoinSent = true;
-        PC->ServerRpgRejoin(GetLocalLobbyName().ToString());
+        // Deliberately the player's own path (R key / exec), not a direct RPC: the acceptance run has to exercise
+        // what a human would press.
+        PC->RequestRejoin();
         UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=guest rejoin requested as '%s'"),
             *GetLocalLobbyName().ToString());
     }

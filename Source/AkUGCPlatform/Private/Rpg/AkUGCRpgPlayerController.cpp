@@ -32,6 +32,8 @@ void AAkUGCRpgPlayerController::SetupInputComponent()
     InputComponent->BindKey(EKeys::F10, IE_Pressed, this, &AAkUGCRpgPlayerController::ToggleDebugView);
     // F8 is the room key: war3 opened its lobby with a hotkey, not with a console command.
     InputComponent->BindKey(EKeys::F8, IE_Pressed, this, &AAkUGCRpgPlayerController::ToggleLobbyPanel);
+    // R is the reconnect key: the HUD says "press R", so R has to be bound to the same path the probe uses.
+    InputComponent->BindKey(EKeys::R, IE_Pressed, this, &AAkUGCRpgPlayerController::RequestRejoin);
 }
 
 UAkUGCRpgNetSubsystem* AAkUGCRpgPlayerController::Room() const
@@ -287,7 +289,36 @@ void AAkUGCRpgPlayerController::ServerRpgFrameRequest_Implementation(int32 From,
     }
 }
 
-void AAkUGCRpgPlayerController::ServerRpgRejoin_Implementation(const FString& RequestedSlot)
+void AAkUGCRpgPlayerController::ClientRpgTicket_Implementation(int32 Seat, const FString& Ticket)
+{
+    if (auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr)
+    {
+        Net->GuestTicket(Seat, Ticket);
+    }
+}
+
+void AAkUGCRpgPlayerController::RequestRejoin()
+{
+    auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr;
+    if (!Net)
+    {
+        return;
+    }
+    // The seat name is how the host finds the row; the ticket is why it believes the claim.
+    const FString SeatName = Net->GetLocalLobbyName().ToString();
+    const FString Ticket = Net->GetRejoinTicket();
+    UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] rejoin requested (R) as '%s' ticket=%s"), *SeatName,
+        Ticket.IsEmpty() ? TEXT("<none>") : TEXT("<held>"));
+    ServerRpgRejoin(SeatName, Ticket);
+}
+
+void AAkUGCRpgPlayerController::RpgRejoin(const FString& Args)
+{
+    RequestRejoin();
+}
+
+void AAkUGCRpgPlayerController::ServerRpgRejoin_Implementation(const FString& RequestedSlot,
+    const FString& Ticket)
 {
     auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr;
     if (!Net)
@@ -306,7 +337,7 @@ void AAkUGCRpgPlayerController::ServerRpgRejoin_Implementation(const FString& Re
         SeatName = FName(*RequestedSlot);
     }
     FString Message;
-    const bool bOk = Net->HostRejoin(this, SeatName, Message);
+    const bool bOk = Net->HostRejoin(this, SeatName, Ticket, Message);
     UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobby] rejoin '%s': %s"), *SeatName.ToString(),
         bOk ? *Message : *FString::Printf(TEXT("refused: %s"), *Message));
 }
