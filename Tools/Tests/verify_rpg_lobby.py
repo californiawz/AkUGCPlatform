@@ -145,9 +145,12 @@ def verify(args):
     processes, handles = [], []
     started = time.monotonic()
     try:
-        host, handle, host_args = launch(editor, project, "host", map_url, output,
-                                         [f"-port={port}", "-RpgPlayer=host", "-RpgLobbyProbe=1",
-                                          f"-RpgLobbyProbeSeats={args.seats}"])
+        host_extra = [f"-port={port}", "-RpgPlayer=host", "-RpgLobbyProbe=1",
+                      f"-RpgLobbyProbeSeats={args.seats}"]
+        if args.rejoin:
+            # Small chunks so a short replay still proves the chunked path and the progress it reports.
+            host_extra.append(f"-RpgRejoinChunk={args.rejoin_chunk}")
+        host, handle, host_args = launch(editor, project, "host", map_url, output, host_extra)
         processes.append(host)
         handles.append(handle)
         (output / "host.argv.json").write_text(json.dumps(host_args, indent=2), encoding="utf-8")
@@ -344,6 +347,14 @@ def verify(args):
             check("rejoined_guest_replayed_a_real_prefix",
                   rejoin_frame is not None and int(rejoin_frame.group(2)) > 0,
                   f"replayed={rejoin_frame.group(2)}" if rejoin_frame else "")
+            chunks = re.findall(r"REJOIN chunk (\d+)/(\d+) applied=(\d+)/(\d+)", guest_text)
+            check("rejoin_arrived_in_chunks", bool(chunks) and int(chunks[-1][1]) >= 2,
+                  f"chunks={len(chunks)} last={chunks[-1] if chunks else None}")
+            check("rejoin_progress_was_reported",
+                  bool(chunks) and int(chunks[-1][2]) == int(chunks[-1][3]) and int(chunks[-1][3]) > 0,
+                  f"applied={chunks[-1][2]}/{chunks[-1][3]}" if chunks else "no chunk lines")
+            check("hud_can_show_rejoin_progress", "rejoin header:" in guest_text,
+                  "no rejoin header line")
             check("rejoined_guest_is_live_again", "role=guest link=2" in guest_text,
                   tail(guest_text, 3))
         if args.waiting:
@@ -383,6 +394,7 @@ def verify(args):
             "waiting": bool(args.waiting),
             "rejoin": bool(args.rejoin),
             "forged_ticket": bool(args.forged_ticket),
+            "rejoin_chunk": args.rejoin_chunk,
             "duration_seconds": round(time.monotonic() - started, 1),
             "host_snapshot": host_sig,
             "guest_snapshot": guest_sig,
@@ -427,9 +439,11 @@ def main():
                         help="also drop every Nth committed frame, so the hole is guaranteed")
     parser.add_argument("--rejoin", action="store_true",
                         help="kick the guest by losing frames, then re-admit it from the recorded replay")
+    parser.add_argument("--rejoin-chunk", type=int, default=2,
+                        help="frames per rejoin chunk on the host (small so a short match still chunks)")
     parser.add_argument("--forged-ticket", action="store_true",
                         help="try one rejoin with a forged ticket first (only with --rejoin)")
-    parser.add_argument("--drop-limit", type=int, default=6,
+    parser.add_argument("--drop-limit", type=int, default=80,
                         help="how many frames the every-Nth loss affects before it stops")
     parser.add_argument("--waiting", action="store_true",
                         help="lose every frame so the guest must report Waiting and the host must kick it")

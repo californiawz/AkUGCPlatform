@@ -227,4 +227,59 @@ bool FAkUGCRpgRejoinPlanTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("...and explains itself"), Error.Contains(TEXT("nothing")));
     return true;
 }
+/**
+ * A rejoin of a long match is not one big payload.
+ *
+ * Chunking is what lets the guest say "replayed 120/300 frames" instead of "still waiting". The split has to be
+ * contiguous, start where the plan starts, and the progress counter has to count frames it actually applied - not
+ * chunks it was promised.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgRejoinChunkTest,"AkUGC.Core.Rpg.RejoinChunks",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgRejoinChunkTest::RunTest(const FString& Parameters)
+{
+    using namespace AkUGCRpgLinkTestsPrivate;
+    FAkUGCRpgRejoinBuffer Plan;
+    Plan.Begin();
+    FString Error;
+    for (int32 Index = 0; Index < 7; ++Index)
+    {
+        TestTrue(TEXT("The plan accepts contiguous frames"), Plan.AddFrame(Frame(Index), &Error));
+    }
+
+    const TArray<FAkUGCRpgRejoinChunk> Chunks = AkUGCRpgSplitRejoinChunks(Plan, 3);
+    TestEqual(TEXT("Seven frames split into three chunks of three"), Chunks.Num(), 3);
+    TestEqual(TEXT("The first chunk starts at frame 0"), Chunks[0].FromFrame, 0);
+    TestEqual(TEXT("...and carries three frames"), Chunks[0].Frames.Num(), 3);
+    TestEqual(TEXT("The middle chunk starts where the first ended"), Chunks[1].FromFrame, 3);
+    TestEqual(TEXT("The last chunk carries the remainder"), Chunks[2].Frames.Num(), 1);
+    TestEqual(TEXT("...and starts at frame 6"), Chunks[2].FromFrame, 6);
+    TestEqual(TEXT("Nothing is lost in the split"), Chunks[0].Frames.Num() + Chunks[1].Frames.Num()
+        + Chunks[2].Frames.Num(), 7);
+
+    // A chunk size of zero would loop forever; it is clamped to one frame per chunk instead.
+    TestEqual(TEXT("A silly chunk size still produces every frame"),
+        AkUGCRpgSplitRejoinChunks(Plan, 0).Num(), 7);
+    TestEqual(TEXT("An empty plan has no chunks"), AkUGCRpgSplitRejoinChunks(FAkUGCRpgRejoinBuffer(), 3).Num(), 0);
+
+    // Progress counts applied frames, and refuses a chunk that would overrun what the host announced.
+    FAkUGCRpgRejoinProgress Progress;
+    Progress.Begin(7);
+    TestEqual(TEXT("Progress starts at zero"), Progress.GetApplied(), 0);
+    TestFalse(TEXT("...and is not complete"), Progress.IsComplete());
+    TestTrue(TEXT("The first chunk applies"), Progress.NoteChunkApplied(3, &Error));
+    TestEqual(TEXT("Progress follows the frames"), Progress.GetApplied(), 3);
+    TestTrue(TEXT("The description carries both numbers"), Progress.Describe().Contains(TEXT("3/7")));
+    TestFalse(TEXT("...and is not complete yet"), Progress.IsComplete());
+    TestTrue(TEXT("The second chunk applies"), Progress.NoteChunkApplied(3, &Error));
+    TestTrue(TEXT("The last chunk finishes it"), Progress.NoteChunkApplied(1, &Error));
+    TestTrue(TEXT("The rejoin is complete"), Progress.IsComplete());
+    TestEqual(TEXT("Three chunks were applied"), Progress.GetChunks(), 3);
+    TestTrue(TEXT("A complete rejoin reads 100%"), Progress.Describe().Contains(TEXT("100%")));
+
+    TestFalse(TEXT("An overrun chunk is refused"), Progress.NoteChunkApplied(1, &Error));
+    TestTrue(TEXT("...and says how far it would have gone"), Error.Contains(TEXT("8 of 7")));
+    TestFalse(TEXT("An empty chunk is refused"), Progress.NoteChunkApplied(0, &Error));
+    return true;
+}
 #endif

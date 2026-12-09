@@ -12,6 +12,8 @@ namespace AkUGCRpgLinkLimits
     inline constexpr int32 MaxRejoinFrames = 1800;
     /** A rejoin request the host never answers stops being "in progress" after this long. */
     inline constexpr double RejoinTimeoutSeconds = 5.0;
+    /** Frames per rejoin chunk: 60 frames is three seconds of match, small enough to show progress on. */
+    inline constexpr int32 ChunkFrames = 60;
 }
 
 /** What the guest's connection looks like to the player. */
@@ -71,6 +73,8 @@ public:
             || Phase == EAkUGCRpgLinkPhase::Rejoining;
     }
     bool IsRejoining() const { return Phase == EAkUGCRpgLinkPhase::Rejoining; }
+    /** Shows how far a rejoin has got; only meaningful while Rejoining. */
+    void NoteRejoinProgress(int32 Applied, int32 Total);
     int32 GetRejoinAttempts() const { return RejoinAttempts; }
     int32 GetRejoinFailures() const { return RejoinFailures; }
     /** A kicked guest can only get back in by joining again; a waiting one is still connected. */
@@ -93,6 +97,8 @@ private:
     int32 RejoinAttempts = 0;
     int32 RejoinFailures = 0;
     double RejoinRequestedSeconds = 0.0;
+    int32 RejoinFramesApplied = 0;
+    int32 RejoinFramesTotal = 0;
 };
 
 /**
@@ -134,3 +140,46 @@ private:
  */
 AKUGCCORE_API bool AkUGCRpgBuildRejoinPlan(const FAkUGCRpgReplay& Recorded, int32 UpToFrame,
     FAkUGCRpgRejoinBuffer& OutPlan, FString* Error = nullptr);
+
+/** One slice of a rejoin replay: a contiguous run of recorded frames. */
+struct AKUGCCORE_API FAkUGCRpgRejoinChunk
+{
+    int32 FromFrame = 0;
+    TArray<FAkUGCRpgRoomFrame> Frames;
+};
+
+/**
+ * Splits a replay into chunks the host can send one at a time.
+ *
+ * A rejoin of a long match is a big payload; sending it in one RPC either fails or succeeds with no visible progress,
+ * and neither is acceptable when the player is staring at a frozen screen. Chunking costs the host nothing (it is the
+ * same frames), and it gives the guest something honest to show: "replayed 120/300 frames".
+ */
+AKUGCCORE_API TArray<FAkUGCRpgRejoinChunk> AkUGCRpgSplitRejoinChunks(const FAkUGCRpgRejoinBuffer& Plan,
+    int32 FramesPerChunk = AkUGCRpgLinkLimits::ChunkFrames);
+
+/**
+ * Guest-side rejoin progress.
+ *
+ * It counts frames it actually applied, not chunks it was promised: the difference is exactly what a player needs to
+ * know when something stalls halfway through.
+ */
+class AKUGCCORE_API FAkUGCRpgRejoinProgress
+{
+public:
+    void Reset();
+    void Begin(int32 InTotalFrames);
+    /** One chunk of `Count` frames was applied; more than the total is a bug, not a rounding error. */
+    bool NoteChunkApplied(int32 Count, FString* Error = nullptr);
+    int32 GetApplied() const { return Applied; }
+    int32 GetTotal() const { return Total; }
+    int32 GetChunks() const { return Chunks; }
+    bool IsComplete() const { return Total > 0 && Applied >= Total; }
+    /** "已重放 4/6 帧（67%）" - what the HUD shows. */
+    FString Describe() const;
+
+private:
+    int32 Applied = 0;
+    int32 Total = 0;
+    int32 Chunks = 0;
+};

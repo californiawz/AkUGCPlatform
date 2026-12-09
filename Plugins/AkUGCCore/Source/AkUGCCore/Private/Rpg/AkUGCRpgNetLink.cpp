@@ -14,6 +14,8 @@ void FAkUGCRpgClientLink::Reset()
     RejoinAttempts = 0;
     RejoinFailures = 0;
     RejoinRequestedSeconds = 0.0;
+    RejoinFramesApplied = 0;
+    RejoinFramesTotal = 0;
 }
 
 void FAkUGCRpgClientLink::Begin(double NowSeconds)
@@ -80,6 +82,16 @@ void FAkUGCRpgClientLink::NoteRejoinRequested(double NowSeconds)
     Phase = EAkUGCRpgLinkPhase::Rejoining;
     Reason = FString::Printf(TEXT("正在重新加入…（第 %d 次）"), RejoinAttempts);
     RejoinRequestedSeconds = NowSeconds;
+}
+
+void FAkUGCRpgClientLink::NoteRejoinProgress(int32 Applied, int32 Total)
+{
+    RejoinFramesApplied = Applied;
+    RejoinFramesTotal = Total;
+    if (Phase == EAkUGCRpgLinkPhase::Rejoining && Total > 0)
+    {
+        Reason = FString::Printf(TEXT("正在重新加入… 已重放 %d/%d 帧"), Applied, Total);
+    }
 }
 
 void FAkUGCRpgClientLink::NoteRejoinFailed(const FString& InReason)
@@ -207,4 +219,70 @@ bool AkUGCRpgBuildRejoinPlan(const FAkUGCRpgReplay& Recorded, int32 UpToFrame, F
         }
     }
     return true;
+}
+
+TArray<FAkUGCRpgRejoinChunk> AkUGCRpgSplitRejoinChunks(const FAkUGCRpgRejoinBuffer& Plan, int32 FramesPerChunk)
+{
+    TArray<FAkUGCRpgRejoinChunk> Chunks;
+    const int32 Size = FMath::Max(1, FramesPerChunk);
+    const TArray<FAkUGCRpgRoomFrame>& Frames = Plan.GetFrames();
+    for (int32 Index = 0; Index < Frames.Num(); Index += Size)
+    {
+        FAkUGCRpgRejoinChunk Chunk;
+        Chunk.FromFrame = Frames[Index].Frame;
+        const int32 Last = FMath::Min(Index + Size, Frames.Num());
+        for (int32 Take = Index; Take < Last; ++Take)
+        {
+            Chunk.Frames.Add(Frames[Take]);
+        }
+        Chunks.Add(MoveTemp(Chunk));
+    }
+    return Chunks;
+}
+
+void FAkUGCRpgRejoinProgress::Reset()
+{
+    Applied = 0;
+    Total = 0;
+    Chunks = 0;
+}
+
+void FAkUGCRpgRejoinProgress::Begin(int32 InTotalFrames)
+{
+    Reset();
+    Total = FMath::Max(0, InTotalFrames);
+}
+
+bool FAkUGCRpgRejoinProgress::NoteChunkApplied(int32 Count, FString* Error)
+{
+    if (Count <= 0)
+    {
+        if (Error)
+        {
+            *Error = TEXT("a rejoin chunk has to carry at least one frame");
+        }
+        return false;
+    }
+    if (Total > 0 && Applied + Count > Total)
+    {
+        if (Error)
+        {
+            // More frames than the host announced means the two sides disagree about the replay: refuse loudly.
+            *Error = FString::Printf(TEXT("rejoin chunk would reach %d of %d frames"), Applied + Count, Total);
+        }
+        return false;
+    }
+    Applied += Count;
+    ++Chunks;
+    return true;
+}
+
+FString FAkUGCRpgRejoinProgress::Describe() const
+{
+    if (Total <= 0)
+    {
+        return FString(TEXT("正在重新加入…"));
+    }
+    const int32 Percent = FMath::Clamp(FMath::RoundToInt(100.0 * Applied / Total), 0, 100);
+    return FString::Printf(TEXT("已重放 %d/%d 帧（%d%%）"), Applied, Total, Percent);
 }

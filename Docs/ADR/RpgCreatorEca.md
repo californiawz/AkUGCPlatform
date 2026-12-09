@@ -599,3 +599,20 @@
 - 验证（真实数字）：Build.bat `Result: Succeeded`；定向 `RunTests AkUGC.Core.Rpg.Link` **1/1**（扩展后含：按 R 进入 Rejoining 与第几次的文案、5 秒无回应自动超时并计数、失败后可以再按、主机拒绝保留原话、重连成功只由帧确认）；全量 `Automation RunTests AkUGC` **273** 项全部通过、0 失败（本轮没有新增测试文件，扩展的是既有 `LinkPhases`；`Saved/Logs/RpgFull17.log`）；`python Tools/Tests/verify_rpg_lobby.py --rejoin --forged-ticket` **40/40 通过、48.3 秒**，证据链：`rejoin attempted with a forged ticket` → `link=4 reason=正在重新加入…（第 1 次）` → `rejoin FAILED: rejoin ticket for 'guest' does not match the seat` → `REJOINED frame=6 replayed=6 of 6 applied=6` → 继续推进到 `frame 65`（`Saved/Acceptance/RpgLobby/20261209_213139/lobby_result.json`）；健康链路 31/31、`--rejoin`（不带伪造票）38/38 仍绿；`Tools/Tests/verify_rpg_boundary.py` 通过。
 - 已知限制：`Rejoining` 的进度只有"第几次尝试"和"要不要超时"，没有"已重放 N/M 帧"这类真实进度（那需要主机分块下发，本轮没做）；主机侧的拒绝是**一次性 RPC**，如果那条 RPC 自己丢了，客机只能等 5 秒超时；伪造票据开关是探针专用，玩家没法在 UI 里输入票据（也不该有）；HUD 仍是 Canvas 文本，没有进度条或动画；票据本身仍是确定性派生的，不是秘密。
 - 仍未实现（对照 War3 编辑器）：分块重放与真实进度；账号级身份与票据过期；状态快照式长局重连；重连后补播中断画面；不可靠通道 + 序号/确认的完整传输层；服务器权威校验与防作弊；回放播放器 UI；跨设备/跨网络的多端验收。
+
+## 第三十九轮：重连分块与真实进度
+
+- 目标：上一轮玩家按 R 之后能看到"第几次尝试"，但那不是进度——整段重放是一次 RPC 发出去的，长局要么卡住要么一次性到手，中间没有任何可显示的东西。本轮把重放**切成块**逐块下发，客机逐块应用并上报"已重放 N/M 帧"，HUD 直接显示这两个数字。
+- Core 两件东西（`AkUGCCore/Public/Rpg/AkUGCRpgNetLink.h`）：
+  - `AkUGCRpgSplitRejoinChunks(Plan, FramesPerChunk)`：把重放按**连续区间**切块（默认 `ChunkFrames=60`，即 3 秒一档），每块带 `FromFrame`；块大小传 0 会被钳到 1，空计划切出 0 块。
+  - `FAkUGCRpgRejoinProgress`：`Begin(Total)` + `NoteChunkApplied(Count)`，只统计**真正应用过的帧**；超过主机宣布的总数是 bug 而不是四舍五入，直接拒绝并报 `rejoin chunk would reach 8 of 7 frames`；`Describe()` 给出 `已重放 4/6 帧（67%）`。
+  - `FAkUGCRpgClientLink::NoteRejoinProgress(Applied, Total)`：`Rejoining` 阶段的文案从"第 N 次"换成真实帧数。
+- UE：
+  - `ClientRpgRejoin` 改成**只发头**（座位/玩家/座位顺序/文档/哈希/总帧数），新增 `ClientRpgRejoinChunk(Index, ChunkCount, Frames)` 逐块下发；主机侧 `-RpgRejoinChunk=<n>` 可以强制块大小（验收用它把 6 帧切成 3 块，否则短局只有一块，等于没测分块）。
+  - 客机 `GuestRejoin` 只做准备（开客户端模拟、加载文档、`StartGuest`、`RejoinProgress.Begin`）；`GuestRejoinChunk` 逐块 `ReceiveFrameJson + ApplyReady`、更新进度、打一行 `REJOIN chunk i/n applied=a/total frame=f`；**最后一块落地时**才 `LastSentFrame` 对齐前沿、`Link.Begin()`、打 `REJOINED`。
+  - HUD 的 `Rejoining` 文案直接读 `Net->GetRejoinAppliedFrames()/GetRejoinTotalFrames()`。
+- 验收（`--rejoin --forged-ticket`，主机 `-RpgRejoinChunk=2`）：断言块数 ≥ 2、最后一块的 `applied == total`、存在 `rejoin header` 行，再加上上一轮的伪造票据被拒与回局。
+- 过程中被验收抓到的一件事：`--rejoin` 原来只丢 6 帧就想让主机踢人，但**重传已经把这种小洞补上了**（第 34 轮的功能在正常工作），客机一路跑到 4095 帧也没被踢，脚本白等 3 分钟。修法：丢帧窗口拉到 80 帧（4 秒，超过主机 3 次 × 1 秒的超时判定），并在切换成"分块"时把主机参数一起补上（第一次改漏了 `host_extra`，`-RpgRejoinChunk` 根本没传给主机）。
+- 验证（真实数字）：Build.bat `Result: Succeeded`；定向 `RunTests AkUGC.Core.Rpg.Rejoin` **3/3**（新增 `RejoinChunks`：7 帧按 3 切 → 3 块且 3/3/1、块起点连续、0 块大小时逐帧、空计划 0 块、进度 3+3+1 到 100%、越界块被拒并报 `8 of 7`、空块被拒）；全量 `Automation RunTests AkUGC` **274** 项全部通过、0 失败（上一轮 273 + 本轮 1，`Saved/Logs/RpgFull18.log`）；`python Tools/Tests/verify_rpg_lobby.py --rejoin --forged-ticket` **43/43 通过、53.0 秒**，证据：`rejoin header: 6 recorded frame(s) incoming` → `REJOIN chunk 1/3 applied=2/6 frame=2` → `chunk 2/3 applied=4/6 frame=4` → `chunk 3/3 applied=6/6 frame=6` → `REJOINED frame=6`（`Saved/Acceptance/RpgLobby/20261209_220436/lobby_result.json`）；健康链路 31/31 仍绿；`Tools/Tests/verify_rpg_boundary.py` 通过。
+- 已知限制：块大小是常数/命令行，不按带宽或帧数自适应；块之间没有确认——主机一次性把所有块推进 RPC 队列，客机只负责按序应用，所以"进度"反映的是应用速度而不是网络速度；重放总帧数仍受 1800 帧上限约束；HUD 只有文字百分比，没有进度条；块内任何一帧应用失败只会中断该块并写日志，不会回滚或重来。
+- 仍未实现（对照 War3 编辑器）：分块的流量控制与确认；状态快照式长局重连；重连后补播中断画面；账号级身份；不可靠通道 + 序号/确认的完整传输层；服务器权威校验与防作弊；回放播放器 UI；跨设备/跨网络的多端验收。

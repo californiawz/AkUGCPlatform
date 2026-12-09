@@ -100,10 +100,13 @@ public:
     /** Host -> guest: the rejoin was refused, with the reason the player gets to read. */
     UFUNCTION(Client, Reliable)
     void ClientRpgRejoinFailed(const FString& Reason);
-    /** Host -> guest: the recorded frames from 0 to the host's frontier, so the guest can catch up by replaying. */
+    /** Host -> guest: the rejoin header (who, which map, how many frames are coming). */
     UFUNCTION(Client, Reliable)
     void ClientRpgRejoin(int32 Slot, const FString& PlayerId, const TArray<FString>& RoomPlayers,
-        const FString& DocumentJson, const FString& MapHash, const TArray<FString>& Frames);
+        const FString& DocumentJson, const FString& MapHash, int32 TotalFrames);
+    /** Host -> guest: one slice of the replay, so a long rejoin has visible progress instead of one big payload. */
+    UFUNCTION(Client, Reliable)
+    void ClientRpgRejoinChunk(int32 Index, int32 ChunkCount, const TArray<FString>& Frames);
     /** Host -> guest: the match has already diverged; stop pretending the two worlds still agree. */
     UFUNCTION(Client, Reliable)
     void ClientRpgDesync(const FString& Detail);

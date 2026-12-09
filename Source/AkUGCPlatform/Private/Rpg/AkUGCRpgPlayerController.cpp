@@ -358,8 +358,7 @@ void AAkUGCRpgPlayerController::ServerRpgRejoin_Implementation(const FString& Re
 }
 
 void AAkUGCRpgPlayerController::ClientRpgRejoin_Implementation(int32 Slot, const FString& PlayerId,
-    const TArray<FString>& RoomPlayers, const FString& DocumentJson, const FString& MapHash,
-    const TArray<FString>& Frames)
+    const TArray<FString>& RoomPlayers, const FString& DocumentJson, const FString& MapHash, int32 TotalFrames)
 {
     if (auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr)
     {
@@ -369,7 +368,16 @@ void AAkUGCRpgPlayerController::ClientRpgRejoin_Implementation(int32 Slot, const
         {
             Players.Add(FName(*RoomPlayer));
         }
-        Net->GuestRejoin(Slot, FName(*PlayerId), Players, DocumentJson, MapHash, Frames);
+        Net->GuestRejoin(Slot, FName(*PlayerId), Players, DocumentJson, MapHash, TotalFrames);
+    }
+}
+
+void AAkUGCRpgPlayerController::ClientRpgRejoinChunk_Implementation(int32 Index, int32 ChunkCount,
+    const TArray<FString>& Frames)
+{
+    if (auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr)
+    {
+        Net->GuestRejoinChunk(Index, ChunkCount, Frames);
     }
 }
 

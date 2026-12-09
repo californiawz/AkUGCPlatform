@@ -828,16 +828,17 @@ bool UAkUGCRpgNetSubsystem::HostRejoin(AAkUGCRpgPlayerController* PC, FName Play
         OutMessage = Error;
         return false;
     }
-    TArray<FString> FrameJsons;
-    FrameJsons.Reserve(Plan.Num());
-    for (const FAkUGCRpgRoomFrame& Frame : Plan.GetFrames())
+    // -RpgRejoinChunk=<n> lets an acceptance run force several chunks out of a short match.
+    static const int32 ChunkSize = []
     {
-        FString Json;
-        if (FAkUGCRpgRoomFrame::Serialize(Frame, Json, &Error))
+        FString Value;
+        if (FParse::Value(FCommandLine::Get(), TEXT("RpgRejoinChunk="), Value))
         {
-            FrameJsons.Add(Json);
+            return FMath::Clamp(FCString::Atoi(*Value), 1, AkUGCRpgLinkLimits::MaxRejoinFrames);
         }
-    }
+        return AkUGCRpgLinkLimits::ChunkFrames;
+    }();
+    const TArray<FAkUGCRpgRejoinChunk> Chunks = AkUGCRpgSplitRejoinChunks(Plan, ChunkSize);
     FString DocumentJson;
     auto* RpgSubsystem = Rpg();
     if (RpgSubsystem)
@@ -849,9 +850,23 @@ bool UAkUGCRpgNetSubsystem::HostRejoin(AAkUGCRpgPlayerController* PC, FName Play
     {
         RoomPlayers.Add(RoomPlayer.ToString());
     }
-    PC->ClientRpgRejoin(Slot.Slot, Slot.Player.ToString(), RoomPlayers, DocumentJson, MapHash, FrameJsons);
-    OutMessage = FString::Printf(TEXT("re-admitted at frame %d with %d recorded frame(s)"), Plan.GetLastFrame() + 1,
-        FrameJsons.Num());
+    PC->ClientRpgRejoin(Slot.Slot, Slot.Player.ToString(), RoomPlayers, DocumentJson, MapHash, Plan.Num());
+    for (int32 Index = 0; Index < Chunks.Num(); ++Index)
+    {
+        TArray<FString> FrameJsons;
+        FrameJsons.Reserve(Chunks[Index].Frames.Num());
+        for (const FAkUGCRpgRoomFrame& Frame : Chunks[Index].Frames)
+        {
+            FString Json;
+            if (FAkUGCRpgRoomFrame::Serialize(Frame, Json, &Error))
+            {
+                FrameJsons.Add(Json);
+            }
+        }
+        PC->ClientRpgRejoinChunk(Index, Chunks.Num(), FrameJsons);
+    }
+    OutMessage = FString::Printf(TEXT("re-admitted at frame %d with %d recorded frame(s) in %d chunk(s)"),
+        Plan.GetLastFrame() + 1, Plan.Num(), Chunks.Num());
     UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] %s"), *OutMessage);
     return true;
 }
@@ -871,7 +886,7 @@ void UAkUGCRpgNetSubsystem::GuestTicket(int32 Seat, const FString& Token)
 }
 
 void UAkUGCRpgNetSubsystem::GuestRejoin(int32 Slot, FName PlayerId, const TArray<FName>& RoomPlayers,
-    const FString& DocumentJson, const FString& MapHash0, const TArray<FString>& Frames)
+    const FString& DocumentJson, const FString& MapHash0, int32 TotalFrames)
 {
     auto* RpgSubsystem = Rpg();
     if (!RpgSubsystem)
@@ -897,29 +912,52 @@ void UAkUGCRpgNetSubsystem::GuestRejoin(int32 Slot, FName PlayerId, const TArray
         NoteStatus(FString::Printf(TEXT("cannot rejoin: %s"), *Error));
         return;
     }
-    // Replay the recording: every committed frame from 0, applied in order, exactly like a guest that had been there.
+    // The replay arrives in chunks (see GuestRejoinChunk): the header only says how much is coming.
+    RejoinProgress.Begin(TotalFrames);
+    PendingRejoinChunks = 0;
+    Link.NoteRejoinProgress(0, TotalFrames);
+    UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] rejoin header: %d recorded frame(s) incoming"), TotalFrames);
+}
+
+void UAkUGCRpgNetSubsystem::GuestRejoinChunk(int32 Index, int32 ChunkCount, const TArray<FString>& Frames)
+{
+    auto* RpgSubsystem = Rpg();
+    if (!RpgSubsystem)
+    {
+        return;
+    }
+    FString Error;
     TArray<FAkUGCRpgRoomApplyReport> Reports;
     int32 Applied = 0;
     for (const FString& FrameJson : Frames)
     {
         if (!Client.ReceiveFrameJson(FrameJson, &Error))
         {
-            NoteStatus(FString::Printf(TEXT("rejoin replay stopped at %d: %s"), Applied, *Error));
+            NoteStatus(FString::Printf(TEXT("rejoin chunk %d stopped at %d: %s"), Index, Applied, *Error));
             break;
         }
         if (!Client.ApplyReady(RpgSubsystem->GetRuntimeMutable(), Reports, &Error))
         {
-            NoteStatus(FString::Printf(TEXT("rejoin replay failed at %d: %s"), Applied, *Error));
+            NoteStatus(FString::Printf(TEXT("rejoin chunk %d failed at %d: %s"), Index, Applied, *Error));
             break;
         }
         ++Applied;
     }
+    FString ProgressError;
+    RejoinProgress.NoteChunkApplied(Applied, &ProgressError);
     RpgSubsystem->RefreshPresentation();
-    // The replayed frames are already history: the next command this guest owes is the host's frontier, not frame 0.
+    Link.NoteRejoinProgress(RejoinProgress.GetApplied(), RejoinProgress.GetTotal());
+    UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] REJOIN chunk %d/%d applied=%d/%d frame=%d"), Index + 1, ChunkCount,
+        RejoinProgress.GetApplied(), RejoinProgress.GetTotal(), Client.GetFrame());
+    if (Index + 1 < ChunkCount)
+    {
+        return;
+    }
+    // The last chunk: the replay is history now, so the next command this guest owes is the host's frontier.
     LastSentFrame = Client.GetFrame() - 1;
     Link.Begin(GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0);
     UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] REJOINED frame=%d replayed=%d of %d applied=%d"), Client.GetFrame(),
-        Applied, Frames.Num(), Client.GetAppliedFrames());
+        RejoinProgress.GetApplied(), RejoinProgress.GetTotal(), Client.GetAppliedFrames());
     NoteStatus(FString::Printf(TEXT("rejoined at frame %d"), Client.GetFrame()));
 }
 

@@ -145,7 +145,12 @@ public:
     bool HostRejoin(AAkUGCRpgPlayerController* PC, FName Player, const FString& Ticket, FString& OutMessage);
     /** Guest: replay the host's recording, then continue live from the frontier. */
     void GuestRejoin(int32 Slot, FName PlayerId, const TArray<FName>& RoomPlayers, const FString& DocumentJson,
-        const FString& MapHash, const TArray<FString>& Frames);
+        const FString& MapHash, int32 TotalFrames);
+    /** Guest: one chunk of the replay; when the last one lands the guest is back in the match. */
+    void GuestRejoinChunk(int32 Index, int32 ChunkCount, const TArray<FString>& Frames);
+    /** Guest: how far the rejoin has got, for the HUD and the probe. */
+    int32 GetRejoinAppliedFrames() const { return RejoinProgress.GetApplied(); }
+    int32 GetRejoinTotalFrames() const { return RejoinProgress.GetTotal(); }
     /** Guest: the ticket the host issued for this seat; empty before it was seated. */
     UFUNCTION(BlueprintPure, Category = "UGC|RPG|Net")
     FString GetRejoinTicket() const { return LocalTicket; }
@@ -240,6 +245,9 @@ private:
     /** Guest: the ticket this seat was given, sent back with a rejoin request. */
     FString LocalTicket;
     int32 LocalTicketSeat = INDEX_NONE;
+    /** Guest: how far the chunked rejoin has got. */
+    FAkUGCRpgRejoinProgress RejoinProgress;
+    int32 PendingRejoinChunks = 0;
     /** Last link phase the probe reported, so only real transitions are logged. */
     int32 LastProbeLinkPhase = -1;
     double TransportDropPercent = 0.0;
