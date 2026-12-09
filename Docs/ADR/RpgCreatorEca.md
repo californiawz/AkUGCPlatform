@@ -521,3 +521,19 @@
 - 验证（真实数字）：Build.bat `Result: Succeeded`；定向 `Automation RunTests AkUGC.Core.Rpg.NetFault` **3/3**（`NetFaultDrop`：关闭时不丢、30% 实际落在 22%~38%、同种子零差异、150% 被夹到 100%；`NetFaultDelay`：延迟=Hold 且截止时刻 +0.12、抖动在 ±0.04 内且永不为负、固定延迟保持顺序；`NetFaultStall`：窗口内全 Hold 且截止时刻一致、计数正确、窗口后恢复 Emit 且不重装、0 秒停顿是空操作）；全量 `Automation RunTests AkUGC` **266** 项全部通过、0 失败（上一轮 263 + 本轮 3，`Saved/Logs/RpgFull12.log`）；`python Tools/Tests/verify_rpg_lobby.py`（健康链路）**31/31 通过**；`python Tools/Tests/verify_rpg_lobby.py --fault` **36/36 通过、46.7 秒**，状态序列 `[0,1,2,3,2,1,0,1,2,3,2,1]`、`gaps=2 stalls=1 dropped=5`、全程无 desync（`Saved/Acceptance/RpgLobby/20261209_195116/lobby_result.json`）；`Tools/Tests/verify_rpg_boundary.py` 通过。
 - 已知限制：注入只作用于**画面馈线**，传输层的真丢包/真延迟仍未演练（协议无重传，需要先做重传或状态增量同步）；`Delay/Jitter` 分支在 Core 里实现并测试，但命令行没接（缺"暂存样本通道"）；停顿只有一次性窗口，没有"周期性抖动"或"逐步恶化"场景；`held` 样本被丢弃，恢复后的第一帧因此是一次大跳（正是 `Gapped` 的来源，视觉上会看到一次台阶）；阈值与开关都是常数，没有按设备档位抽象；客机画面仍无肉眼/像素验收。
 - 仍未实现（对照 War3 编辑器）：传输层丢包注入与重传演练；断流时玩家可见的"正在等待主机"提示与自动重连；服务器权威校验与防作弊；观战与回放播放器 UI；跨设备/跨网络的多端验收。
+
+## 第三十四轮：帧重传（客机发现缺口、请求补发、超时放弃）
+
+- 目标：上一轮的故障注入只能坏"画面馈线"，因为真丢一帧提交命令就会把房间打死——传输没有重传。本轮补上重传，让**真的丢帧也能恢复**：客机发现自己缺了哪一帧，向主机要，主机从它留着的环形缓存里补发；补发还补不上，就在有界次数/有界时间后放弃并明说。
+- 为什么客机能"发现自己缺帧"：`FAkUGCRpgRoomClient` 严格顺序应用，缺一帧就一直等（跳帧等于换一份命令列表，两边状态再也碰不上）。所以"期望帧号"就是缺口的位置，不需要额外协议。
+- Core 三件套（`AkUGCCore/Public/Rpg/AkUGCRpgNetResend.h`）：
+  - `FAkUGCRpgFrameHistory`：主机保留最近 **64** 帧广播（`HistoryFrames`），`Add` 只接受递增帧号，`Collect(From,To,Max=16)` 从环形缓存里取一段，取不到的跳过而不是报错——落后太多的对端需要的是超时，不是历史课。
+  - `FAkUGCRpgFrameResendPolicy`：请求节流 `RequestIntervalSeconds=0.1`、上限 `MaxAttempts=8` / `MaxWaitSeconds=2.0`，超过就 `IsAbandoned()` 并给出原因（"gave up on frame 41 after 8 requests and 1.8s"）。换了缺口（期望帧变了）计数器重置，恢复时 `NoteRecovered()` 累计成功次数。
+  - 两者都是纯逻辑，无网络无引擎，可以直接断言。
+- UE 接线：主机在 `BroadcastFrame` 里顺手 `History.Add(Frame)`；新 RPC `ServerRpgFrameRequest(From, To)` → `HostResendFrames(PC, From, To)` 逐帧 `ClientRpgFrame(Json)` 并打 `[AkUGCRpgNet] resent N frame(s) a..b`；客机在 `GuestTick` 开头若 `Client.HasPendingGap()` 就按策略请求 `[期望帧, 期望帧+15]`，恢复时打一行 `[AkUGCRpgNet] RECOVERED frame N after M request(s), applied=K`——这一行就是验收要的 `RECOVERED` 证据。
+- 传输层丢帧开关（这次真的在传输入口）：`-RpgNetFrameDrop=<百分比>`（固定种子 20260134）、`-RpgNetFrameDropEvery=<N>`（每第 N 帧必丢，确定性的，验收用这个保证"洞一定出现"，不靠骰子运气）。丢在 `GuestReceiveFrame` 入口——RPC 到了、就是不给你，和真实丢包等价。
+- 验收脚本新增 `--transport-drop`：客机带 `-RpgNetFrameDropEvery=5` 启动，脚本**先等**"丢了一帧"的证据、**再等** `RECOVERED`，然后断言：真的丢过（`dropped_marker=True`）、主机真的补发过（`resent_lines=22`）、客机真的恢复（`RECOVERED`）、没有 `gap abandoned` 也没有 `desync`。
+- 真跑过程中修掉的三个问题（都是"能编译、语义错"）：测试里 `FAkUGCRpgRoomFrame` 只放了 1 条命令而房间有 2 个槽位 → `ReceiveFrame` 直接拒（`carries 1 commands but the room has 2 slots`）；`FAkUGCRpgFrameHistory::Add` 只收递增帧号，测试却想"补一帧 0 到 1..3 之后"（补不进去，改成先 0..3）；脚本 `--framerop 0` 是 falsy，导致整段传输入口逻辑根本没启用（参数 `0` 不能当开关）。
+- 验证（真实数字）：Build.bat `Result: Succeeded`；定向 `Automation RunTests AkUGC.Core.Rpg.Resend` **3/3**（`ResendHistory`：窗口有界、补发被 `Max` 截断、窗口外跳过但返回尾部；`ResendPolicy`：首次立即请求、节流窗口内不发、超时/次数上限后放弃且理由含帧号、恢复清零、换洞重置；`ResendClient`：缺帧时 `HasPendingGap` 且期望帧不动、缓存帧不会跳号应用、主机缓存取不到"没发过的帧"、补发帧到达后缺口关闭且不丢缓存）；全量 `Automation RunTests AkUGC` **269** 项全部通过、0 失败（上一轮 266 + 本轮 3，`Saved/Logs/RpgFull13.log`）；`python Tools/Tests/verify_rpg_lobby.py --transport-drop` **36/36 通过、45.8 秒**：客机丢帧 11 次、主机补发 11 轮（`resent 2 frame(s) 7..8` 等共 22 行）、`RECOVERED` 11 次、0 次 `gap abandoned`、0 次 desync（`Saved/Acceptance/RpgLobby/20261209_201147/lobby_result.json`）；健康链路 31/31、画面故障链路 36/36 仍全绿；`Tools/Tests/verify_rpg_boundary.py` 通过。
+- 已知限制：重传靠 **RPC 恰好可靠**（`ClientRpgFrame` 是 Reliable），所以真正被测的是"应用层缺帧 + 补发"这条路径，而不是 UDP 级丢包——如果哪天把帧改成不可靠通道，`ServerRpgFrameRequest` 也必须跟着变成"请求+确认"；环形缓存只有 64 帧（约 3.2 秒），断网更久只能靠超时结束；补发没有压缩，一次请求最多 16 帧，落后的对端会被连续补发；放弃缺口后不做自动重连，也不提示玩家（只在日志）；`-RpgNetFrameDropEvery` 是确定性注入，长跑会周期性制造缺口，不代表真实随机丢包分布。
+- 仍未实现（对照 War3 编辑器）：不可靠通道 + 序号/确认的完整传输层；断流时玩家可见提示与自动重连；服务器权威校验与防作弊；观战与回放播放器 UI；跨设备/跨网络的多端验收。

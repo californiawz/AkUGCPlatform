@@ -278,6 +278,15 @@ void AAkUGCRpgPlayerController::ClientRpgJoined_Implementation(int32 Slot, const
     }
 }
 
+void AAkUGCRpgPlayerController::ServerRpgFrameRequest_Implementation(int32 From, int32 To)
+{
+    if (auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr)
+    {
+        FString Message;
+        Net->HostResendFrames(this, From, To, Message);
+    }
+}
+
 void AAkUGCRpgPlayerController::ClientRpgFrame_Implementation(const FString& FrameJson)
 {
     if (auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr) { Net->GuestReceiveFrame(FrameJson); }

@@ -80,6 +80,9 @@ public:
     /** Host -> guest: a committed frame with one command per slot. */
     UFUNCTION(Client, Reliable)
     void ClientRpgFrame(const FString& FrameJson);
+    /** Guest -> host: "I am missing frames From..To, please send them again" (the hole is the guest's knowledge). */
+    UFUNCTION(Server, Reliable)
+    void ServerRpgFrameRequest(int32 From, int32 To);
     /** Host -> guest: the match has already diverged; stop pretending the two worlds still agree. */
     UFUNCTION(Client, Reliable)
     void ClientRpgDesync(const FString& Detail);

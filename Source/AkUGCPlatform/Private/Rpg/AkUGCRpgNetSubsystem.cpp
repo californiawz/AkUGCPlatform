@@ -418,6 +418,33 @@ void UAkUGCRpgNetSubsystem::GuestTick(float DeltaTime)
     {
         return;
     }
+    // A hole in the frame stream is the guest's problem to solve: it knows exactly which frame it is missing, so it
+    // asks for it (throttled, bounded) instead of waiting for a timeout that would end the room.
+    if (Client.HasPendingGap() && LocalController())
+    {
+        FString ResendError;
+        if (ResendPolicy.ShouldRequest(Client.GetFrame(), GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0,
+                &ResendError))
+        {
+            RecoveringFrame = Client.GetFrame();
+            LocalController()->ServerRpgFrameRequest(RecoveringFrame,
+                RecoveringFrame + AkUGCRpgResendLimits::MaxPerResend - 1);
+        }
+        else if (ResendPolicy.IsAbandoned() && RecoveringFrame != INDEX_NONE)
+        {
+            UE_LOG(LogTemp, Warning, TEXT("[AkUGCRpgNet] gap abandoned at frame %d: %s"), RecoveringFrame,
+                *ResendError);
+            RecoveringFrame = INDEX_NONE;
+        }
+    }
+    else if (RecoveringFrame != INDEX_NONE && !Client.HasPendingGap())
+    {
+        // The hole closed - either a late frame arrived or the host answered. This is the RECOVERED evidence.
+        UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] RECOVERED frame %d after %d request(s), applied=%d"),
+            RecoveringFrame, ResendPolicy.GetAttempts(), Client.GetAppliedFrames());
+        ResendPolicy.NoteRecovered();
+        RecoveringFrame = INDEX_NONE;
+    }
     TArray<FAkUGCRpgRoomApplyReport> Reports;
     FString Error;
     if (!Client.ApplyReady(RpgSubsystem->GetRuntimeMutable(), Reports, &Error))
@@ -465,6 +492,9 @@ void UAkUGCRpgNetSubsystem::BroadcastFrame(const FAkUGCRpgRoomFrame& Frame)
         NoteStatus(FString::Printf(TEXT("frame %d not broadcastable: %s"), Frame.Frame, *Error));
         return;
     }
+    // Keep what we just sent: delivery has no acknowledgement, so the only way to answer "I lost frame 41" is to
+    // still hold frame 41. The ring is bounded - somebody further behind than that needs a timeout, not a replay.
+    History.Add(Frame);
     UWorld* World = GetWorld();
     if (!World)
     {
@@ -678,11 +708,75 @@ void UAkUGCRpgNetSubsystem::GuestReceiveFrame(const FString& FrameJson)
     {
         return;
     }
+    if (!bTransportDropConfigured)
+    {
+        bTransportDropConfigured = true;
+        FString Value, EveryValue;
+        if (FParse::Value(FCommandLine::Get(), TEXT("RpgNetFrameDrop="), Value))
+        {
+            TransportDropPercent = FMath::Clamp(FCString::Atod(*Value), 0.0, 100.0);
+            TransportRandom.Initialize(20260134);
+        }
+        if (FParse::Value(FCommandLine::Get(), TEXT("RpgNetFrameDropEvery="), EveryValue))
+        {
+            // Deterministic loss: every Nth frame, so an acceptance run knows exactly when the hole appears instead
+            // of hoping the dice cooperate inside a two-second window.
+            TransportDropEvery = FMath::Max(0, FCString::Atoi(*EveryValue));
+        }
+        if (TransportDropPercent > 0.0 || TransportDropEvery > 0)
+        {
+            UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNetFault] transport drop armed at %.1f%% every=%d"),
+                TransportDropPercent, TransportDropEvery);
+        }
+    }
+    ++TransportSeen;
+    const bool bRolled = TransportDropPercent > 0.0 && TransportRandom.FRand() * 100.0 < TransportDropPercent;
+    const bool bEveryNth = TransportDropEvery > 0 && TransportSeen % TransportDropEvery == 0;
+    if (bRolled || bEveryNth)
+    {
+        // The wire really lost it: nothing is buffered, and the room will notice the hole on its own.
+        ++TransportDropped;
+        NoteStatus(FString::Printf(TEXT("frame dropped in transit (%d so far)"), TransportDropped));
+        return;
+    }
     FString Error;
     if (!Client.ReceiveFrameJson(FrameJson, &Error))
     {
         NoteStatus(FString::Printf(TEXT("frame rejected: %s"), *Error));
     }
+}
+
+bool UAkUGCRpgNetSubsystem::HostResendFrames(AAkUGCRpgPlayerController* PC, int32 From, int32 To,
+    FString& OutMessage)
+{
+    ++ResendRequests;
+    if (Role != EAkUGCRpgRoomRole::Host || !PC)
+    {
+        OutMessage = TEXT("only the host answers resend requests");
+        return false;
+    }
+    TArray<FAkUGCRpgRoomFrame> Frames;
+    const int32 Count = History.Collect(From, To, Frames);
+    if (Count == 0)
+    {
+        OutMessage = FString::Printf(TEXT("frames %d..%d are no longer held (ring has %d..%d)"), From, To,
+            History.GetOldestFrame(), History.GetNewestFrame());
+        UE_LOG(LogTemp, Warning, TEXT("[AkUGCRpgNet] resend refused: %s"), *OutMessage);
+        return false;
+    }
+    for (const FAkUGCRpgRoomFrame& Frame : Frames)
+    {
+        FString Json;
+        FString Error;
+        if (FAkUGCRpgRoomFrame::Serialize(Frame, Json, &Error))
+        {
+            PC->ClientRpgFrame(Json);
+            ++ResentFrames;
+        }
+    }
+    OutMessage = FString::Printf(TEXT("resent %d frame(s) %d..%d"), Count, Frames[0].Frame, Frames.Last().Frame);
+    UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] %s"), *OutMessage);
+    return true;
 }
 
 void UAkUGCRpgNetSubsystem::GuestDesync(const FString& Detail)

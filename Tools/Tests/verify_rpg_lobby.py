@@ -156,9 +156,11 @@ def verify(args):
         host.wait_for(f"{PROBE} role=host open ok=1", 240)
 
         fault_args = []
+        if args.transport_drop:
+            fault_args += [f"-RpgNetFrameDrop={args.framerop}", f"-RpgNetFrameDropEvery={args.frame_drop_every}"]
         if args.fault:
-            fault_args = [f"-RpgNetDrop={args.drop}", f"-RpgNetStall={args.stall}",
-                          f"-RpgNetStallAt={args.stall_at}"]
+            fault_args += [f"-RpgNetDrop={args.drop}", f"-RpgNetStall={args.stall}",
+                           f"-RpgNetStallAt={args.stall_at}"]
         guest, handle, guest_args = launch(editor, project, "guest", f"127.0.0.1:{port}", output,
                                            ["-RpgNet=join", "-RpgPlayer=guest", "-RpgLobbyProbe=1", *fault_args])
         processes.append(guest)
@@ -171,6 +173,11 @@ def verify(args):
         # The guest now simulates too: it loads the host's document, applies the host's frames and reports a hash
         # per frame, so its own frame counter has to move.
         guest.wait_for(f"{PROBE} role=guest frame=", 240)
+        if args.transport_drop:
+            # Loss plus retransmission is a sequence, not a snapshot: wait for the hole, then for the room to close it.
+            guest.wait_for("frame dropped in transit", 120)
+            guest.wait_for("RECOVERED frame", 120)
+            time.sleep(1.0)
         if args.fault:
             # The fault window is armed at frame 20 and lasts 0.75 s: the run has to wait for it to happen and to
             # end before it can claim anything about gaps, stalls or recovery.
@@ -289,6 +296,18 @@ def verify(args):
                   f"gaps={last_gaps} stalls={last_stalls}")
             check("fault_run_logged_the_armed_switch", f"faultdrop={args.drop:.1f}%" in guest_text,
                   f"faultdrop={args.drop:.1f}%")
+        if args.transport_drop:
+            dropped = "frame dropped in transit" in guest_text
+            requested = "resent" in host_text or "resent" in guest_text
+            recovered = "RECOVERED frame" in guest_text
+            check("transport_really_dropped_a_frame", dropped, f"dropped_marker={dropped}")
+            check("host_resent_the_missing_frames", requested, f"resend_marker={requested}")
+            check("guest_recovered_the_hole", recovered, f"recovered_marker={recovered}")
+            check("retransmission_kept_the_guest_in_sync",
+                  "gap abandoned" not in guest_text and "desync: " not in guest_text,
+                  "no abandoned gap and no desync")
+            resent_lines = re.findall(r"resent (\d+) frame", host_text)
+            check("host_resent_at_least_one_frame", bool(resent_lines), f"resent_lines={len(resent_lines)}")
         check("no_desync_was_reported", "desync: " not in host_text and "desync: " not in guest_text,
               "the host compares every guest frame hash")
 
@@ -299,6 +318,8 @@ def verify(args):
             "port": port,
             "seats": args.seats,
             "fault": bool(args.fault),
+            "frame_drop": args.framerop if args.transport_drop else 0.0,
+            "transport_drop": bool(args.transport_drop),
             "duration_seconds": round(time.monotonic() - started, 1),
             "host_snapshot": host_sig,
             "guest_snapshot": guest_sig,
@@ -335,6 +356,12 @@ def main():
     parser.add_argument("--drop", type=float, default=25.0, help="drop percent for --fault")
     parser.add_argument("--stall", type=float, default=0.75, help="stall seconds for --fault")
     parser.add_argument("--stall-at", type=int, default=20, help="frame index the stall begins at")
+    parser.add_argument("--transport-drop", action="store_true",
+                        help="drop committed frames in transit and let the room recover by retransmission")
+    parser.add_argument("--framerop", type=float, default=0.0,
+                        help="random percent of frame loss for --transport-drop")
+    parser.add_argument("--frame-drop-every", type=int, default=5,
+                        help="also drop every Nth committed frame, so the hole is guaranteed")
     args = parser.parse_args()
     engine = Path(args.engine)
     args.editor = str(engine / "Engine/Binaries/Win64/UnrealEditor-Cmd.exe")

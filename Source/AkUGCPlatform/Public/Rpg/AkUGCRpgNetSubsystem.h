@@ -4,6 +4,7 @@
 #include "Subsystems/WorldSubsystem.h"
 #include "Rpg/AkUGCRpgLobby.h"
 #include "Rpg/AkUGCRpgNetFault.h"
+#include "Rpg/AkUGCRpgNetResend.h"
 #include "Rpg/AkUGCRpgNet.h"
 #include "Rpg/AkUGCRpgNetRoom.h"
 #include "Rpg/AkUGCRpgReplay.h"
@@ -127,6 +128,16 @@ public:
     bool HostLobbyIntent(const FString& Op, const FString& Arg, FName Actor, FString& OutMessage);
     /** Host: the only path from a started lobby to frame 0; configures the relay with the lobby's seat order. */
     bool StartMatchFromLobby(FString& OutMessage);
+    /**
+     * Host: re-sends frames [From..To] out of the ring it keeps, so a guest that lost one can close the hole itself.
+     * Answering is bounded (MaxPerResend) because a peer that is far behind needs a timeout, not a history lesson.
+     */
+    bool HostResendFrames(AAkUGCRpgPlayerController* PC, int32 From, int32 To, FString& OutMessage);
+    /** Frames the host still holds for resending; 0 on a guest. */
+    UFUNCTION(BlueprintPure, Category = "UGC|RPG|Net")
+    int32 GetHistoricFrames() const { return History.Num(); }
+    int32 GetResentFrames() const { return ResentFrames; }
+    int32 GetResendRequests() const { return ResendRequests; }
     /** Guest: the host's snapshot; the guest never mutates it, it only reads its own row out of it. */
     void GuestLobbyState(const FString& Json);
     /** Host: an intent that arrived over the wire, always answered for the sender's own seat. */
@@ -192,6 +203,21 @@ private:
     /** Last interpolation state the probe reported, so only real transitions are logged. */
     int32 LastProbeInterpState = -1;
     FAkUGCRpgNetFaultInjector FaultInjector;
+    /** Host: the last broadcasts, so a lost frame can be answered instead of desyncing the room. */
+    FAkUGCRpgFrameHistory History;
+    /** Guest: when to ask again for a hole, and when to give up on it. */
+    FAkUGCRpgFrameResendPolicy ResendPolicy;
+    double TransportDropPercent = 0.0;
+    bool bTransportDropConfigured = false;
+    FRandomStream TransportRandom;
+    /** Deterministic every-Nth-frame loss for acceptance runs; 0 disables it. */
+    int32 TransportDropEvery = 0;
+    int32 TransportSeen = 0;
+    int32 TransportDropped = 0;
+    int32 ResentFrames = 0;
+    int32 ResendRequests = 0;
+    /** Set while the guest is inside a hole it has asked about, so recovery can be reported exactly once. */
+    int32 RecoveringFrame = INDEX_NONE;
     bool bFaultConfigured = false;
     bool bFaultStallArmed = false;
     double FaultStallSeconds = 0.0;
