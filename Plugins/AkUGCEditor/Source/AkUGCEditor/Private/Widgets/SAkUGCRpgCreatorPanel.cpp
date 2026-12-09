@@ -44,6 +44,8 @@ namespace AkUGCRpgPanelPrivate
     }
     const TArray<FString> Arithmetic={TEXT("无运算"),TEXT("加 +"),TEXT("减 -"),TEXT("乘 ×"),TEXT("除 ÷"),TEXT("取余 %"),TEXT("取较小"),TEXT("取较大")};
     const TArray<FString> Factions={TEXT("友方"),TEXT("敌方"),TEXT("中立")};
+    const TArray<FString> TerrainKinds={TEXT("草地"),TEXT("泥土"),TEXT("水面"),TEXT("岩石")};
+    const TArray<FString> DoodadKinds={TEXT("树"),TEXT("岩石"),TEXT("栅栏"),TEXT("木箱"),TEXT("图腾")};
     template<class T> TArray<FName> Ids(const TArray<T>& List)
     { TArray<FName> Out;for(const auto& E:List){Out.Add(E.Id);}return Out; }
     bool IsUnitAction(EAkUGCRpgActionType Type)
@@ -102,12 +104,14 @@ void SAkUGCRpgCreatorPanel::Construct(const FArguments&,UAkUGCRpgCreatorSubsyste
             +SHorizontalBox::Slot().AutoWidth().Padding(2)[SNew(SButton).Text(FText::FromString(TEXT("世界与变量"))).OnClicked_Lambda([this](){SectionSwitcher->SetActiveWidgetIndex(1);return FReply::Handled();})]
             +SHorizontalBox::Slot().AutoWidth().Padding(2)[SNew(SButton).Text(FText::FromString(TEXT("触发器机制"))).OnClicked_Lambda([this](){SectionSwitcher->SetActiveWidgetIndex(2);return FReply::Handled();})]
             +SHorizontalBox::Slot().AutoWidth().Padding(2)[SNew(SButton).Text(FText::FromString(TEXT("任务与目标"))).OnClicked_Lambda([this](){SectionSwitcher->SetActiveWidgetIndex(3);return FReply::Handled();})]
+            +SHorizontalBox::Slot().AutoWidth().Padding(2)[SNew(SButton).Text(FText::FromString(TEXT("地形与装饰物"))).OnClicked_Lambda([this](){SectionSwitcher->SetActiveWidgetIndex(4);return FReply::Handled();})]
         ]
         +SVerticalBox::Slot().AutoHeight().Padding(8)[SAssignNew(SectionSwitcher,SWidgetSwitcher)
             +SWidgetSwitcher::Slot()[SAssignNew(UnitsBox,SVerticalBox)]
             +SWidgetSwitcher::Slot()[SAssignNew(WorldBox,SVerticalBox)]
             +SWidgetSwitcher::Slot()[SAssignNew(TriggersBox,SVerticalBox)]
             +SWidgetSwitcher::Slot()[SAssignNew(QuestBox,SVerticalBox)]
+            +SWidgetSwitcher::Slot()[SAssignNew(TerrainBox,SVerticalBox)]
         ]
         +SVerticalBox::Slot().AutoHeight().Padding(8)[SNew(SExpandableArea).InitiallyCollapsed(true)
             .HeaderContent()[SNew(STextBlock).Text(FText::FromString(TEXT("高级JSON（可选，不是必需的创作入口）")))]
@@ -115,7 +119,7 @@ void SAkUGCRpgCreatorPanel::Construct(const FArguments&,UAkUGCRpgCreatorSubsyste
                 +SVerticalBox::Slot().AutoHeight()[SAssignNew(JsonBox,SMultiLineEditableTextBox)]
                 +SVerticalBox::Slot().AutoHeight()[SNew(SButton).Text(FText::FromString(TEXT("校验并应用JSON（一次撤销）"))).OnClicked_Lambda([this](){FString E;Status=Subsystem->ApplyDocumentJson(JsonBox->GetText().ToString(),E)?TEXT("已应用JSON。"):E;return FReply::Handled();})]
             ]]
-        +SVerticalBox::Slot().AutoHeight().Padding(8)[SNew(STextBlock).AutoWrapText(true).Text(FText::FromString(TEXT("试玩：/Game/Maps/RPG_CreatorDemo。保存后重新Play读取文档。I交互；点击地面移动；近距离空格攻击；Enter重置。数字键1-4施放英雄技能，5-0使用物品栏。命令行-RpgExample=BountyHunt、TotemTrial、GnollRaid、ArcaneSkirmish、LootRun或QuestRun试玩示例。已支持表达式、控制流、函数触发器、创建单位、单位命令、警戒AI、技能与Buff、物品栏/装备/掉落、任务与任务日志；寻路避障、地形编辑及公开Mod发布仍待建设。")))]
+        +SVerticalBox::Slot().AutoHeight().Padding(8)[SNew(STextBlock).AutoWrapText(true).Text(FText::FromString(TEXT("试玩：/Game/Maps/RPG_CreatorDemo。保存后重新Play读取文档。I交互；点击地面移动；近距离空格攻击；Enter重置。数字键1-4施放英雄技能，5-0使用物品栏。命令行-RpgExample=BountyHunt、TotemTrial、GnollRaid、ArcaneSkirmish、LootRun、QuestRun或TerrainRun试玩示例。已支持表达式、控制流、函数触发器、创建单位、单位命令、警戒AI、技能与Buff、物品栏/装备/掉落、任务与任务日志、地形块与装饰物（含2D阻挡与沿墙绕行）；高度图刷子、纹理刷子、真实A*寻路及公开Mod发布仍待建设。")))]
     ]];
     if(Subsystem.IsValid()&&!Subsystem->HasProject())
     {FString E;if(!Subsystem->LoadProject(UAkUGCRpgCreatorSubsystem::DefaultPath(),E)){Subsystem->NewExample(E);}}
@@ -137,7 +141,7 @@ void SAkUGCRpgCreatorPanel::Mutate(TFunction<void(FAkUGCRpgDocument&)> Edit)
 void SAkUGCRpgCreatorPanel::Refresh()
 {
     if(!Subsystem.IsValid()){Status=TEXT("作者子系统不可用。");return;}
-    Revision=Subsystem->GetRevision();BuildUnits();BuildWorld();BuildTriggers();BuildQuests();
+    Revision=Subsystem->GetRevision();BuildUnits();BuildWorld();BuildTriggers();BuildQuests();BuildTerrain();
     if(JsonBox){JsonBox->SetText(FText::FromString(Subsystem->ExportDocumentJson()));}
 }
 TSharedRef<SWidget> SAkUGCRpgCreatorPanel::Choice(const FString& Label,const TArray<FString>& Options,TFunction<void(int32)> Select)
@@ -419,8 +423,54 @@ void SAkUGCRpgCreatorPanel::BuildWorld()
         B->AddSlot().AutoHeight()[NumberField(TEXT("整数初始值"),V.InitialValue,-1000000,1000000,[this,Id](double Value){Mutate([&](auto& X){for(auto& U:X.Variables){if(U.Id==Id){U.InitialValue=static_cast<int32>(Value);}}});})];
     }
 }
-TArray<FName> SAkUGCRpgCreatorPanel::EventReferences(EAkUGCRpgEventType Type) const
+void SAkUGCRpgCreatorPanel::BuildTerrain()
 {
+    using namespace AkUGCRpgPanelPrivate;TerrainBox->ClearChildren();const auto D=Subsystem->GetDocument();
+    TerrainBox->AddSlot().AutoHeight().Padding(4)[SNew(STextBlock).AutoWrapText(true).Text(FText::FromString(
+        TEXT("地形块的 Z 是顶面高度，块体向下延伸厚度；勾选阻挡的平台和装饰物会挡住单位直线移动（水平 2D 判定，单位沿墙绕行）。几何体由引擎基础体按类型预设材质生成，文档里只保存类型，不保存资产路径。")))];
+
+    TerrainBox->AddSlot().AutoHeight()[AddButton(EAkUGCRpgAuthorElement::Terrain,TEXT("新增地形块"))];
+    for(const auto& T:D.Terrain)
+    {
+        const FName Id=T.Id;TSharedPtr<SVerticalBox> B;
+        TerrainBox->AddSlot().AutoHeight().Padding(3)[SNew(SExpandableArea).InitiallyCollapsed(!ExpandedElements.Contains(Id))
+            .OnAreaExpansionChanged_Lambda([this,Id](bool Open){if(Open){ExpandedElements.Add(Id);}else{ExpandedElements.Remove(Id);}})
+            .HeaderContent()[SNew(STextBlock).Text(FText::FromString(TEXT("地形块 · ")+Id.ToString()))].BodyContent()[SAssignNew(B,SVerticalBox)]];
+        const auto Edit=[this,Id](TFunction<void(FAkUGCRpgTerrainPatch&)> Change){Mutate([&](auto& X){for(auto& U:X.Terrain){if(U.Id==Id){Change(U);}}});};
+        B->AddSlot().AutoHeight()[Identity(EAkUGCRpgAuthorElement::Terrain,Id)];
+        B->AddSlot().AutoHeight()[Choice(TEXT("类型：")+TerrainKinds[static_cast<uint8>(T.Kind)],TerrainKinds,[Edit](int32 V){Edit([V](auto& E){E.Kind=static_cast<EAkUGCRpgTerrainKind>(V);});})];
+        for(int32 Axis=0;Axis<2;++Axis)
+        { B->AddSlot().AutoHeight()[NumberField(FString::Printf(TEXT("中心 %c（厘米）"),TEXT('X')+Axis),T.Center[Axis],-AkUGCRpgLimits::MaxTerrainHalfExtent,AkUGCRpgLimits::MaxTerrainHalfExtent,[Edit,Axis](double V){Edit([V,Axis](auto& E){E.Center[Axis]=V;});})]; }
+        B->AddSlot().AutoHeight()[NumberField(TEXT("顶面高度 Z（厘米）"),T.Center.Z,-AkUGCRpgLimits::MaxTerrainHeight,AkUGCRpgLimits::MaxTerrainHeight,[Edit](double V){Edit([V](auto& E){E.Center.Z=V;});})];
+        for(int32 Axis=0;Axis<2;++Axis)
+        { B->AddSlot().AutoHeight()[NumberField(FString::Printf(TEXT("半宽 %c（厘米）"),TEXT('X')+Axis),T.Extent[Axis],AkUGCRpgLimits::MinTerrainHalfExtent,AkUGCRpgLimits::MaxTerrainHalfExtent,[Edit,Axis](double V){Edit([V,Axis](auto& E){E.Extent[Axis]=V;});})]; }
+        B->AddSlot().AutoHeight()[NumberField(TEXT("厚度（厘米）"),T.Extent.Z,AkUGCRpgLimits::MinTerrainThickness,AkUGCRpgLimits::MaxTerrainThickness,[Edit](double V){Edit([V](auto& E){E.Extent.Z=V;});})];
+        B->AddSlot().AutoHeight()[SNew(SCheckBox).IsChecked(T.bBlocking?ECheckBoxState::Checked:ECheckBoxState::Unchecked)
+            .OnCheckStateChanged_Lambda([Edit](ECheckBoxState S){Edit([S](auto& E){E.bBlocking=S==ECheckBoxState::Checked;});})
+            [SNew(STextBlock).Text(FText::FromString(TEXT("阻挡通行（悬崖/水面）")))]];
+    }
+
+    TerrainBox->AddSlot().AutoHeight()[AddButton(EAkUGCRpgAuthorElement::Doodad,TEXT("新增装饰物"))];
+    for(const auto& P:D.Doodads)
+    {
+        const FName Id=P.Id;TSharedPtr<SVerticalBox> B;
+        TerrainBox->AddSlot().AutoHeight().Padding(3)[SNew(SExpandableArea).InitiallyCollapsed(!ExpandedElements.Contains(Id))
+            .OnAreaExpansionChanged_Lambda([this,Id](bool Open){if(Open){ExpandedElements.Add(Id);}else{ExpandedElements.Remove(Id);}})
+            .HeaderContent()[SNew(STextBlock).Text(FText::FromString(DoodadKinds[static_cast<uint8>(P.Kind)]+TEXT(" · ")+Id.ToString()))].BodyContent()[SAssignNew(B,SVerticalBox)]];
+        const auto Edit=[this,Id](TFunction<void(FAkUGCRpgDoodadDefinition&)> Change){Mutate([&](auto& X){for(auto& U:X.Doodads){if(U.Id==Id){Change(U);}}});};
+        B->AddSlot().AutoHeight()[Identity(EAkUGCRpgAuthorElement::Doodad,Id)];
+        B->AddSlot().AutoHeight()[Choice(TEXT("类型：")+DoodadKinds[static_cast<uint8>(P.Kind)],DoodadKinds,[Edit](int32 V){Edit([V](auto& E){E.Kind=static_cast<EAkUGCRpgDoodadKind>(V);});})];
+        for(int32 Axis=0;Axis<3;++Axis)
+        { B->AddSlot().AutoHeight()[NumberField(FString::Printf(TEXT("位置 %c（厘米）"),TEXT('X')+Axis),P.Location[Axis],
+            Axis==2?-AkUGCRpgLimits::MaxDoodadHeight:-5000.0,Axis==2?AkUGCRpgLimits::MaxDoodadHeight:5000.0,[Edit,Axis](double V){Edit([V,Axis](auto& E){E.Location[Axis]=V;});})]; }
+        B->AddSlot().AutoHeight()[NumberField(TEXT("朝向（度）"),P.Yaw,-180,180,[Edit](double V){Edit([V](auto& E){E.Yaw=V;});})];
+        B->AddSlot().AutoHeight()[NumberField(TEXT("缩放"),P.Scale,AkUGCRpgLimits::MinDoodadScale,AkUGCRpgLimits::MaxDoodadScale,[Edit](double V){Edit([V](auto& E){E.Scale=V;});})];
+        B->AddSlot().AutoHeight()[SNew(SCheckBox).IsChecked(P.bBlocking?ECheckBoxState::Checked:ECheckBoxState::Unchecked)
+            .OnCheckStateChanged_Lambda([Edit](ECheckBoxState S){Edit([S](auto& E){E.bBlocking=S==ECheckBoxState::Checked;});})
+            [SNew(STextBlock).Text(FText::FromString(TEXT("阻挡通行")))]];
+    }
+}
+TArray<FName> SAkUGCRpgCreatorPanel::EventReferences(EAkUGCRpgEventType Type) const{
     using namespace AkUGCRpgPanelPrivate;const auto& D=Subsystem->GetDocument();
     switch(Type){case EAkUGCRpgEventType::Interact:return Ids(D.Entities);case EAkUGCRpgEventType::UnitKilled:return Ids(D.Units);case EAkUGCRpgEventType::RegionEnter:return Ids(D.Regions);
         case EAkUGCRpgEventType::AbilityCast:return Ids(D.Abilities);case EAkUGCRpgEventType::ItemPickedUp:return Ids(D.Items);

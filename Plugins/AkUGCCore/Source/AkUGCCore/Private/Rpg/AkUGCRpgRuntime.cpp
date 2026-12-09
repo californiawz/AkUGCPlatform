@@ -1118,6 +1118,11 @@ bool FAkUGCRpgRuntime::Move(FName EntityId, FVector Location, FString* Error)
     FAkUGCRpgSnapshot Candidate = Snapshot;
     const auto* Moving = Unit(Candidate, EntityId);
     if (!Moving || !Moving->bAlive) { return Fail(Error, TEXT("RPG move requires a live registered entity.")); }
+    // Blocking is 2D; a unit already standing inside an obstacle may still step out of it below.
+    if (AkUGCRpgIsBlockedAt(Document, Location) && !AkUGCRpgIsBlockedAt(Document, Moving->Location))
+    {
+        return Fail(Error, TEXT("RPG move destination is blocked by terrain or a doodad."));
+    }
     int32 Budget = 0; // Shared by ALL enter events caused by this atomic Move.
     if (!Relocate(Candidate, EntityId, Location, Budget, Error)) { return false; }
     Snapshot = MoveTemp(Candidate);
@@ -1265,6 +1270,15 @@ bool FAkUGCRpgRuntime::Simulate(FAkUGCRpgSnapshot& State, double DeltaSeconds, i
         }
         const FName Id = U.Id;
         if (!ValidLocation(Next)) { return Fail(Error, TEXT("RPG unit simulation left the spatial budget.")); }
+        // 2D obstacles stop the straight step; axis-aligned sliding keeps moving units rounding corners.
+        if (!AkUGCRpgIsBlockedAt(Document, U.Location) && AkUGCRpgIsBlockedAt(Document, Next))
+        {
+            const FVector SlideX(Next.X, U.Location.Y, U.Location.Z);
+            const FVector SlideY(U.Location.X, Next.Y, U.Location.Z);
+            if (!AkUGCRpgIsBlockedAt(Document, SlideX)) { Next = SlideX; }
+            else if (!AkUGCRpgIsBlockedAt(Document, SlideY)) { Next = SlideY; }
+            else { continue; }
+        }
         if (!Relocate(State, Id, Next, Budget, Error)) { return false; }
     }
     // Corpses of created units decay; document units stay so they can be revived and referenced.

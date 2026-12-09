@@ -19,6 +19,7 @@ private:
     void BuildWorld();
     void BuildTriggers();
     void BuildQuests();
+    void BuildTerrain();
     void Mutate(TFunction<void(FAkUGCRpgDocument&)> Edit);
     TSharedRef<SWidget> Choice(const FString& Label,const TArray<FString>& Options,TFunction<void(int32)> Select);
     TSharedRef<SWidget> Reference(FName Value,const TArray<FName>& Ids,TFunction<void(FName)> Select);
@@ -37,7 +38,7 @@ private:
     TArray<FName> EventReferences(EAkUGCRpgEventType Type) const;
     void SetEvent(FName Id,EAkUGCRpgEventType Type);
     TWeakObjectPtr<UAkUGCRpgCreatorSubsystem> Subsystem;
-    TSharedPtr<SVerticalBox> UnitsBox,WorldBox,TriggersBox,QuestBox;
+    TSharedPtr<SVerticalBox> UnitsBox,WorldBox,TriggersBox,QuestBox,TerrainBox;
     TSharedPtr<class SWidgetSwitcher> SectionSwitcher;
     TSet<FName> ExpandedElements;
     TSet<FName> CollapsedTriggers;

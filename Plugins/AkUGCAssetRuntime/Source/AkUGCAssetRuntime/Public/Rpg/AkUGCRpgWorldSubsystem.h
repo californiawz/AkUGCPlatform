@@ -64,6 +64,13 @@ protected:
     virtual bool DoesSupportWorldType(EWorldType::Type WorldType) const override;
 private:
     void RebuildVisuals();
+    /** Spawns authored terrain platforms and doodads into Environment (engine primitives, preset materials). */
+    void RebuildGeometry();
+    /** Highest authored terrain top under a 2D point (0 when there is no platform); units stand on it. */
+    double GroundHeightAt(const FVector& Location) const;
+    /** Spawns one static-mesh part under a prop actor; unregistered parts go with their owner. */
+    class UStaticMeshComponent* AddPart(AActor* Owner, const TCHAR* MeshPath, const TCHAR* MaterialPath,
+        const FVector& RelativeLocation, const FVector& Scale, const FRotator& Rotation);
     /** Creates actors for snapshot units that lack one (including runtime-created units) and removes stale ones. */
     void UpdateVisuals();
     AActor* SpawnVisual(const FAkUGCRpgUnitState& Unit);

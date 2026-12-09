@@ -6,7 +6,7 @@
 UENUM(BlueprintType)
 enum class EAkUGCRpgAuthorElement : uint8
 {
-    Unit, Item, Entity, Region, Variable, Trigger, Ability, Buff, Quest
+    Unit, Item, Entity, Region, Variable, Trigger, Ability, Buff, Quest, Terrain, Doodad
 };
 
 /** Authoring state is separate from RPG runtime state. */

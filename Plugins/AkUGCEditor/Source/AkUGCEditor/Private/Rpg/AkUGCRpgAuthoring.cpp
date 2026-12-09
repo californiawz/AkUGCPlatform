@@ -7,7 +7,7 @@ namespace AkUGCRpgAuthoringPrivate
     {
         const auto Contains=[Id](const auto& List){return List.ContainsByPredicate([Id](const auto& E){return E.Id==Id;});};
         if(Contains(D.Units)||Contains(D.Items)||Contains(D.Entities)||Contains(D.Regions)||Contains(D.Variables)||Contains(D.Triggers)
-            ||Contains(D.Abilities)||Contains(D.Buffs)||Contains(D.Quests)){return true;}
+            ||Contains(D.Abilities)||Contains(D.Buffs)||Contains(D.Quests)||Contains(D.Terrain)||Contains(D.Doodads)){return true;}
         for(const auto& Quest:D.Quests)
         {for(const auto& Objective:Quest.Objectives){if(Objective.Id==Id){return true;}}}
         return false;
@@ -147,6 +147,11 @@ bool UAkUGCRpgCreatorSubsystem::AddElement(EAkUGCRpgAuthorElement Kind,FName& Ou
         FAkUGCRpgObjectiveDefinition Goal;Goal.Id=NewId(D,TEXT("goal"));Goal.Text=TEXT("新目标");
         if(Goal.Id.IsNone()){return Fail(Error,TEXT("无法创建任务目标的标识。"));}
         D.Quests.Last().Objectives.Add(Goal);break;}
+    case EAkUGCRpgAuthorElement::Terrain:{
+        // A new patch is a 10m square platform whose top sits at 50cm above the floor.
+        FAkUGCRpgTerrainPatch E;Id=NewId(D,TEXT("terrain"));E.Id=Id;E.Center=FVector(0,0,50);E.Extent=FVector(500,500,50);D.Terrain.Add(E);break;}
+    case EAkUGCRpgAuthorElement::Doodad:{
+        FAkUGCRpgDoodadDefinition E;Id=NewId(D,TEXT("doodad"));E.Id=Id;D.Doodads.Add(E);break;}
     default:return Fail(Error,TEXT("不支持的元素类型。"));
     }
     if(!ApplyDocument(D,Error)){return false;}OutId=Id;return true;
@@ -172,8 +177,7 @@ bool UAkUGCRpgCreatorSubsystem::DuplicateElement(EAkUGCRpgAuthorElement Kind,FNa
     case EAkUGCRpgAuthorElement::Ability:Found=Copy(D.Abilities);break;
     case EAkUGCRpgAuthorElement::Buff:Found=Copy(D.Buffs);break;
     case EAkUGCRpgAuthorElement::Quest:{
-        const auto* Source=D.Quests.FindByPredicate([Id](const auto& V){return V.Id==Id;});
-        if(Source)
+        const auto* Source=D.Quests.FindByPredicate([Id](const auto& V){return V.Id==Id;});        if(Source)
         {
             auto Clone=*Source;Clone.Id=New;
             // Objective ids are global, so a copy must mint fresh ones instead of sharing the source goals.
@@ -189,6 +193,8 @@ bool UAkUGCRpgCreatorSubsystem::DuplicateElement(EAkUGCRpgAuthorElement Kind,FNa
             D.Quests.Add(Clone);Found=true;
         }
         break;}
+    case EAkUGCRpgAuthorElement::Terrain:Found=Copy(D.Terrain);break;
+    case EAkUGCRpgAuthorElement::Doodad:Found=Copy(D.Doodads);break;
     default:break;
     }
     if(!Found){return Fail(Error,TEXT("找不到要复制的元素。"));}
@@ -213,6 +219,8 @@ bool UAkUGCRpgCreatorSubsystem::DeleteElement(EAkUGCRpgAuthorElement Kind,FName 
     case EAkUGCRpgAuthorElement::Ability:Found=Remove(D.Abilities);break;
     case EAkUGCRpgAuthorElement::Buff:Found=Remove(D.Buffs);break;
     case EAkUGCRpgAuthorElement::Quest:Found=Remove(D.Quests);break;
+    case EAkUGCRpgAuthorElement::Terrain:Found=Remove(D.Terrain);break;
+    case EAkUGCRpgAuthorElement::Doodad:Found=Remove(D.Doodads);break;
     default:break;
     }
     if(!Found){return Fail(Error,TEXT("找不到要删除的元素。"));}
@@ -230,7 +238,7 @@ bool UAkUGCRpgCreatorSubsystem::RenameIdentifier(FName Id,FName NewId,FString& E
     auto D=Document;
     const auto Rename=[Id,NewId](auto& List){for(auto& E:List){if(E.Id==Id){E.Id=NewId;}}};
     Rename(D.Units);Rename(D.Items);Rename(D.Entities);Rename(D.Regions);Rename(D.Variables);Rename(D.Triggers);
-    Rename(D.Abilities);Rename(D.Buffs);Rename(D.Quests);
+    Rename(D.Abilities);Rename(D.Buffs);Rename(D.Quests);Rename(D.Terrain);Rename(D.Doodads);
     for(auto& Quest:D.Quests)
     {
         for(auto& Objective:Quest.Objectives)

@@ -55,6 +55,20 @@ namespace AkUGCRpgLimits
     inline constexpr int32 MaxQuests = 32;
     inline constexpr int32 MaxObjectivesPerQuest = 8;
     inline constexpr int32 MaxObjectiveRequired = 999;
+    /** Authored terrain patches (rectangular height platforms) and decorative doodads. */
+    inline constexpr int32 MaxTerrainPatches = 64;
+    inline constexpr int32 MaxDoodads = 128;
+    /** Half extents of one patch in centimetres; the top surface sits at Center.Z. */
+    inline constexpr double MinTerrainHalfExtent = 50.0;
+    inline constexpr double MaxTerrainHalfExtent = 20000.0;
+    /** Patch thickness (Extent.Z) and the height band of its top surface. */
+    inline constexpr double MinTerrainThickness = 5.0;
+    inline constexpr double MaxTerrainThickness = 2000.0;
+    inline constexpr double MaxTerrainHeight = 5000.0;
+    /** Doodad placement offset and uniform scale. */
+    inline constexpr double MaxDoodadHeight = 5000.0;
+    inline constexpr double MinDoodadScale = 0.25;
+    inline constexpr double MaxDoodadScale = 4.0;
 }
 
 UENUM(BlueprintType)
@@ -106,6 +120,27 @@ enum class EAkUGCRpgFaction : uint8
     Friendly,
     Hostile,
     Neutral
+};
+
+/** Surface preset of a terrain patch; the底座 picks the material, authors never name assets. */
+UENUM(BlueprintType)
+enum class EAkUGCRpgTerrainKind : uint8
+{
+    Grass,
+    Dirt,
+    Water,
+    Stone
+};
+
+/** Doodad prop preset; every kind maps to a fixed built-in shape so no asset paths enter the document. */
+UENUM(BlueprintType)
+enum class EAkUGCRpgDoodadKind : uint8
+{
+    Tree,
+    Rock,
+    Fence,
+    Crate,
+    Totem
 };
 
 UENUM(BlueprintType)
@@ -485,6 +520,50 @@ struct AKUGCCORE_API FAkUGCRpgRegionDefinition
     FVector Extent = FVector(100.0);
 };
 
+/** Axis-aligned rectangular platform. Center.Z is the walkable top surface; the block hangs below it by Extent.Z.
+ * Blocking patches stop unit movement in 2D, like a cliff or a wall; non-blocking ones are pure decoration.
+ */
+USTRUCT(BlueprintType)
+struct AKUGCCORE_API FAkUGCRpgTerrainPatch
+{
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FName Id;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FVector Center = FVector::ZeroVector;
+    /** Half extents; X/Y are the footprint and Z is the thickness below Center.Z. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FVector Extent = FVector(500.0, 500.0, 20.0);
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    EAkUGCRpgTerrainKind Kind = EAkUGCRpgTerrainKind::Grass;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    bool bBlocking = false;
+};
+
+/** Decorative prop. Location.Z is the ground height it stands on; it never changes unit height. */
+USTRUCT(BlueprintType)
+struct AKUGCCORE_API FAkUGCRpgDoodadDefinition
+{
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FName Id;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    EAkUGCRpgDoodadKind Kind = EAkUGCRpgDoodadKind::Tree;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FVector Location = FVector::ZeroVector;
+    /** Degrees around Z; canonical form omits 0. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    double Yaw = 0.0;
+    /** Uniform scale in 0.25..4; canonical form omits 1. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    double Scale = 1.0;
+    /** Radius that the prop blocks unit movement with (see AkUGCRpgDoodadBlockingRadius). */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    bool bBlocking = true;
+};
+
 USTRUCT(BlueprintType)
 struct AKUGCCORE_API FAkUGCRpgVariableDefinition
 {
@@ -603,7 +682,27 @@ struct AKUGCCORE_API FAkUGCRpgDocument
     /** Optional, written only when non-empty: the quest log offered to players. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
     TArray<FAkUGCRpgQuestDefinition> Quests;
+    /** Optional, written only when non-empty: authored height platforms. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    TArray<FAkUGCRpgTerrainPatch> Terrain;
+    /** Optional, written only when non-empty: authored decorative props. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    TArray<FAkUGCRpgDoodadDefinition> Doodads;
 };
+
+/** Movement-blocking radius (cm) of a doodad kind at scale 1; 0 when the kind never blocks. */
+AKUGCCORE_API double AkUGCRpgDoodadBlockingRadius(EAkUGCRpgDoodadKind Kind);
+
+/** True when authored terrain or a doodad blocks movement at Location (blocking is purely 2D, like a cliff).
+ * OutObstacle receives the blocking patch/doodad ID. Cheap enough to call per simulated unit step.
+ */
+AKUGCCORE_API bool AkUGCRpgIsBlockedAt(const FAkUGCRpgDocument& Document, FVector Location, FName* OutObstacle = nullptr);
+
+/** True when Document has authored geometry at all (patches or doodads). */
+inline bool AkUGCRpgHasGeometry(const FAkUGCRpgDocument& Document)
+{
+    return !Document.Terrain.IsEmpty() || !Document.Doodads.IsEmpty();
+}
 
 /** Strict lower-camel-case JSON, exact enum strings, required fields, no aliases or extensions.
  * All IDs are globally unique (FName/case-insensitive), non-None ASCII identifiers.

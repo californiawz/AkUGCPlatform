@@ -243,6 +243,35 @@ void UAkUGCRpgWorldSubsystem::Tick(float DeltaTime)
     UpdateVisuals();
 }
 
+double UAkUGCRpgWorldSubsystem::GroundHeightAt(const FVector& Location) const
+{
+    double Height = 0.0;
+    for (const FAkUGCRpgTerrainPatch& Patch : Runtime.GetDocument().Terrain)
+    {
+        if (FMath::Abs(Location.X - Patch.Center.X) <= Patch.Extent.X
+            && FMath::Abs(Location.Y - Patch.Center.Y) <= Patch.Extent.Y)
+        {
+            Height = FMath::Max(Height, Patch.Center.Z);
+        }
+    }
+    return Height;
+}
+
+UStaticMeshComponent* UAkUGCRpgWorldSubsystem::AddPart(AActor* Owner, const TCHAR* MeshPath, const TCHAR* MaterialPath,
+    const FVector& RelativeLocation, const FVector& Scale, const FRotator& Rotation)
+{
+    if (!Owner) { return nullptr; }
+    auto* Part = NewObject<UStaticMeshComponent>(Owner);
+    Owner->AddInstanceComponent(Part);
+    if (auto* Root = Cast<USceneComponent>(Owner->GetRootComponent())) { Part->SetupAttachment(Root); }
+    Part->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, MeshPath));
+    Part->SetRelativeLocation(RelativeLocation); Part->SetRelativeScale3D(Scale); Part->SetRelativeRotation(Rotation);
+    Part->SetMobility(EComponentMobility::Movable); Part->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+    if (auto* Material = LoadObject<UMaterialInterface>(nullptr, MaterialPath)) { Part->SetMaterial(0, Material); }
+    Part->RegisterComponent();
+    return Part;
+}
+
 void UAkUGCRpgWorldSubsystem::RebuildVisuals()
 {
     if (!GetWorld() || GetWorld()->GetNetMode() == NM_DedicatedServer) { return; }
@@ -256,7 +285,84 @@ void UAkUGCRpgWorldSubsystem::RebuildVisuals()
         C->SetCollisionResponseToAllChannels(ECR_Ignore); C->SetCollisionResponseToChannel(ECC_Visibility,ECR_Block);
         if (Ground) { C->SetMaterial(0,Ground); } Environment.Add(Floor);
     }
+    RebuildGeometry();
     UpdateVisuals();
+}
+
+void UAkUGCRpgWorldSubsystem::RebuildGeometry()
+{
+    // Authored terrain and props are built from engine primitives plus fixed material presets: the document
+    // names a preset, never an asset path, so user projects cannot load arbitrary content.
+    static const TCHAR* const TerrainMaterials[] = {
+        TEXT("/Game/WoWAuthorized/OrcCitadel/M_OrcEarth.M_OrcEarth"),
+        TEXT("/Game/Art/Materials/M_StoneGround.M_StoneGround"),
+        TEXT("/Game/Village/Materials/Inst/MI_River_Water.MI_River_Water"),
+        TEXT("/Game/Art/Materials/M_StoneWall.M_StoneWall") };
+    const FAkUGCRpgDocument& Doc = Runtime.GetDocument();
+    for (const FAkUGCRpgTerrainPatch& Patch : Doc.Terrain)
+    {
+        // Cube is 100cm; scale by the patch size and hang the block below its top surface.
+        const FVector Location(Patch.Center.X, Patch.Center.Y, Patch.Center.Z - Patch.Extent.Z);
+        auto* Actor = GetWorld()->SpawnActor<AStaticMeshActor>(Location, FRotator::ZeroRotator);
+        if (!Actor) { continue; }
+        auto* C = Actor->GetStaticMeshComponent(); C->SetMobility(EComponentMobility::Movable);
+        C->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")));
+        C->SetWorldScale3D(FVector(Patch.Extent.X / 50.0, Patch.Extent.Y / 50.0, Patch.Extent.Z / 50.0));
+        // Collision stays query-only so clicks reach the surface; blocking is decided by the document.
+        C->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+        C->SetCollisionResponseToAllChannels(ECR_Ignore); C->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
+        const uint8 KindIndex = static_cast<uint8>(Patch.Kind);
+        if (auto* M = LoadObject<UMaterialInterface>(nullptr, TerrainMaterials[KindIndex < UE_ARRAY_COUNT(TerrainMaterials) ? KindIndex : 0]))
+        {
+            C->SetMaterial(0, M);
+        }
+        Environment.Add(Actor);
+    }
+    for (const FAkUGCRpgDoodadDefinition& Doodad : Doc.Doodads)
+    {
+        auto* Actor = GetWorld()->SpawnActor<AStaticMeshActor>(Doodad.Location, FRotator(0.0, Doodad.Yaw, 0.0));
+        if (!Actor) { continue; }
+        const float S = static_cast<float>(Doodad.Scale);
+        auto* Root = Actor->GetStaticMeshComponent(); Root->SetMobility(EComponentMobility::Movable);
+        Root->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        switch (Doodad.Kind)
+        {
+        case EAkUGCRpgDoodadKind::Tree:
+            Root->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cylinder.Cylinder")));
+            Root->SetRelativeScale3D(FVector(0.3f * S, 0.3f * S, 2.2f * S)); Root->SetRelativeLocation(FVector(0, 0, 110.0f * S));
+            if (auto* M = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Art/Materials/M_StoneGround.M_StoneGround"))) { Root->SetMaterial(0, M); }
+            AddPart(Actor, TEXT("/Engine/BasicShapes/Cone.Cone"), TEXT("/Game/WoWAuthorized/OrcCitadel/M_OrcEarth.M_OrcEarth"),
+                FVector(0, 0, 260.0f * S), FVector(1.6f * S, 1.6f * S, 2.4f * S), FRotator::ZeroRotator);
+            break;
+        case EAkUGCRpgDoodadKind::Rock:
+            Root->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")));
+            Root->SetRelativeScale3D(FVector(0.9f * S, 0.7f * S, 0.6f * S)); Root->SetRelativeLocation(FVector(0, 0, 25.0f * S));
+            Root->SetRelativeRotation(FRotator(18.0f, 45.0f * Doodad.Yaw / 45.0f, 12.0f));
+            if (auto* M = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Art/Materials/M_StoneWall.M_StoneWall"))) { Root->SetMaterial(0, M); }
+            break;
+        case EAkUGCRpgDoodadKind::Fence:
+            Root->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")));
+            Root->SetRelativeScale3D(FVector(1.6f * S, 0.12f * S, 0.9f * S)); Root->SetRelativeLocation(FVector(0, 0, 45.0f * S));
+            if (auto* M = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Art/Materials/M_StoneGround.M_StoneGround"))) { Root->SetMaterial(0, M); }
+            break;
+        case EAkUGCRpgDoodadKind::Crate:
+            Root->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")));
+            Root->SetRelativeScale3D(FVector(0.6f * S, 0.6f * S, 0.6f * S)); Root->SetRelativeLocation(FVector(0, 0, 30.0f * S));
+            if (auto* M = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Art/Materials/M_StoneGround.M_StoneGround"))) { Root->SetMaterial(0, M); }
+            break;
+        case EAkUGCRpgDoodadKind::Totem:
+            Root->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cylinder.Cylinder")));
+            Root->SetRelativeScale3D(FVector(0.22f * S, 0.22f * S, 1.8f * S)); Root->SetRelativeLocation(FVector(0, 0, 90.0f * S));
+            if (auto* M = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Art/Materials/M_StoneWall.M_StoneWall"))) { Root->SetMaterial(0, M); }
+            AddPart(Actor, TEXT("/Engine/BasicShapes/Sphere.Sphere"), TEXT("/Game/Art/Materials/M_EmissiveFire.M_EmissiveFire"),
+                FVector(0, 0, 200.0f * S), FVector(0.45f * S), FRotator::ZeroRotator);
+            break;
+        default:
+            Actor->Destroy();
+            continue;
+        }
+        Environment.Add(Actor);
+    }
 }
 
 AActor* UAkUGCRpgWorldSubsystem::SpawnVisual(const FAkUGCRpgUnitState& Unit)
@@ -332,7 +438,7 @@ void UAkUGCRpgWorldSubsystem::UpdateVisuals()
         Actor->SetActorHiddenInGame(!Unit.bAlive); Actor->SetActorEnableCollision(Unit.bAlive);
         const FVector Prev = PreviousLocations.FindRef(Unit.Id);
         const FVector Movement = Unit.Location - Prev;
-        Actor->SetActorLocation(Unit.Location + FVector(0,0,90));
+        Actor->SetActorLocation(Unit.Location + FVector(0,0,90 + GroundHeightAt(Unit.Location)));
         if (Movement.SizeSquared2D() > 0.01) { Actor->SetActorRotation(FRotator(0,Movement.Rotation().Yaw,0)); }
         PreviousLocations.Add(Unit.Id,Unit.Location);
     }
@@ -366,6 +472,7 @@ FString UAkUGCRpgWorldSubsystem::PlayerFacing(const FString& RuntimeError)
         { TEXT("precision"), TEXT("游戏时钟异常，本次时间推进已撤销。") },
         { TEXT("overflow"), TEXT("数值溢出，本次操作已撤销。") },
         { TEXT("spatial budget"), TEXT("单位移动超出了地图范围。") },
+        { TEXT("blocked by terrain"), TEXT("前方被地形或装饰物挡住，换个方向。") },
         { TEXT("finite bounded coordinates"), TEXT("目标位置无效。") },
         { TEXT("time advance"), TEXT("时间推进数值无效。") },
         { TEXT("loaded and started"), TEXT("试玩尚未开始。") },

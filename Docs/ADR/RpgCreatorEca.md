@@ -153,4 +153,14 @@
 - 示例 Content/Rpg/Examples/QuestRun.json：老兵发布“清理森林野狼”（击杀 3 只 + 手动回报），回报后奖励毛皮与声望并解锁“追查强盗踪迹”。试玩：-RpgExample=QuestRun。
 - 验证：新增 AkUGC.Core.Rpg.QuestValidation / QuestsAndObjectives / QuestRunExample 三项，覆盖严格编解码、击杀自动推进与截断、手动推进、强制完成与失败、两个新操作数、示例全流程与确定性；AkUGC.Core.Rpg 共 25 项全部通过，AkUGC.Runtime.RpgWorld 与 AkUGC.Editor.RpgCreator 共 10 项全部通过，Tools/Tests/verify_rpg_boundary.py 通过（通用运行时不含任何示例标识）。
 - 补：HUD 任务面板改为先按面板宽度逐字符换行（CJK 友好）再测量宽度，作者写长描述或长目标时文字不再溢出面板与屏幕右缘；仅影响绘制，不改变任何文档语义。Build 通过后在 PIE 截图中确认面板显示「任务：清剿森林野狼（进行中）／老兵洛恩请你肃清森林里的野狼，然后回去向他复命。／击杀森林野狼 2/3／· 向老兵洛恩复命」。
-- 仍未实现（对照 War3 编辑器）：地形/装饰物编辑与地形化寻路、对话框与任务 UI 的玩家自定义布局、数组与局部变量、触发器调试器（单步/观察变量）、多人同步与地图打包分发。
+## 第十一轮：地形与装饰物
+
+- 目标：让地图不再是一块空地面。作者能摆放可站上去的地形块与不可穿越的装饰物，玩家能在地形高度上行走、被石墙与树木挡住并沿墙绕行。仍不引入任何资源路径：地形块与装饰物由引擎基础几何体加固定材质预设拼出，文档只写预设名。
+- 文档层：新增两个可选顶层数组 terrain（≤64）与 doodads（≤128），不写出的旧文档逐字节不变。地形块 FAkUGCRpgTerrainPatch 含 id/center/extent/kind/bBlocking：center.Z 是顶面高度、块体从顶面向下延伸 extent.Z，kind 为 Grass/Dirt/Water/Stone；装饰物 FAkUGCRpgDoodadDefinition 含 id/kind/location/可选 yaw（默认 0）/可选 scale（默认 1）/bBlocking，kind 为 Tree/Rock/Fence/Crate/Totem。严格编码：字段顺序固定、显式默认值被拒绝（yaw=0、scale=1 不得写出）、空数组不写出。预算与范围：地形半长边 50..20000、厚度 5..2000、顶面高度 ≤5000；装饰物高度 ≤5000、缩放 0.25..4。
+- 运行时阻挡：阻挡是纯 2D 判定——地形块按矩形、装饰物按圆形（Tree 70 / Rock 60 / Fence 35 / Crate 40 / Totem 45）命中即挡。已在障碍内部的单位可以向任意方向走出，只有“从自由区域踏进障碍”才被拒绝；被拒绝时 Move 返回错误 “RPG move destination is blocked by terrain or a doodad.”，HUD 提示“前方被地形或装饰物挡住，换个方向。”。Simulate 里的直行步骤被挡住时先尝试 X 轴滑动、再尝试 Y 轴滑动，让单位能沿墙绕行而不是原地卡死。
+- 运行时表现：RebuildGeometry 按预设生成地形块（Cube 缩放 extent/50，中心下移 extent.Z）与装饰物（Cylinder/Cone/Cube/Sphere 组合，树 = 灰石树干 + 橙色锥形树冠，另有岩石/栅栏/木箱/图腾），只有地形块保留 Visibility 查询通道，方便鼠标点地。单位绘制高度叠加 GroundHeightAt 得到的地形顶面高度，站在高地的单位看得见抬升。
+- 作者面板：新增第 5 页签「地形与装饰物」，可增删地形块与装饰物，编辑标识、种类、位置、尺寸、朝向、缩放与阻挡开关；被引用的标识改名会同步，编辑操作与既有页签共用同一套 Identity/Choice/NumberField 组件。
+- 示例 Content/Rpg/Examples/TerrainRun.json：一块不阻挡的草台地、一道阻挡的石墙脊、一小片土地与一个水池，加 10 个装饰物（树/岩石/栅栏/木箱/图腾），配 3 个触发器演示走到高地与击杀野狼的反馈。试玩：-RpgExample=TerrainRun。
+- 验证：新增 AkUGC.Core.Rpg.TerrainValidation / TerrainBlocking / TerrainSimulation 三项，覆盖严格编解码与默认值拒绝、像素级阻挡判定与“站进障碍可走出”、以及 Simulate 沿石墙绕行到目标；AkUGC.Core.Rpg 共 28 项全部通过，Tools/Tests/verify_rpg_boundary.py 通过（通用运行时仍不含任何示例标识）。PIE 截图确认草台地、石墙脊与单位抬升正常绘制。
+- 已知限制：阻挡是纯 2D 矩形/圆形，没有高度图与纹理刷子，水面不流动也不参与通行；寻路只有“轴向滑动”，不是 A*，复杂凹形障碍仍可能卡住；装饰物不可破坏、不参与碰撞查询；面板的地形页签只做过自动化与截图验证，没有逐控件人手点测；玩家点击移动的目标高度仍固定 0（落点在高地时会走回地面高度）。
+- 仍未实现（对照 War3 编辑器）：高度图/纹理刷子与地形化 A* 寻路、可破坏装饰物与采集、对话框与任务 UI 的玩家自定义布局、数组与局部变量、触发器调试器（单步/观察变量）、多人同步与地图打包分发。

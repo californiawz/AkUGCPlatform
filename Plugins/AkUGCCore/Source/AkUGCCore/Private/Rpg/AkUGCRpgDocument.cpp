@@ -66,6 +66,8 @@ namespace AkUGCRpgDocumentPrivate
         TEXT("UnitHealth"), TEXT("AliveUnits"), TEXT("ElapsedSeconds"), TEXT("KillCount"), TEXT("UnitMana"), TEXT("UnitHasBuff"), TEXT("UnitItemCount"), TEXT("UnitFreeSlots"),
         TEXT("QuestState"), TEXT("QuestProgress") };
     const TCHAR* const ObjectiveKinds[] = { TEXT("Manual"), TEXT("Kill") };
+    const TCHAR* const TerrainKinds[] = { TEXT("Grass"), TEXT("Dirt"), TEXT("Water"), TEXT("Stone") };
+    const TCHAR* const DoodadKinds[] = { TEXT("Tree"), TEXT("Rock"), TEXT("Fence"), TEXT("Crate"), TEXT("Totem") };
     const TCHAR* const Arithmetic[] = { TEXT("None"), TEXT("Add"), TEXT("Subtract"), TEXT("Multiply"),
         TEXT("Divide"), TEXT("Modulo"), TEXT("Min"), TEXT("Max") };
 
@@ -310,7 +312,8 @@ namespace AkUGCRpgDocumentPrivate
     bool ReadDocument(const FObject& O, FAkUGCRpgDocument& D, FString* E)
     {
         if (!Fields(O, { TEXT("schemaVersion"), TEXT("displayName"), TEXT("units"), TEXT("items"),
-            TEXT("entities"), TEXT("regions"), TEXT("variables"), TEXT("triggers") }, E, { TEXT("abilities"), TEXT("buffs"), TEXT("quests") })
+            TEXT("entities"), TEXT("regions"), TEXT("variables"), TEXT("triggers") }, E, { TEXT("abilities"), TEXT("buffs"), TEXT("quests"),
+            TEXT("terrain"), TEXT("doodads") })
             || !Integer(O, TEXT("schemaVersion"), D.SchemaVersion, E)
             || !String(O, TEXT("displayName"), D.DisplayName, AkUGCRpgLimits::MaxDisplayNameLength, E)) { return false; }
         return Array(O, TEXT("units"), D.Units, AkUGCRpgLimits::MaxUnits,
@@ -461,6 +464,33 @@ namespace AkUGCRpgDocumentPrivate
                             return !Has(J, TEXT("required")) || (Integer(J, TEXT("required"), Out.Required, E)
                                 && (Out.Required != 1 || Fail(E, TEXT("required must be omitted when it equals its default."))));
                         }, E);
+            }, E)
+            && OptionalArray(O, TEXT("terrain"), D.Terrain, AkUGCRpgLimits::MaxTerrainPatches,
+            [E](const FObject& I, FAkUGCRpgTerrainPatch& V)
+            {
+                if (!Fields(I, { TEXT("id"), TEXT("center"), TEXT("extent"), TEXT("kind"), TEXT("bBlocking") }, E)
+                    || !Name(I, TEXT("id"), V.Id, E)
+                    || !ReadVector(I, TEXT("center"), V.Center, E)
+                    || !ReadVector(I, TEXT("extent"), V.Extent, E)
+                    || !Enum(I, TEXT("kind"), V.Kind, TerrainKinds, E)) { return false; }
+                const FValue Blocking = Field(I, TEXT("bBlocking"), EJson::Boolean);
+                if (!Blocking.IsValid()) { return Fail(E, TEXT("bBlocking must be a boolean.")); }
+                V.bBlocking = Blocking->AsBool();
+                return true;
+            }, E)
+            && OptionalArray(O, TEXT("doodads"), D.Doodads, AkUGCRpgLimits::MaxDoodads,
+            [E](const FObject& I, FAkUGCRpgDoodadDefinition& V)
+            {
+                if (!Fields(I, { TEXT("id"), TEXT("kind"), TEXT("location"), TEXT("bBlocking") }, E, { TEXT("yaw"), TEXT("scale") })
+                    || !Name(I, TEXT("id"), V.Id, E)
+                    || !Enum(I, TEXT("kind"), V.Kind, DoodadKinds, E)
+                    || !ReadVector(I, TEXT("location"), V.Location, E)
+                    || !OptionalNumber(I, TEXT("yaw"), 0.0, V.Yaw, E)
+                    || !OptionalNumber(I, TEXT("scale"), 1.0, V.Scale, E)) { return false; }
+                const FValue Blocking = Field(I, TEXT("bBlocking"), EJson::Boolean);
+                if (!Blocking.IsValid()) { return Fail(E, TEXT("bBlocking must be a boolean.")); }
+                V.bBlocking = Blocking->AsBool();
+                return true;
             }, E);
     }
 
@@ -635,6 +665,30 @@ namespace AkUGCRpgDocumentPrivate
                 return I;
             });
         }
+        if (!D.Terrain.IsEmpty())
+        {
+            WriteArray(O, TEXT("terrain"), D.Terrain, [](const FAkUGCRpgTerrainPatch& V)
+            {
+                FObject I = MakeShared<FJsonObject>(); WriteName(I, TEXT("id"), V.Id);
+                I->SetObjectField(TEXT("center"), WriteVector(V.Center)); I->SetObjectField(TEXT("extent"), WriteVector(V.Extent));
+                I->SetStringField(TEXT("kind"), TerrainKinds[static_cast<uint8>(V.Kind)]);
+                I->SetBoolField(TEXT("bBlocking"), V.bBlocking);
+                return I;
+            });
+        }
+        if (!D.Doodads.IsEmpty())
+        {
+            WriteArray(O, TEXT("doodads"), D.Doodads, [](const FAkUGCRpgDoodadDefinition& V)
+            {
+                FObject I = MakeShared<FJsonObject>(); WriteName(I, TEXT("id"), V.Id);
+                I->SetStringField(TEXT("kind"), DoodadKinds[static_cast<uint8>(V.Kind)]);
+                I->SetObjectField(TEXT("location"), WriteVector(V.Location));
+                if (V.Yaw != 0.0) { I->SetNumberField(TEXT("yaw"), V.Yaw); }
+                if (V.Scale != 1.0) { I->SetNumberField(TEXT("scale"), V.Scale); }
+                I->SetBoolField(TEXT("bBlocking"), V.bBlocking);
+                return I;
+            });
+        }
         return O;
     }
 }
@@ -701,6 +755,32 @@ bool FAkUGCRpgDocumentCodec::Validate(const FAkUGCRpgDocument& D, FString* Error
         if (!Vector(R.Center) || !Vector(R.Extent, true)) { return Fail(Error, TEXT("Invalid RPG region bounds.")); }
     }
     for (const auto& V : D.Variables) { if (!Register(V.Id, &VariableIds)) { return false; } }
+    if (D.Terrain.Num() > AkUGCRpgLimits::MaxTerrainPatches || D.Doodads.Num() > AkUGCRpgLimits::MaxDoodads)
+    {
+        return Fail(Error, TEXT("RPG document exceeds its terrain/doodad budget."));
+    }
+    for (const auto& P : D.Terrain)
+    {
+        if (!Register(P.Id, nullptr)) { return false; }
+        if (!Vector(P.Center) || !Vector(P.Extent) || static_cast<uint8>(P.Kind) >= UE_ARRAY_COUNT(TerrainKinds)
+            || FMath::Abs(P.Center.Z) > AkUGCRpgLimits::MaxTerrainHeight
+            || P.Extent.X < AkUGCRpgLimits::MinTerrainHalfExtent || P.Extent.X > AkUGCRpgLimits::MaxTerrainHalfExtent
+            || P.Extent.Y < AkUGCRpgLimits::MinTerrainHalfExtent || P.Extent.Y > AkUGCRpgLimits::MaxTerrainHalfExtent
+            || P.Extent.Z < AkUGCRpgLimits::MinTerrainThickness || P.Extent.Z > AkUGCRpgLimits::MaxTerrainThickness)
+        {
+            return Fail(Error, TEXT("Invalid RPG terrain patch: height within ±5000, half extents 50..20000, thickness 5..2000."));
+        }
+    }
+    for (const auto& Doodad : D.Doodads)
+    {
+        if (!Register(Doodad.Id, nullptr)) { return false; }
+        if (!Vector(Doodad.Location) || static_cast<uint8>(Doodad.Kind) >= UE_ARRAY_COUNT(DoodadKinds)
+            || !FMath::IsFinite(Doodad.Yaw) || FMath::Abs(Doodad.Yaw) > 180.0
+            || !FMath::IsFinite(Doodad.Scale) || Doodad.Scale < AkUGCRpgLimits::MinDoodadScale || Doodad.Scale > AkUGCRpgLimits::MaxDoodadScale)
+        {
+            return Fail(Error, TEXT("Invalid RPG doodad: yaw within ±180, scale 0.25..4, finite placement."));
+        }
+    }
     if (D.Abilities.Num() > AkUGCRpgLimits::MaxAbilities || D.Buffs.Num() > AkUGCRpgLimits::MaxBuffs)
     {
         return Fail(Error, TEXT("RPG document exceeds its ability/buff budget."));
@@ -1199,4 +1279,44 @@ FAkUGCRpgDocument FAkUGCRpgDocumentCodec::CreateExample()
           Action(EAkUGCRpgActionType::SetVariable, TEXT("quest_state"), 3),
           Action(EAkUGCRpgActionType::Message, nullptr, 0, TEXT("获得守望者信物和一百金币。")) });
     return D;
+}
+
+double AkUGCRpgDoodadBlockingRadius(EAkUGCRpgDoodadKind Kind)
+{
+    // Fixed table: the底座 owns prop footprints so documents never carry asset or collider data.
+    switch (Kind)
+    {
+    case EAkUGCRpgDoodadKind::Tree: return 70.0;
+    case EAkUGCRpgDoodadKind::Rock: return 60.0;
+    case EAkUGCRpgDoodadKind::Fence: return 35.0;
+    case EAkUGCRpgDoodadKind::Crate: return 40.0;
+    case EAkUGCRpgDoodadKind::Totem: return 45.0;
+    default: return 0.0;
+    }
+}
+
+bool AkUGCRpgIsBlockedAt(const FAkUGCRpgDocument& Document, FVector Location, FName* OutObstacle)
+{
+    for (const FAkUGCRpgTerrainPatch& Patch : Document.Terrain)
+    {
+        if (!Patch.bBlocking) { continue; }
+        if (FMath::Abs(Location.X - Patch.Center.X) <= Patch.Extent.X
+            && FMath::Abs(Location.Y - Patch.Center.Y) <= Patch.Extent.Y)
+        {
+            if (OutObstacle) { *OutObstacle = Patch.Id; }
+            return true;
+        }
+    }
+    for (const FAkUGCRpgDoodadDefinition& Doodad : Document.Doodads)
+    {
+        if (!Doodad.bBlocking) { continue; }
+        const double Radius = AkUGCRpgDoodadBlockingRadius(Doodad.Kind) * Doodad.Scale;
+        if (Radius > 0.0 && FVector::DistSquared2D(Location, Doodad.Location) <= Radius * Radius)
+        {
+            if (OutObstacle) { *OutObstacle = Doodad.Id; }
+            return true;
+        }
+    }
+    if (OutObstacle) { *OutObstacle = NAME_None; }
+    return false;
 }
