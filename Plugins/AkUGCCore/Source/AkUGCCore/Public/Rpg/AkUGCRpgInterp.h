@@ -13,6 +13,15 @@ namespace AkUGCRpgInterpLimits
     inline constexpr double TeleportDistance = 1200.0;
     /** How far behind the newest committed frame the guest draws, in seconds (two frames at the 50 ms cadence). */
     inline constexpr double DefaultDelaySeconds = 0.1;
+    /** The delay is allowed to move inside this range when it adapts to a jittery transport. */
+    inline constexpr double MinDelaySeconds = 0.05;
+    inline constexpr double MaxDelaySeconds = 0.35;
+    /** How many arrival intervals the jitter estimate looks at. */
+    inline constexpr int32 JitterWindow = 8;
+    /** Jitter is multiplied by this before it is added to the delay: one frame of slack is not enough. */
+    inline constexpr double JitterSafety = 2.0;
+    /** How fast the delay chases its target, in units of the full distance per second. */
+    inline constexpr double DelayAdaptRate = 6.0;
 }
 
 /** Where one unit was in one committed frame. */
@@ -62,12 +71,30 @@ public:
     /** Seconds of lag between the newest committed frame and what is drawn. */
     void SetDelaySeconds(double InDelaySeconds);
     double GetDelaySeconds() const { return DelaySeconds; }
+    /**
+     * Adaptive delay: watch how evenly the frames actually arrive and grow or shrink the lag to cover the wobble.
+     * Off by default (a fixed delay is predictable and easier to reason about); the guest turns it on because a
+     * real transport is not a metronome. Growth and shrink are both gradual - a jumping delay would rewind or
+     * fast-forward everything on screen.
+     */
+    void SetAdaptive(bool bEnabled);
+    bool IsAdaptive() const { return bAdaptive; }
+    /** Mean absolute deviation of the recent arrival intervals, in seconds. */
+    double GetArrivalJitter() const { return ArrivalJitter; }
+    /** What the jitter says the delay should be, before the clamp and the gradual approach. */
+    double GetTargetDelay() const { return TargetDelay; }
+    int32 GetJitterSamples() const { return ArrivalDeltas.Num(); }
 
     /**
      * Records a committed frame. Frames must arrive in release order; a duplicate or an older frame is refused so
      * the buffer can never be reordered into a wrong track.
      */
     bool Push(const FAkUGCRpgInterpTrack& Track, FString* Error = nullptr);
+    /**
+     * Same, but with the wall-clock instant the frame actually arrived. Arrival times are what jitter is made of;
+     * the track's own TimeSeconds is the simulation's timeline and never wobbles.
+     */
+    bool PushAt(const FAkUGCRpgInterpTrack& Track, double ArrivalWallSeconds, FString* Error = nullptr);
     /** Convenience: push the state of one runtime snapshot at a known frame index. */
     bool PushFrame(int32 Frame, double TimeSeconds, const TArray<FAkUGCRpgInterpSample>& Units, FString* Error = nullptr);
 
@@ -99,10 +126,20 @@ private:
     /** Picks the pair that brackets `RenderTime`, or clamps to the ends. */
     void Bracket(double RenderTime, const FAkUGCRpgInterpTrack*& OutOlder,
         const FAkUGCRpgInterpTrack*& OutNewer, double& OutAlpha) const;
+    /** Updates the jitter estimate and the target delay from one arrival interval. */
+    void NoteArrival(double ArrivalWallSeconds);
+    /** Moves DelaySeconds toward TargetDelay; `DeltaSeconds` is the frame time that has actually elapsed. */
+    void AdaptDelay(double DeltaSeconds);
 
     TArray<FAkUGCRpgInterpTrack> Tracks;
     double DelaySeconds = AkUGCRpgInterpLimits::DefaultDelaySeconds;
     double RenderTime = 0.0;
+    /** Wall-clock instant of the previous arrival; negative until the first frame lands. */
+    double LastArrivalWall = -1.0;
+    TArray<double> ArrivalDeltas;
+    double ArrivalJitter = 0.0;
+    double TargetDelay = AkUGCRpgInterpLimits::DefaultDelaySeconds;
+    bool bAdaptive = false;
     mutable int32 SnappedSamples = 0;
     mutable int32 TeleportSamples = 0;
     mutable int32 LinearSamples = 0;

@@ -85,6 +85,11 @@ public:
     int32 GetSnappedSamples() const { return Interpolator.GetSnappedSamples(); }
     int32 GetTeleportSamples() const { return Interpolator.GetTeleportSamples(); }
     double GetInterpolationLag() const { return Interpolator.GetLagSeconds(); }
+    /** The lag actually in use right now; it moves with the transport when adaptation is on. */
+    double GetInterpolationDelay() const { return Interpolator.GetDelaySeconds(); }
+    double GetInterpolationJitter() const { return Interpolator.GetArrivalJitter(); }
+    double GetInterpolationTargetDelay() const { return Interpolator.GetTargetDelay(); }
+    bool IsInterpolationAdaptive() const { return Interpolator.IsAdaptive(); }
     /** Re-renders the current snapshot without advancing time; external clock drivers call this each tick. */
     void RefreshPresentation() { UpdateVisuals(); PlayPendingSounds(); }
     /** Trigger debugger switch: while on, every executed action is appended to the snapshot's DebugTrace. */

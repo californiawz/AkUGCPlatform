@@ -1,12 +1,29 @@
 #include "Rpg/AkUGCRpgInterp.h"
+#include "Rpg/AkUGCRpgNet.h"
 
 void FAkUGCRpgVisualInterpolator::Reset()
 {
     Tracks.Reset();
     RenderTime = 0.0;
+    LastArrivalWall = -1.0;
+    ArrivalDeltas.Reset();
+    ArrivalJitter = 0.0;
+    TargetDelay = DelaySeconds;
     SnappedSamples = 0;
     TeleportSamples = 0;
     LinearSamples = 0;
+}
+
+void FAkUGCRpgVisualInterpolator::SetAdaptive(bool bEnabled)
+{
+    bAdaptive = bEnabled;
+    if (!bEnabled)
+    {
+        // Back to a fixed delay: forget the wobble, keep whatever delay the caller last set.
+        ArrivalDeltas.Reset();
+        ArrivalJitter = 0.0;
+        TargetDelay = DelaySeconds;
+    }
 }
 
 void FAkUGCRpgVisualInterpolator::SetDelaySeconds(double InDelaySeconds)
@@ -15,6 +32,13 @@ void FAkUGCRpgVisualInterpolator::SetDelaySeconds(double InDelaySeconds)
 }
 
 bool FAkUGCRpgVisualInterpolator::Push(const FAkUGCRpgInterpTrack& Track, FString* Error)
+{
+    // No arrival time given: treat the simulation's own timeline as the arrival, which is what the tests and any
+    // caller that only cares about interpolation want.
+    return PushAt(Track, Track.TimeSeconds, Error);
+}
+
+bool FAkUGCRpgVisualInterpolator::PushAt(const FAkUGCRpgInterpTrack& Track, double ArrivalWallSeconds, FString* Error)
 {
     if (Tracks.Num() > 0 && Track.Frame <= Tracks.Last().Frame)
     {
@@ -27,6 +51,7 @@ bool FAkUGCRpgVisualInterpolator::Push(const FAkUGCRpgInterpTrack& Track, FStrin
         }
         return false;
     }
+    NoteArrival(ArrivalWallSeconds);
     Tracks.Add(Track);
     while (Tracks.Num() > AkUGCRpgInterpLimits::MaxSamples)
     {
@@ -50,12 +75,72 @@ bool FAkUGCRpgVisualInterpolator::PushFrame(int32 Frame, double TimeSeconds,
     return Push(Track, Error);
 }
 
+void FAkUGCRpgVisualInterpolator::NoteArrival(double ArrivalWallSeconds)
+{
+    if (LastArrivalWall >= 0.0)
+    {
+        const double Delta = ArrivalWallSeconds - LastArrivalWall;
+        if (Delta > KINDA_SMALL_NUMBER)
+        {
+            ArrivalDeltas.Add(Delta);
+            while (ArrivalDeltas.Num() > AkUGCRpgInterpLimits::JitterWindow)
+            {
+                ArrivalDeltas.RemoveAt(0);
+            }
+        }
+    }
+    LastArrivalWall = ArrivalWallSeconds;
+    if (!bAdaptive || ArrivalDeltas.Num() < 2)
+    {
+        return;
+    }
+    // Jitter is the *spread* of the arrival intervals, not how late they are: a transport that is uniformly slow
+    // still delivers smooth motion, and inflating the delay for it would trade a stutter for a permanent lag.
+    double Mean = 0.0;
+    for (const double Delta : ArrivalDeltas)
+    {
+        Mean += Delta;
+    }
+    Mean /= ArrivalDeltas.Num();
+    double Deviation = 0.0;
+    for (const double Delta : ArrivalDeltas)
+    {
+        Deviation += FMath::Abs(Delta - Mean);
+    }
+    ArrivalJitter = Deviation / ArrivalDeltas.Num();
+    // The nominal cadence is what the committed frames themselves say: 50 ms in a healthy room.
+    double Nominal = AkUGCRpgNetLimits::DefaultFrameMilliseconds / 1000.0;
+    if (Tracks.Num() >= 2)
+    {
+        const double Span = Tracks.Last().TimeSeconds - Tracks[Tracks.Num() - 2].TimeSeconds;
+        if (Span > KINDA_SMALL_NUMBER)
+        {
+            Nominal = Span;
+        }
+    }
+    TargetDelay = FMath::Clamp(Nominal + AkUGCRpgInterpLimits::JitterSafety * ArrivalJitter,
+        AkUGCRpgInterpLimits::MinDelaySeconds, AkUGCRpgInterpLimits::MaxDelaySeconds);
+}
+
+void FAkUGCRpgVisualInterpolator::AdaptDelay(double DeltaSeconds)
+{
+    if (!bAdaptive)
+    {
+        return;
+    }
+    const double Step = FMath::Clamp(DeltaSeconds * AkUGCRpgInterpLimits::DelayAdaptRate, 0.0, 1.0);
+    DelaySeconds += (TargetDelay - DelaySeconds) * Step;
+    DelaySeconds = FMath::Clamp(DelaySeconds, AkUGCRpgInterpLimits::MinDelaySeconds,
+        AkUGCRpgInterpLimits::MaxDelaySeconds);
+}
+
 void FAkUGCRpgVisualInterpolator::Advance(double DeltaSeconds)
 {
     if (Tracks.Num() == 0)
     {
         return;
     }
+    AdaptDelay(DeltaSeconds);
     const FAkUGCRpgInterpTrack& Newest = Tracks.Last();
     // Never draw the future: the newest committed frame is the last thing that actually happened.
     const double Target = Newest.TimeSeconds - DelaySeconds;

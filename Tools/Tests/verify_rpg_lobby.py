@@ -232,8 +232,8 @@ def verify(args):
         guest_frame = re.search(r"\[AkUGCRpgLobbyProbe\] role=guest frame=(\d+)", guest_text)
         check("host_reached_frame_zero", host_frame is not None, host_frame.group(0) if host_frame else "")
         check("guest_reached_frame_zero", guest_frame is not None, guest_frame.group(0) if guest_frame else "")
-        interp = re.search(r"interp=(\d+) frames=(\d+) linear=(\d+) snapped=(\d+) teleport=(\d+) lag=([\d.]+)",
-                           guest_text)
+        interp = re.search(r"interp=(\d+) frames=(\d+) linear=(\d+) snapped=(\d+) teleport=(\d+) lag=([\d.]+)"
+                           r" delay=([\d.]+) jitter=([\d.]+) target=([\d.]+) adaptive=(\d)", guest_text)
         check("guest_interpolates_between_frames", interp is not None and interp.group(1) == "1",
               interp.group(0) if interp else "no interp evidence")
         check("interpolator_has_a_buffer", interp is not None and int(interp.group(2)) >= 2,
@@ -243,6 +243,14 @@ def verify(args):
         check("interpolator_lags_the_host",
               interp is not None and float(interp.group(6)) >= 0.02,
               f"lag={interp.group(6)}" if interp else "")
+        check("interpolation_delay_is_adaptive", interp is not None and interp.group(10) == "1",
+              f"adaptive={interp.group(10)}" if interp else "")
+        check("interpolation_delay_stays_in_bounds",
+              interp is not None and 0.05 - 0.001 <= float(interp.group(7)) <= 0.35 + 0.001,
+              f"delay={interp.group(7)}" if interp else "")
+        check("interpolation_tracks_arrival_jitter",
+              interp is not None and float(interp.group(8)) >= 0.0 and float(interp.group(9)) >= 0.05 - 0.001,
+              f"jitter={interp.group(8)} target={interp.group(9)}" if interp else "")
         check("guest_simulates_the_hosts_map",
               "join refused by the local document" not in guest_text and "cannot start guest" not in guest_text,
               tail(guest_text, 3))

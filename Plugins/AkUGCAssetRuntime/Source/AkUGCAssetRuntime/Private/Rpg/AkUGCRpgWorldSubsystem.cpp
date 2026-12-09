@@ -305,7 +305,12 @@ void UAkUGCRpgWorldSubsystem::LogDialogState(const TCHAR* Why) const
 void UAkUGCRpgWorldSubsystem::SetClientSimulation(bool bEnabled)
 {
     bClientSimulation = bEnabled;
-    if (!bEnabled)
+    if (bEnabled)
+    {
+        // A real transport is not a metronome: let the lag follow the arrival wobble instead of assuming it away.
+        Interpolator.SetAdaptive(true);
+    }
+    else
     {
         // Left the room: there is nobody to interpolate against, and stale samples would draw ghosts.
         Interpolator.Reset();
@@ -329,7 +334,14 @@ void UAkUGCRpgWorldSubsystem::PushInterpolationSample(int32 Frame, double TimeSe
         Samples.Add(Sample);
     }
     FString Error;
-    if (!Interpolator.PushFrame(Frame, TimeSeconds, Samples, &Error))
+    // The arrival instant is wall-clock on purpose: jitter lives in *when frames show up*, not in where the sim says
+    // they are on its own timeline.
+    FAkUGCRpgInterpTrack Track;
+    Track.Frame = Frame;
+    Track.TimeSeconds = TimeSeconds;
+    Track.Units = MoveTemp(Samples);
+    const double ArrivalWall = GetWorld() ? GetWorld()->GetTimeSeconds() : TimeSeconds;
+    if (!Interpolator.PushAt(Track, ArrivalWall, &Error))
     {
         // A duplicate or an older frame is a transport hiccup, not a reason to stop drawing.
         UE_LOG(LogTemp, Verbose, TEXT("[AkUGCRpgInterp] %s"), *Error);
