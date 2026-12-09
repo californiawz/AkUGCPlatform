@@ -232,3 +232,16 @@
 - 验证：新增 AkUGC.Core.Rpg.ArrayValidation / ArraysAndLocals / ArrayRunExample 三项，覆盖数组段的严格往返与三十余条拒绝项、按容量展开与未触碰元素保持初值、实参写入元素、实参驱动计数器、local 不泄漏、`Scopes` 运行后清空、变量下标越界 clamp、嵌套函数调用（函数里再调函数），以及示例文件逐字段通过校验并跑出 `score==30`、`lane_hits[1]==10`、`lane_hits[3]==10`、`probe==10`，交互后 `lane_hits[5]==99`、`probe==99`。回归：Automation RunTests AkUGC 共 208 项全部通过（0 失败，其中新增编辑器侧 AkUGC.Editor.RpgCreator.ArraysLocalsAndFunctions 覆盖局部变量增删、参数绑定与 RunFunction 动作的自动播种实参），Tools/Tests/verify_rpg_boundary.py 通过。
 - 已知限制：`{数组变量}` 占位符只打印第 0 格；local 与全局变量共享标识命名空间（不能同名，写起来要自己区分）；数组实参只能传单个元素，不能把整个数组传进函数；越界下标静默 clamp，作者写错下标不会收到报错；`RunFunction` 不检查被调函数的 `conditions`（函数体按无条件的子程序执行）；数组只支持一维、元素只能是整数；面板新增的局部变量/参数控件只做过自动化验证，没有逐控件人手点测。
 - 仍未实现（对照 War3 编辑器）：触发器调试器（单步/观察变量）、地图可视化拖放与区域画布、玩家槽位与阵营、音效层、自定义 UI 布局框架、多人同步与地图打包分发。
+
+## 第十七轮：触发器调试器（轨迹、逐步回看、观察变量）
+
+- 目标：对应 War3 编辑器的 Trigger Debugger —— 作者能看见"哪个触发器的第几个动作在跑、跑的时候变量是什么值"，而不是只能靠 Message 打日志猜。这一轮只做"观察"，不做"断点中断"，因为中断需要运行时被外部步进驱动，而当前的玩家输入与计时都走同一条 `Dispatch/AdvanceTime` 路径。
+- Core 契约：`FAkUGCRpgRuntime` 新增 `SetDebugTraceEnabled(bool)`／`IsDebugTraceEnabled()`／`ClearDebugTrace()`／`DescribeDebugStep(Step)`；快照新增 `DebugTrace`（`TArray<FAkUGCRpgDebugStep>`）。开关默认关闭，关闭时 `RunBlock` 只多一次 bool 判断，完全不改规则结果 —— 测试里用"同文档跑一次开轨迹、一次不开"对比变量值来锁死这条不变量。轨迹是环形缓冲，上限 `AkUGCRpgLimits::MaxDebugTraceSteps=64`，超出丢最旧的。
+- 每步记录 `{triggerId, actionIndex, actionType, depth, watch}`：`actionIndex` 是动作在 `Actions` 里的下标（面板显示成 1 起），`depth` 是 `RunTrigger/RunFunction` 的嵌套深度；`watch` 是该动作**执行之前**的变量快照 —— 全局变量按文档顺序，随后是本触发器当前作用域的局部变量，上限 `MaxDebugWatchValues=16`。因此面板/叠加层读到的是"这个动作即将看到的世界"。
+- 因为记录点在 `RunBlock` 的动作循环里，`If/Else`、`Repeat`、`ForEachUnitOfType/InRegion` 的内部动作、`RunFunction` 与被调函数的动作都会各记一条，不需要为每个动作写钩子。
+- UE 适配层：`UAkUGCRpgWorldSubsystem` 追加 `SetDebugTraceEnabled/IsDebugTraceEnabled/ClearDebugTrace/GetDebugTrace/DescribeDebugStep`；`AAkUGCRpgPlayerController` 新增三个 `Exec`：`RpgDebug <1|0>`（开关记录并打日志）、`RpgDebugClear`（清空），以及 F10 键 `ToggleDebugView`。
+- HUD 叠加层：`AAkUGCRpgHUD::DrawDebugOverlay` 在左上角画一个自适应宽度的面板 —— 第一行是"记录中/已暂停记录 + 已执行动作数"，随后是最近 8 条轨迹（触发器 DisplayName + 动作序号 + 动作类型 + 深度），最后是尾条动作的观察变量列表。没有轨迹时提示用控制台 `RpgDebug 1` 开始记录。叠加层只读快照，不参与任何规则判定；它画在底部状态栏之后、模态对话之前，不遮挡对话框。
+- 作者面板：新增第 8 页签"触发器调试器"。按钮"调试运行（记录轨迹）"调用 `UAkUGCRpgCreatorSubsystem::DebugExampleRun`，在与"测试示例机制"同一条隔离场景（交互→击杀三只狼→复命）上开着轨迹跑一遍，返回 `DebugTrace` 与一句中文摘要；随后"上一步/下一步/最近一步"在轨迹里移动游标，列表只显示游标附近最多 12 条，下面显示被选中动作的观察变量。清空按钮只丢面板里的轨迹副本。整个过程不碰被编辑文档、撤销栈或 PIE（编辑器测试逐条断言 JSON 与 Revision 未变）。
+- 验证：新增 `AkUGC.Core.Rpg.DebugTrace`（默认关闭、开/关结果一致、条目数==ExecutedActions、动作下标/类型/深度、watch 是执行前值、DescribeDebugStep 文案、清空后开关保留且规则状态不变）、`AkUGC.Core.Rpg.DebugTraceBounded`（100 次循环只留最新 64 条、尾条仍是循环体动作、观察变量仍在）与 `AkUGC.Editor.RpgCreator.DebugTraceRun`（轨迹非空、摘要含"调试运行完成"、文档 JSON/Revision/撤销栈不变、每步指向真实触发器、轨迹不超上限）。回归：Automation RunTests AkUGC 共 211 项全部通过（0 失败）；Tools/Tests/verify_rpg_boundary.py 通过。
+- 已知限制：只有"记录 + 回看"，没有真正的断点、暂停运行与单步推进（要暂停就得让运行时被外部逐动作驱动，届时 `Dispatch/AdvanceTime` 需要可挂起）；轨迹只保留最近 64 步，长时间的 PIE 会话会丢掉开头；观察变量上限 16 个，变量多的文档只能看到前若干项；数组只显示第 0 格（与 `{数组变量}` 占位符一致）；作者面板的调试运行固定用内置示例场景，不能选自己的场景；叠加层与页签只做过自动化验证，没有逐控件人手点测。
+- 仍未实现（对照 War3 编辑器）：地图可视化拖放与区域画布、玩家槽位与阵营、音效层、自定义 UI 布局框架、多人同步与地图打包分发。

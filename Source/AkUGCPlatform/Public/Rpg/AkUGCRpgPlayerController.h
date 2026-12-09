@@ -25,6 +25,12 @@ public:
     /** Exec: RpgClickDialog <dialogId> <buttonId>; drives the panel like a mouse click, for automation. */
     UFUNCTION(Exec)
     void RpgClickDialog(const FString& DialogId, const FString& ButtonId);
+    /** Exec: RpgDebug <1|0> switches trigger tracing on or off (F10 shows the overlay). */
+    UFUNCTION(Exec)
+    void RpgDebug(int32 Enabled);
+    /** Exec: RpgDebugClear drops the recorded trace without changing the tracing switch. */
+    UFUNCTION(Exec)
+    void RpgDebugClear();
 private:
     void UseSlot1() { RpgUseItem(1); }
     void UseSlot2() { RpgUseItem(2); }
@@ -39,6 +45,7 @@ private:
     void CastSlot4() { RpgCast(4); }
     void ClickWorld();
     void ToggleQuestLog();
+    void ToggleDebugView();
     void InteractNearest();
     void AttackNearest();
 };

@@ -58,6 +58,19 @@ public:
     FAkUGCRpgSnapshot GetSnapshot() const;
     UFUNCTION(BlueprintPure, Category="UGC|RPG")
     bool HasProject() const { return bLoaded; }
+    /** Trigger debugger switch: while on, every executed action is appended to the snapshot's DebugTrace. */
+    UFUNCTION(BlueprintCallable, Category="UGC|RPG")
+    void SetDebugTraceEnabled(bool bEnabled) { Runtime.SetDebugTraceEnabled(bEnabled); }
+    UFUNCTION(BlueprintPure, Category="UGC|RPG")
+    bool IsDebugTraceEnabled() const { return Runtime.IsDebugTraceEnabled(); }
+    UFUNCTION(BlueprintCallable, Category="UGC|RPG")
+    void ClearDebugTrace() { Runtime.ClearDebugTrace(); }
+    /** Oldest to newest, newest last; bounded by AkUGCRpgLimits::MaxDebugTraceSteps. */
+    UFUNCTION(BlueprintPure, Category="UGC|RPG")
+    TArray<FAkUGCRpgDebugStep> GetDebugTrace() const { return Runtime.GetSnapshot().DebugTrace; }
+    /** "trigger #action Type (depth N)" title for debugger lists and the in-game overlay. */
+    UFUNCTION(BlueprintPure, Category="UGC|RPG")
+    FString DescribeDebugStep(const FAkUGCRpgDebugStep& Step) const { return Runtime.DescribeDebugStep(Step); }
     UFUNCTION(BlueprintPure, Category="UGC|RPG")
     FName GetPlayerEntityId() const;
     UFUNCTION(BlueprintPure, Category="UGC|RPG")

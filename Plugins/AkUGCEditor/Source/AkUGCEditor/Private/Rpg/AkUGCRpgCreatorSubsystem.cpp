@@ -67,6 +67,29 @@ bool UAkUGCRpgCreatorSubsystem::Redo()
     if(RedoHistory.IsEmpty()){return false;}
     UndoHistory.Add(Document);Document=RedoHistory.Pop();++Revision;return true;
 }
+bool UAkUGCRpgCreatorSubsystem::DebugExampleRun(TArray<FAkUGCRpgDebugStep>& OutTrace,FString& Summary,FString& Error) const
+{
+    OutTrace.Reset();Summary.Reset();
+    if(!bOpen){Error=TEXT("请先创建或加载RPG文档。");return false;}
+    FAkUGCRpgRuntime Test;
+    if(!Test.Load(Document,&Error)||!Test.Start(&Error)){return false;}
+    // Tracing only records; it never changes which actions run or what they compute.
+    Test.SetDebugTraceEnabled(true);
+    auto Step=[&Test,&Error](bool bOk){if(!bOk){Test.SetDebugTraceEnabled(false);}return bOk;};
+    if(!Step(Test.Dispatch(EAkUGCRpgEventType::Interact,TEXT("quest_giver"),TEXT("hero"),&Error))){return false;}
+    for(const FName Target:{FName(TEXT("wolf_1")),FName(TEXT("wolf_2")),FName(TEXT("wolf_3"))})
+    {
+        if(!Step(Test.Damage(TEXT("hero"),Target,100000,&Error))){return false;}
+    }
+    if(!Step(Test.Dispatch(EAkUGCRpgEventType::Interact,TEXT("quest_giver"),TEXT("hero"),&Error))){return false;}
+    const auto S=Test.GetSnapshot();
+    OutTrace=S.DebugTrace;
+    Summary=FString::Printf(TEXT("调试运行完成：轨迹%d步（上限%d步保留最新）；quest_state=%d，kills=%d，gold=%d；执行动作%d。"),
+        OutTrace.Num(),AkUGCRpgLimits::MaxDebugTraceSteps,S.Variables.FindRef(TEXT("quest_state")),S.Variables.FindRef(TEXT("kills")),
+        S.Variables.FindRef(TEXT("gold")),S.ExecutedActions);
+    return true;
+}
+
 FString UAkUGCRpgCreatorSubsystem::TestExampleMechanisms() const
 {
     if(!bOpen){return TEXT("请先创建或加载RPG文档。");}

@@ -22,6 +22,9 @@ private:
     void BuildTerrain();
     void BuildHeightmap();
     void BuildDialogs();
+    /** Trigger debugger section: trace list from an isolated traced run, plus the step cursor and watch list. */
+    void BuildDebug();
+    void RunDebugTrace();
     void Mutate(TFunction<void(FAkUGCRpgDocument&)> Edit);
     TSharedRef<SWidget> Choice(const FString& Label,const TArray<FString>& Options,TFunction<void(int32)> Select);
     TSharedRef<SWidget> Reference(FName Value,const TArray<FName>& Ids,TFunction<void(FName)> Select);
@@ -41,6 +44,11 @@ private:
     void SetEvent(FName Id,EAkUGCRpgEventType Type);
     TWeakObjectPtr<UAkUGCRpgCreatorSubsystem> Subsystem;
     TSharedPtr<SVerticalBox> UnitsBox,WorldBox,TriggersBox,QuestBox,TerrainBox,HeightmapBox,DialogSection;
+    TSharedPtr<SVerticalBox> DebugBox,DebugStepList,DebugWatchList;
+    /** Newest traced run, in execution order; the cursor selects which step the panel explains. */
+    TArray<FAkUGCRpgDebugStep> DebugSteps;
+    int32 DebugCursor=-1;
+    FString DebugStatus;
     // Height brush settings live on the panel so the buttons keep their values between rebuilds.
     double BrushCenterX=0.0,BrushCenterY=0.0,BrushRadius=600.0,BrushStrength=120.0;
     int32 BrushSurface=0;

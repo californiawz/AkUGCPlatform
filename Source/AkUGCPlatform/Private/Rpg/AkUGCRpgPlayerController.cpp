@@ -24,11 +24,31 @@ void AAkUGCRpgPlayerController::SetupInputComponent()
     InputComponent->BindKey(EKeys::Nine, IE_Pressed, this, &AAkUGCRpgPlayerController::UseSlot5);
     InputComponent->BindKey(EKeys::Zero, IE_Pressed, this, &AAkUGCRpgPlayerController::UseSlot6);
     InputComponent->BindKey(EKeys::F9, IE_Pressed, this, &AAkUGCRpgPlayerController::ToggleQuestLog);
+    InputComponent->BindKey(EKeys::F10, IE_Pressed, this, &AAkUGCRpgPlayerController::ToggleDebugView);
 }
 
 void AAkUGCRpgPlayerController::ToggleQuestLog()
 {
     if (auto* Hud = Cast<AAkUGCRpgHUD>(GetHUD())) { Hud->ToggleQuestLog(); }
+}
+
+void AAkUGCRpgPlayerController::ToggleDebugView()
+{
+    if (auto* Hud = Cast<AAkUGCRpgHUD>(GetHUD())) { Hud->ToggleDebugView(); }
+}
+
+void AAkUGCRpgPlayerController::RpgDebug(int32 Enabled)
+{
+    if (auto* Rpg = GetWorld()->GetSubsystem<UAkUGCRpgWorldSubsystem>())
+    {
+        Rpg->SetDebugTraceEnabled(Enabled != 0);
+        UE_LOG(LogTemp, Log, TEXT("RPG trigger debugger tracing %s."), Rpg->IsDebugTraceEnabled() ? TEXT("on") : TEXT("off"));
+    }
+}
+
+void AAkUGCRpgPlayerController::RpgDebugClear()
+{
+    if (auto* Rpg = GetWorld()->GetSubsystem<UAkUGCRpgWorldSubsystem>()) { Rpg->ClearDebugTrace(); }
 }
 
 void AAkUGCRpgPlayerController::RpgClickDialog(const FString& DialogId, const FString& ButtonId)

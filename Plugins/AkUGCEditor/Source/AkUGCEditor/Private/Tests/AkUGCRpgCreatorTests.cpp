@@ -393,4 +393,26 @@ bool FAkUGCRpgAuthorArrayFunctionTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Reloaded document validates"),FAkUGCRpgDocumentCodec::Validate(C->GetDocument(),&E));
     C->NewExample(E);return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgAuthorDebugRunTest,"AkUGC.Editor.RpgCreator.DebugTraceRun",EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgAuthorDebugRunTest::RunTest(const FString& Parameters)
+{
+    auto* C=GEditor?GEditor->GetEditorSubsystem<UAkUGCRpgCreatorSubsystem>():nullptr;
+    if(!TestNotNull(TEXT("Creator"),C)){return false;}
+    FString E;if(!C->NewExample(E)){AddError(E);return false;}
+    const FString Before=C->ExportDocumentJson();
+    const int64 Revision=C->GetRevision();
+    TArray<FAkUGCRpgDebugStep> Trace;FString Summary;
+    if(!C->DebugExampleRun(Trace,Summary,E)){AddError(E);return false;}
+    TestTrue(TEXT("Debug run returns a trace"),Trace.Num()>0);
+    TestTrue(TEXT("Debug run reports its outcome"),Summary.Contains(TEXT("调试运行完成")));
+    // The traced run is isolated: the edited document, its revision and the undo stacks stay untouched.
+    TestEqual(TEXT("Document is unchanged"),C->ExportDocumentJson(),Before);
+    TestEqual(TEXT("Revision is unchanged"),C->GetRevision(),Revision);
+    TestFalse(TEXT("Undo history is unchanged"),C->CanUndo());
+    TestTrue(TEXT("Every step names a trigger"),Trace.ContainsByPredicate([C](const FAkUGCRpgDebugStep& Step)
+    {return C->GetDocument().Triggers.ContainsByPredicate([&Step](const FAkUGCRpgTriggerDefinition& T){return T.Id==Step.TriggerId;});}));
+    TestTrue(TEXT("Steps carry watched values"),Trace.ContainsByPredicate([](const FAkUGCRpgDebugStep& Step){return Step.Watch.Num()>0;}));
+    TestTrue(TEXT("Steps are capped for the panel"),Trace.Num()<=AkUGCRpgLimits::MaxDebugTraceSteps);
+    C->NewExample(E);return true;
+}
 #endif

@@ -12,6 +12,9 @@ struct FAkUGCRpgDialogHit
     bool bEnabled = true;
 };
 
+struct FAkUGCRpgDocument;
+struct FAkUGCRpgSnapshot;
+
 UCLASS()
 class AKUGCPLATFORM_API AAkUGCRpgHUD : public AHUD
 {
@@ -26,9 +29,15 @@ public:
     /** F9 toggles the quest log; the dialog panel is never hidden because the document owns its visibility. */
     void ToggleQuestLog() { bShowQuestLog = !bShowQuestLog; }
     bool IsQuestLogVisible() const { return bShowQuestLog; }
+    /** F10 toggles the trigger debugger overlay; tracing itself is switched by the RpgDebug exec command. */
+    void ToggleDebugView() { bShowDebugView = !bShowDebugView; }
+    bool IsDebugViewVisible() const { return bShowDebugView; }
 
 private:
+    /** Left-side trigger debugger overlay: newest traced actions plus the values the next action will see. */
+    void DrawDebugOverlay(const FAkUGCRpgSnapshot& Snapshot, const FAkUGCRpgDocument& Document);
     TArray<FAkUGCRpgDialogHit> DialogHits;
     FName DrawnDialogId = NAME_None;
     bool bShowQuestLog = true;
+    bool bShowDebugView = false;
 };

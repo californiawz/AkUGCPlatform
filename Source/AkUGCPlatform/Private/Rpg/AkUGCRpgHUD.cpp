@@ -278,7 +278,7 @@ void AAkUGCRpgHUD::DrawHUD()
     const auto* Hero = S.Units.FindByPredicate([&](const auto& U) { return U.Id == PlayerId; });
     const auto* HeroDef = Hero ? Doc.Units.FindByPredicate([&](const auto& D) { return D.Id == Hero->UnitId; }) : nullptr;
     const float BarWidth = FMath::Min(720.0f, W - 40.0f), X0 = (W - BarWidth) * 0.5f, Y0 = H - 96.0f;    if (!Rpg->GetLastStatus().IsEmpty()) { Centered(Rpg->GetLastStatus(), W * 0.5f, Y0 - 26, Body, 1.05f); }
-    if (!Hero || !HeroDef) { PaintDialogs(); return; }
+    if (!Hero || !HeroDef) { DrawDebugOverlay(S, Doc); PaintDialogs(); return; }
     DrawRect(Panel, X0, Y0, BarWidth, 84);
     DrawText(HeroDef->DisplayName + (Hero->bAlive ? FString() : FString(TEXT("（已倒下）"))), FactionColor(HeroDef->Faction), X0 + 14, Y0 + 8, Font, 1.1f);
     const float StatX = X0 + 14 + FMath::Max(90.0f, TextWidth(HeroDef->DisplayName, 1.1f) + 16);
@@ -310,7 +310,65 @@ void AAkUGCRpgHUD::DrawHUD()
         Items += FString::Printf(TEXT("   [%d] %s"), (Slot + 5) % 10, *Name);
     }
     DrawText(Items, Gold, X0 + 14, Y0 + 58, Font);
+    DrawDebugOverlay(S, Doc);
     PaintDialogs();
+}
+
+void AAkUGCRpgHUD::DrawDebugOverlay(const FAkUGCRpgSnapshot& Snapshot, const FAkUGCRpgDocument& Document)
+{
+    using namespace AkUGCRpgHUDPrivate;
+    if (!bShowDebugView || !Canvas) { return; }
+    const auto* Rpg = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgWorldSubsystem>() : nullptr;
+    if (!Rpg) { return; }
+    UFont* Font = GEngine ? GEngine->GetSmallFont() : nullptr;
+    const float LineHeight = 18.0f;
+    const auto TextWidth = [&](const FString& Text, float Scale)
+    {
+        float Width = 0.0f, Height = 0.0f;
+        GetTextSize(Text, Width, Height, Font, Scale);
+        return Width;
+    };
+    // The newest Shown actions, newest first; the overlay is a live tail, not a scrollable history.
+    const int32 Shown = 8;
+    const int32 Total = Snapshot.DebugTrace.Num();
+    const int32 Count = FMath::Min(Shown, Total);
+    TArray<TPair<FString, FLinearColor>> Lines;
+    const bool bTracing = Rpg->IsDebugTraceEnabled();
+    Lines.Emplace(FString::Printf(TEXT("%s    动作 %d"), bTracing ? TEXT("记录中") : TEXT("已暂停记录"),
+        Snapshot.ExecutedActions), bTracing ? FLinearColor(0.45f, 1.0f, 0.55f) : Dim);
+    if (Count == 0)
+    {
+        Lines.Emplace(TEXT("暂无轨迹；控制台执行 RpgDebug 1 开始记录"), Dim);
+    }
+    for (int32 Index = Total - 1; Index >= Total - Count; --Index)
+    {
+        const FAkUGCRpgDebugStep& Step = Snapshot.DebugTrace[Index];
+        const FAkUGCRpgTriggerDefinition* Trigger = Document.Triggers.FindByPredicate(
+            [&Step](const FAkUGCRpgTriggerDefinition& T) { return T.Id == Step.TriggerId; });
+        const FString Name = Trigger && !Trigger->DisplayName.IsEmpty() ? Trigger->DisplayName : Step.TriggerId.ToString();
+        Lines.Emplace(FString::Printf(TEXT("%s  %s"), *Name, *Rpg->DescribeDebugStep(Step)), Body);
+    }
+    if (Count > 0)
+    {
+        // Watch values belong to the action at the tail: what the next action would see.
+        const FAkUGCRpgDebugStep& Last = Snapshot.DebugTrace.Last();
+        Lines.Emplace(TEXT("观察变量（本次动作执行前）"), Gold);
+        if (Last.Watch.IsEmpty()) { Lines.Emplace(TEXT("   无标量变量"), Dim); }
+        for (const FAkUGCRpgWatchValue& Watch : Last.Watch)
+        {
+            Lines.Emplace(FString::Printf(TEXT("   %s = %d"), *Watch.Id.ToString(), Watch.Value), Story);
+        }
+    }
+    float PanelWidth = 300.0f;
+    for (const auto& Line : Lines) { PanelWidth = FMath::Max(PanelWidth, TextWidth(Line.Key, 1.0f) + 28.0f); }
+    PanelWidth = FMath::Min(PanelWidth, Canvas->ClipX * 0.5f);
+    const float X0 = 12.0f, Y0 = 120.0f;
+    DrawRect(Panel, X0, Y0, PanelWidth, Lines.Num() * LineHeight + 30);
+    DrawText(TEXT("触发器调试器  F10 关闭"), Title, X0 + 14, Y0 + 10, Font, 1.05f);
+    for (int32 Index = 0; Index < Lines.Num(); ++Index)
+    {
+        DrawText(Lines[Index].Key, Lines[Index].Value, X0 + 14, Y0 + 30 + Index * LineHeight, Font, 1.0f);
+    }
 }
 
 const FAkUGCRpgDialogHit* AAkUGCRpgHUD::HitDialogButton(const FVector2D& Screen) const

@@ -37,6 +37,12 @@ public:
     int64 GetRevision() const {return Revision;}
     UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
     FString TestExampleMechanisms() const;
+    /** Trigger debugger: runs the example scenario in an isolated traced runtime and returns the steps.
+     * Never touches the edited document, the undo stack or PIE; Summary receives the same counts as
+     * TestExampleMechanisms so the panel can show both the trace and the outcome.
+     */
+    UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
+    bool DebugExampleRun(TArray<FAkUGCRpgDebugStep>& OutTrace,FString& Summary,FString& Error) const;
     UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
     bool AddElement(EAkUGCRpgAuthorElement Kind,FName& OutId,FString& Error);
     UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")

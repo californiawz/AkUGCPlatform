@@ -37,6 +37,9 @@ namespace AkUGCRpgLimits
     inline constexpr int32 MaxSpawnPerAction = 16;
     /** Dead runtime-created units are removed after this many game seconds; document units stay revivable. */
     inline constexpr double CorpseSeconds = 8.0;
+    /** Trigger debugger: per-action trace entries kept while tracing, plus watched values per entry. */
+    inline constexpr int32 MaxDebugTraceSteps = 64;
+    inline constexpr int32 MaxDebugWatchValues = 16;
     /** Unit movement/attack simulation step in game seconds. */
     inline constexpr double SimulationStep = 0.1;
     inline constexpr double DefaultMoveSpeed = 300.0;
@@ -957,6 +960,8 @@ public:
     /** Interact, UnitKilled and RegionEnter carry a triggering unit; GameStart and Timer do not.
      * Function inherits its caller's unit, so a missing unit there fails at run time instead. */
     static bool HasTriggeringUnit(EAkUGCRpgEventType Event);
+    /** Authoring/JSON spelling of an action type, e.g. "SetVariable"; used by the trigger debugger. */
+    static FString ActionTypeToString(EAkUGCRpgActionType Type);
     static bool IsBlockOpener(EAkUGCRpgActionType Type);
     static bool IsUnitLoop(EAkUGCRpgActionType Type);
     /** Checks block balance and depth. Match: If->Else or End, Else->End, Repeat/ForEach->End, End->opener, else INDEX_NONE. */

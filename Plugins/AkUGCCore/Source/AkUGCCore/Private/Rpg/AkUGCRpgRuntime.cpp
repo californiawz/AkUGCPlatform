@@ -1115,6 +1115,58 @@ bool FAkUGCRpgRuntime::ExecuteFunction(FAkUGCRpgSnapshot& State, const FAkUGCRpg
     return bExecuted;
 }
 
+void FAkUGCRpgRuntime::RecordDebugStep(FAkUGCRpgSnapshot& State, FName TriggerId, int32 ActionIndex,
+    EAkUGCRpgActionType ActionType, int32 Depth) const
+{
+    using namespace AkUGCRpgRuntimePrivate;
+    if (!bDebugTraceEnabled) { return; }
+    FAkUGCRpgDebugStep Step;
+    Step.TriggerId = TriggerId;
+    Step.ActionIndex = ActionIndex;
+    Step.ActionType = ActionType;
+    Step.Depth = Depth;
+    // Globals in document order keep the panel/overlay listing stable between runs.
+    for (const FAkUGCRpgVariableDefinition& Variable : Document.Variables)
+    {
+        if (Step.Watch.Num() >= AkUGCRpgLimits::MaxDebugWatchValues) { break; }
+        if (const int32* Found = FindScalar(State, Variable.Id))
+        {
+            FAkUGCRpgWatchValue Watch;
+            Watch.Id = Variable.Id;
+            Watch.Value = *Found;
+            Step.Watch.Add(Watch);
+        }
+    }
+    // The running trigger's locals follow, so a loop counter shows up next to the globals it drives.
+    if (State.Scopes.Num() > 0)
+    {
+        for (const FAkUGCRpgVariableValues& Values : State.Scopes.Last().Locals)
+        {
+            if (Step.Watch.Num() >= AkUGCRpgLimits::MaxDebugWatchValues) { break; }
+            FAkUGCRpgWatchValue Watch;
+            Watch.Id = Values.Id;
+            Watch.Value = Values.Values.Num() > 0 ? Values.Values[0] : 0;
+            Step.Watch.Add(Watch);
+        }
+    }
+    State.DebugTrace.Add(MoveTemp(Step));
+    if (State.DebugTrace.Num() > AkUGCRpgLimits::MaxDebugTraceSteps)
+    {
+        State.DebugTrace.RemoveAt(0, State.DebugTrace.Num() - AkUGCRpgLimits::MaxDebugTraceSteps, EAllowShrinking::No);
+    }
+}
+
+void FAkUGCRpgRuntime::ClearDebugTrace()
+{
+    Snapshot.DebugTrace.Reset();
+}
+
+FString FAkUGCRpgRuntime::DescribeDebugStep(const FAkUGCRpgDebugStep& Step) const
+{
+    return FString::Printf(TEXT("%s #%d %s (depth %d)"), *Step.TriggerId.ToString(), Step.ActionIndex + 1,
+        *FAkUGCRpgDocumentCodec::ActionTypeToString(Step.ActionType), Step.Depth);
+}
+
 bool FAkUGCRpgRuntime::RunBlock(FAkUGCRpgSnapshot& State, const FAkUGCRpgTriggerDefinition& T, const TArray<int32>& Match,
     int32 Begin, int32 End, FName Unit, int32& Budget, int32 Depth, FString* Error) const
 {
@@ -1125,6 +1177,8 @@ bool FAkUGCRpgRuntime::RunBlock(FAkUGCRpgSnapshot& State, const FAkUGCRpgTrigger
         if (!Spend(Budget, Error)) { return false; }
         if (State.ExecutedActions == MAX_int32) { return Fail(Error, TEXT("RPG executed-action counter overflow.")); }
         ++State.ExecutedActions;
+        // Recorded before the action runs: a debugger should show what the action is about to see.
+        RecordDebugStep(State, T.Id, I, A.Type, Depth);
         switch (A.Type)
         {
         case EAkUGCRpgActionType::If:

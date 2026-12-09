@@ -1,4 +1,5 @@
 #include "Widgets/SAkUGCRpgCreatorPanel.h"
+#include "Rpg/AkUGCRpgRuntime.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SComboButton.h"
@@ -124,6 +125,7 @@ void SAkUGCRpgCreatorPanel::Construct(const FArguments&,UAkUGCRpgCreatorSubsyste
             +SHorizontalBox::Slot().AutoWidth().Padding(2)[SNew(SButton).Text(FText::FromString(TEXT("地形与装饰物"))).OnClicked_Lambda([this](){SectionSwitcher->SetActiveWidgetIndex(4);return FReply::Handled();})]
             +SHorizontalBox::Slot().AutoWidth().Padding(2)[SNew(SButton).Text(FText::FromString(TEXT("地形高度图"))).OnClicked_Lambda([this](){SectionSwitcher->SetActiveWidgetIndex(5);return FReply::Handled();})]
             +SHorizontalBox::Slot().AutoWidth().Padding(2)[SNew(SButton).Text(FText::FromString(TEXT("对话与按钮"))).OnClicked_Lambda([this](){SectionSwitcher->SetActiveWidgetIndex(6);return FReply::Handled();})]
+            +SHorizontalBox::Slot().AutoWidth().Padding(2)[SNew(SButton).Text(FText::FromString(TEXT("触发器调试器"))).OnClicked_Lambda([this](){SectionSwitcher->SetActiveWidgetIndex(7);return FReply::Handled();})]
         ]
         +SVerticalBox::Slot().AutoHeight().Padding(8)[SAssignNew(SectionSwitcher,SWidgetSwitcher)
             +SWidgetSwitcher::Slot()[SAssignNew(UnitsBox,SVerticalBox)]
@@ -133,6 +135,7 @@ void SAkUGCRpgCreatorPanel::Construct(const FArguments&,UAkUGCRpgCreatorSubsyste
             +SWidgetSwitcher::Slot()[SAssignNew(TerrainBox,SVerticalBox)]
             +SWidgetSwitcher::Slot()[SAssignNew(HeightmapBox,SVerticalBox)]
             +SWidgetSwitcher::Slot()[SAssignNew(DialogSection,SVerticalBox)]
+            +SWidgetSwitcher::Slot()[SAssignNew(DebugBox,SVerticalBox)]
         ]
         +SVerticalBox::Slot().AutoHeight().Padding(8)[SNew(SExpandableArea).InitiallyCollapsed(true)
             .HeaderContent()[SNew(STextBlock).Text(FText::FromString(TEXT("高级JSON（可选，不是必需的创作入口）")))]
@@ -140,7 +143,7 @@ void SAkUGCRpgCreatorPanel::Construct(const FArguments&,UAkUGCRpgCreatorSubsyste
                 +SVerticalBox::Slot().AutoHeight()[SAssignNew(JsonBox,SMultiLineEditableTextBox)]
                 +SVerticalBox::Slot().AutoHeight()[SNew(SButton).Text(FText::FromString(TEXT("校验并应用JSON（一次撤销）"))).OnClicked_Lambda([this](){FString E;Status=Subsystem->ApplyDocumentJson(JsonBox->GetText().ToString(),E)?TEXT("已应用JSON。"):E;return FReply::Handled();})]
             ]]
-        +SVerticalBox::Slot().AutoHeight().Padding(8)[SNew(STextBlock).AutoWrapText(true).Text(FText::FromString(TEXT("试玩：/Game/Maps/RPG_CreatorDemo。保存后重新Play读取文档。I交互；点击地面移动；近距离空格攻击；Enter重置。数字键1-4施放英雄技能，5-0使用物品栏。命令行-RpgExample=BountyHunt、TotemTrial、GnollRaid、ArcaneSkirmish、LootRun、QuestRun、TerrainRun、HeightmapRun、GatherRun、PaintRun、DialogRun或ArrayRun试玩示例。已支持表达式、数组变量与触发器局部变量、带参与嵌套的函数调用、控制流、创建单位、单位命令、警戒AI、技能与Buff、物品栏/装备/掉落、任务与任务日志、地形块与装饰物（含2D阻挡与沿墙绕行）、高度图刷子与网格A*寻路、可破坏装饰物与采集、调色板分层地表纹理（混合/擦除笔刷）、模态对话面板与按钮事件；玩家自定义UI布局、触发器调试器及公开Mod发布仍待建设。")))]
+        +SVerticalBox::Slot().AutoHeight().Padding(8)[SNew(STextBlock).AutoWrapText(true).Text(FText::FromString(TEXT("试玩：/Game/Maps/RPG_CreatorDemo。保存后重新Play读取文档。I交互；点击地面移动；近距离空格攻击；Enter重置。数字键1-4施放英雄技能，5-0使用物品栏。命令行-RpgExample=BountyHunt、TotemTrial、GnollRaid、ArcaneSkirmish、LootRun、QuestRun、TerrainRun、HeightmapRun、GatherRun、PaintRun、DialogRun或ArrayRun试玩示例。已支持表达式、数组变量与触发器局部变量、带参与嵌套的函数调用、控制流、创建单位、单位命令、警戒AI、技能与Buff、物品栏/装备/掉落、任务与任务日志、地形块与装饰物（含2D阻挡与沿墙绕行）、高度图刷子与网格A*寻路、可破坏装饰物与采集、调色板分层地表纹理（混合/擦除笔刷）、模态对话面板与按钮事件；触发器调试器（记录/逐步回看/观察变量）已在作者的隔离调试运行与PIE叠加层中提供；玩家自定义UI布局及公开Mod发布仍待建设。")))]
     ]];
     if(Subsystem.IsValid()&&!Subsystem->HasProject())
     {FString E;if(!Subsystem->LoadProject(UAkUGCRpgCreatorSubsystem::DefaultPath(),E)){Subsystem->NewExample(E);}}
@@ -162,7 +165,7 @@ void SAkUGCRpgCreatorPanel::Mutate(TFunction<void(FAkUGCRpgDocument&)> Edit)
 void SAkUGCRpgCreatorPanel::Refresh()
 {
     if(!Subsystem.IsValid()){Status=TEXT("作者子系统不可用。");return;}
-    Revision=Subsystem->GetRevision();BuildUnits();BuildWorld();BuildTriggers();BuildQuests();BuildTerrain();BuildHeightmap();BuildDialogs();
+    Revision=Subsystem->GetRevision();BuildUnits();BuildWorld();BuildTriggers();BuildQuests();BuildTerrain();BuildHeightmap();BuildDialogs();BuildDebug();
     if(JsonBox){JsonBox->SetText(FText::FromString(Subsystem->ExportDocumentJson()));}
 }
 TSharedRef<SWidget> SAkUGCRpgCreatorPanel::Choice(const FString& Label,const TArray<FString>& Options,TFunction<void(int32)> Select)
@@ -977,4 +980,56 @@ TSharedRef<SWidget> SAkUGCRpgCreatorPanel::ConditionEditor(const FAkUGCRpgCondit
         +SVerticalBox::Slot().AutoHeight()[ExpressionEditor(TEXT("左侧"),FullFromVariable(C.LeftExpression,C.Variable),bTriggering,[Edit](const FAkUGCRpgExpression& Full){Edit([&](FAkUGCRpgCondition& Out){StoreVariable(Full,Out.LeftExpression,Out.Variable);});})]
         +SVerticalBox::Slot().AutoHeight()[Choice(Operators[static_cast<uint8>(C.Operator)],Operators,[Edit](int32 V){Edit([V](FAkUGCRpgCondition& Out){Out.Operator=static_cast<EAkUGCRpgConditionOperator>(V);});})]
         +SVerticalBox::Slot().AutoHeight()[ExpressionEditor(TEXT("右侧"),FullFromLiteral(C.ValueExpression,C.Value),bTriggering,[Edit](const FAkUGCRpgExpression& Full){Edit([&](FAkUGCRpgCondition& Out){StoreLiteral(Full,Out.ValueExpression,Out.Value);});})];
+}
+void SAkUGCRpgCreatorPanel::RunDebugTrace()
+{
+    DebugSteps.Reset();DebugCursor=-1;
+    if(!Subsystem.IsValid()){DebugStatus=TEXT("作者子系统不可用。");BuildDebug();return;}
+    FString Summary,Error;
+    if(Subsystem->DebugExampleRun(DebugSteps,Summary,Error)){DebugStatus=Summary;DebugCursor=DebugSteps.Num()-1;}
+    else{DebugStatus=Error;}
+    BuildDebug();
+}
+void SAkUGCRpgCreatorPanel::BuildDebug()
+{
+    if(!DebugBox){return;}DebugBox->ClearChildren();
+    DebugBox->AddSlot().AutoHeight().Padding(4)[SNew(STextBlock).AutoWrapText(true).Text(FText::FromString(
+        TEXT("调试器只观察，不改变规则：轨迹在隔离运行时记录，绝不写入文档、撤销栈或PIE。PIE里按F10显示叠加层，控制台执行 RpgDebug 1 开始记录、RpgDebug 0 停止、RpgDebugClear 清空。")) )];
+    DebugBox->AddSlot().AutoHeight().Padding(4)[SNew(SHorizontalBox)
+        +SHorizontalBox::Slot().AutoWidth().Padding(2)[SNew(SButton).Text(FText::FromString(TEXT("调试运行（记录轨迹）"))).OnClicked_Lambda([this](){RunDebugTrace();return FReply::Handled();})]
+        +SHorizontalBox::Slot().AutoWidth().Padding(2)[SNew(SButton).Text(FText::FromString(TEXT("清空轨迹"))).OnClicked_Lambda([this](){DebugSteps.Reset();DebugCursor=-1;DebugStatus=TEXT("已清空轨迹。");BuildDebug();return FReply::Handled();})]
+        +SHorizontalBox::Slot().AutoWidth().Padding(2)[SNew(SButton).Text(FText::FromString(TEXT("上一步"))).IsEnabled_Lambda([this](){return DebugCursor>0;}).OnClicked_Lambda([this](){--DebugCursor;BuildDebug();return FReply::Handled();})]
+        +SHorizontalBox::Slot().AutoWidth().Padding(2)[SNew(SButton).Text(FText::FromString(TEXT("下一步"))).IsEnabled_Lambda([this](){return DebugCursor>=0&&DebugCursor+1<DebugSteps.Num();}).OnClicked_Lambda([this](){++DebugCursor;BuildDebug();return FReply::Handled();})]
+        +SHorizontalBox::Slot().AutoWidth().Padding(2)[SNew(SButton).Text(FText::FromString(TEXT("最近一步"))).IsEnabled_Lambda([this](){return !DebugSteps.IsEmpty();}).OnClicked_Lambda([this](){DebugCursor=DebugSteps.Num()-1;BuildDebug();return FReply::Handled();})]
+    ];
+    DebugBox->AddSlot().AutoHeight().Padding(4)[SNew(STextBlock).AutoWrapText(true).Text_Lambda([this](){return FText::FromString(DebugStatus);})];
+    const int32 Total=DebugSteps.Num();
+    const FAkUGCRpgDocument Doc=Subsystem.IsValid()?Subsystem->GetDocument():FAkUGCRpgDocument();
+    // A bounded window around the cursor keeps a long trace readable without a scroll widget.
+    const int32 MaxRows=12;int32 First=0;
+    if(Total>MaxRows){First=FMath::Clamp(DebugCursor-MaxRows/2,0,Total-MaxRows);}
+    DebugBox->AddSlot().AutoHeight().Padding(4)[SNew(STextBlock).Text(FText::FromString(Total>0
+        ?FString::Printf(TEXT("轨迹 %d 步；当前第 %d 步（显示 %d-%d）"),Total,DebugCursor+1,First+1,FMath::Min(Total,First+MaxRows))
+        :FString(TEXT("还没有轨迹；点“调试运行（记录轨迹）”生成。"))))];
+    DebugBox->AddSlot().AutoHeight().Padding(4)[SAssignNew(DebugStepList,SVerticalBox)];
+    DebugBox->AddSlot().AutoHeight().Padding(4)[SAssignNew(DebugWatchList,SVerticalBox)];
+    for(int32 I=First;I<FMath::Min(Total,First+MaxRows);++I)
+    {
+        const FAkUGCRpgDebugStep& Step=DebugSteps[I];
+        const auto* Trigger=Doc.Triggers.FindByPredicate([&Step](const FAkUGCRpgTriggerDefinition& T){return T.Id==Step.TriggerId;});
+        const FString Name=Trigger&&!Trigger->DisplayName.IsEmpty()?Trigger->DisplayName:Step.TriggerId.ToString();
+        const FString Line=FString::Printf(TEXT("%s%d. %s  动作#%d %s（层级%d）"),I==DebugCursor?TEXT("▶ "):TEXT("   "),I+1,*Name,
+            Step.ActionIndex+1,*FAkUGCRpgDocumentCodec::ActionTypeToString(Step.ActionType),Step.Depth);
+        DebugStepList->AddSlot().AutoHeight()[SNew(STextBlock).Text(FText::FromString(Line))];
+    }
+    if(DebugSteps.IsValidIndex(DebugCursor))
+    {
+        const FAkUGCRpgDebugStep& Step=DebugSteps[DebugCursor];
+        DebugWatchList->AddSlot().AutoHeight()[SNew(STextBlock).Text(FText::FromString(TEXT("观察变量（该动作执行前）：")))];
+        if(Step.Watch.IsEmpty()){DebugWatchList->AddSlot().AutoHeight()[SNew(STextBlock).Text(FText::FromString(TEXT("  无标量变量")))];}
+        for(const FAkUGCRpgWatchValue& Watch:Step.Watch)
+        {
+            DebugWatchList->AddSlot().AutoHeight()[SNew(STextBlock).Text(FText::FromString(FString::Printf(TEXT("  %s = %d"),*Watch.Id.ToString(),Watch.Value)))];
+        }
+    }
 }

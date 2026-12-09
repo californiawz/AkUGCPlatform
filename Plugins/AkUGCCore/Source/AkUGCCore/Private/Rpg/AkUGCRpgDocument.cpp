@@ -1845,6 +1845,13 @@ bool FAkUGCRpgDocumentCodec::HasTriggeringUnit(EAkUGCRpgEventType Event)
         || Event == EAkUGCRpgEventType::DoodadDestroyed;
 }
 
+FString FAkUGCRpgDocumentCodec::ActionTypeToString(EAkUGCRpgActionType Type)
+{
+    using namespace AkUGCRpgDocumentPrivate;
+    const int32 Index = static_cast<uint8>(Type);
+    return Index >= 0 && Index < UE_ARRAY_COUNT(Actions) ? FString(Actions[Index]) : FString(TEXT("Unknown"));
+}
+
 bool FAkUGCRpgDocumentCodec::IsBlockOpener(EAkUGCRpgActionType Type)
 {
     return Type == EAkUGCRpgActionType::If || Type == EAkUGCRpgActionType::Repeat || IsUnitLoop(Type);

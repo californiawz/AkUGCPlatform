@@ -186,6 +186,38 @@ struct AKUGCCORE_API FAkUGCRpgDialogState
     TArray<FAkUGCRpgDialogButtonState> Buttons;
 };
 
+/** One watched scalar in a debug step: a global variable, an array's first element, or a live local. */
+USTRUCT(BlueprintType)
+struct AKUGCCORE_API FAkUGCRpgWatchValue
+{
+    GENERATED_BODY()
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    FName Id;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    int32 Value = 0;
+};
+
+/** One traced action, recorded immediately before it runs, so Watch is the state the action sees. */
+USTRUCT(BlueprintType)
+struct AKUGCCORE_API FAkUGCRpgDebugStep
+{
+    GENERATED_BODY()
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    FName TriggerId;
+    /** Index into the trigger's Actions array. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    int32 ActionIndex = 0;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    EAkUGCRpgActionType ActionType = EAkUGCRpgActionType::Message;
+    /** Trigger nesting depth: 0 for the fired trigger, +1 per RunTrigger/RunFunction. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    int32 Depth = 0;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    TArray<FAkUGCRpgWatchValue> Watch;
+};
+
 USTRUCT(BlueprintType)
 struct AKUGCCORE_API FAkUGCRpgSnapshot
 {
@@ -238,6 +270,9 @@ struct AKUGCCORE_API FAkUGCRpgSnapshot
     /** One entry per document dialog, in document order; hidden until ShowDialog runs. */
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
     TArray<FAkUGCRpgDialogState> Dialogs;
+    /** Oldest to newest, only filled while the trigger debugger is tracing; bounded by MaxDebugTraceSteps. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    TArray<FAkUGCRpgDebugStep> DebugTrace;
 
     FRandomStream Random;
     TMap<FName, TSet<FName>> RegionMembership;
@@ -256,6 +291,15 @@ public:
     bool Load(const FAkUGCRpgDocument& Document, FString* Error = nullptr);
     /** Only between Load and Start. Load resets the seed to a fixed default for reproducible tests. */
     bool SetRandomSeed(int32 Seed, FString* Error = nullptr);
+    /** Trigger debugger: records one FAkUGCRpgDebugStep per executed action into Snapshot.DebugTrace.
+     * Off by default, so shipped play pays nothing; toggling never changes rule outcomes.
+     */
+    void SetDebugTraceEnabled(bool bEnabled) { bDebugTraceEnabled = bEnabled; }
+    bool IsDebugTraceEnabled() const { return bDebugTraceEnabled; }
+    /** Drops the recorded trace (leaving tracing on or off as configured). */
+    void ClearDebugTrace();
+    /** Title for one traced action, for debugger lists and the in-game overlay. */
+    FString DescribeDebugStep(const FAkUGCRpgDebugStep& Step) const;
     /** Emits GameStart once; initial region membership does not emit RegionEnter. */
     bool Start(FString* Error = nullptr);
     /** Player clicked one button of a visible dialog: counts the click and emits DialogButtonClicked
@@ -305,6 +349,9 @@ public:
     FString DialogMessage(FName DialogId) const;
 
 private:
+    /** Appends one traced action (bounded ring) when tracing is on; never fails and never changes outcomes. */
+    void RecordDebugStep(FAkUGCRpgSnapshot& State, FName TriggerId, int32 ActionIndex,
+        EAkUGCRpgActionType ActionType, int32 Depth) const;
     bool RequireStarted(FString* Error) const;
     bool IsFriendly(const FAkUGCRpgUnitState& Unit) const;
     /** Depth 0 for commands; action-caused events run at Depth + 1. Triggering may be None. */
@@ -380,5 +427,7 @@ private:
      */
     mutable FAkUGCRpgNavGrid NavGrid;
     mutable bool bHasNavGrid = false;
+    /** Debugger switch; mutable so const evaluation paths can trace without changing results. */
+    mutable bool bDebugTraceEnabled = false;
     bool bLoaded = false;
 };
