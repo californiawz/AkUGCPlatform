@@ -42,6 +42,17 @@ bool UAkUGCRpgNetSubsystem::LobbyProbeRequested()
     return bRequested;
 }
 
+bool UAkUGCRpgNetSubsystem::LobbyProbeBadTicketRequested()
+{
+    static const bool bRequested = []
+    {
+        FString Value;
+        return FParse::Value(FCommandLine::Get(), TEXT("RpgLobbyProbeForgedTicket="), Value)
+            && !Value.IsEmpty() && Value != TEXT("0");
+    }();
+    return bRequested;
+}
+
 EAkUGCRpgRoomRole UAkUGCRpgNetSubsystem::RequestedRole()
 {
     FString Value;
@@ -843,6 +854,13 @@ bool UAkUGCRpgNetSubsystem::HostRejoin(AAkUGCRpgPlayerController* PC, FName Play
         FrameJsons.Num());
     UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] %s"), *OutMessage);
     return true;
+}
+
+void UAkUGCRpgNetSubsystem::GuestRejoinFailed(const FString& Reason)
+{
+    Link.NoteRejoinFailed(Reason);
+    UE_LOG(LogTemp, Warning, TEXT("[AkUGCRpgNet] rejoin FAILED: %s"), *Reason);
+    NoteStatus(FString::Printf(TEXT("rejoin failed: %s"), *Reason));
 }
 
 void UAkUGCRpgNetSubsystem::GuestTicket(int32 Seat, const FString& Token)
@@ -1846,6 +1864,15 @@ void UAkUGCRpgNetSubsystem::LobbyProbeTick(float DeltaTime)
             Client.GetFrame(), Client.GetBufferedFrames());
     }
     // A probe run that got kicked puts itself back in: rejoin is a player action, and the probe is the player.
+    if (PC && Link.NeedsRejoin() && !bLobbyProbeBadTicketSent && LobbyProbeBadTicketRequested())
+    {
+        // One deliberate refusal first: the acceptance run has to prove the host *checks* the ticket, not just that
+        // a rejoin works when everything is right.
+        bLobbyProbeBadTicketSent = true;
+        PC->ServerRpgRejoin(GetLocalLobbyName().ToString(), TEXT("00000000-0000-bad"));
+        UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=guest rejoin attempted with a forged ticket"));
+        return;
+    }
     if (PC && Link.NeedsRejoin() && !bLobbyProbeRejoinSent)
     {
         bLobbyProbeRejoinSent = true;

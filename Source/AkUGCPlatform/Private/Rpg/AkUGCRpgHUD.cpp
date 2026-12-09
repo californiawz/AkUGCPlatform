@@ -414,8 +414,11 @@ void AAkUGCRpgHUD::DrawLinkHint()
     if (!Net) { return; }
     const FAkUGCRpgClientLink& Link = Net->GetLink();
     if (!Link.ShouldShowHint()) { return; }
+    const bool bRejoining = Link.IsRejoining();
     const bool bKicked = Link.NeedsRejoin();
-    const FString Line = bKicked
+    const FString Line = bRejoining
+        ? FString::Printf(TEXT("正在重新加入…　%s"), *Link.GetReason())
+        : bKicked
         ? FString::Printf(TEXT("已断开：%s　按 R 重新加入（按座位名 + 重连票据校验）"), *Link.GetReason())
         : FString::Printf(TEXT("正在等待主机…　%s　已等 %.1f 秒"), *Link.GetReason(), Link.GetSecondsSinceFrame());
     UFont* Font = GEngine->GetSmallFont();

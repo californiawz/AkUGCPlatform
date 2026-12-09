@@ -97,6 +97,9 @@ public:
     /** Host -> guest: the rejoin ticket for this seat, sent when the seat is handed out. */
     UFUNCTION(Client, Reliable)
     void ClientRpgTicket(int32 Seat, const FString& Ticket);
+    /** Host -> guest: the rejoin was refused, with the reason the player gets to read. */
+    UFUNCTION(Client, Reliable)
+    void ClientRpgRejoinFailed(const FString& Reason);
     /** Host -> guest: the recorded frames from 0 to the host's frontier, so the guest can catch up by replaying. */
     UFUNCTION(Client, Reliable)
     void ClientRpgRejoin(int32 Slot, const FString& PlayerId, const TArray<FString>& RoomPlayers,

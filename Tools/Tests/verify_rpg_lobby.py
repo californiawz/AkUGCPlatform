@@ -165,6 +165,9 @@ def verify(args):
             # ...but only for a burst: once the guest is kicked the wire recovers, so the rejoin has something to
             # rejoin into. In the waiting run the loss never stops, because that run is about the kick itself.
             fault_args += [f"-RpgNetFrameDropLimit={args.drop_limit}"]
+            if args.forged_ticket:
+                # One deliberate refusal before the real rejoin: the host must check the ticket, not just accept.
+                fault_args += ["-RpgLobbyProbeForgedTicket=1"]
         if args.fault:
             fault_args += [f"-RpgNetDrop={args.drop}", f"-RpgNetStall={args.stall}",
                            f"-RpgNetStallAt={args.stall_at}"]
@@ -191,6 +194,9 @@ def verify(args):
         if args.rejoin:
             # Kicked, then re-admitted from the recording: both halves are evidence, in that order.
             guest.wait_for("role=guest link=3", 180)
+            if args.forged_ticket:
+                guest.wait_for("[AkUGCRpgNet] rejoin FAILED", 120)
+                guest.wait_for("role=guest link=4", 60)
             guest.wait_for("[AkUGCRpgNet] REJOINED frame=", 180)
             time.sleep(1.0)
         if args.waiting:
@@ -321,6 +327,12 @@ def verify(args):
         if args.rejoin:
             rejoin_frame = re.search(r"\[AkUGCRpgNet\] REJOINED frame=(\d+) replayed=(\d+) of (\d+)", guest_text)
             check("guest_was_kicked_first", "KICKED:" in guest_text, tail(guest_text, 3))
+            if args.forged_ticket:
+                check("forged_ticket_was_refused",
+                      "rejoin FAILED" in guest_text and "does not match" in guest_text,
+                      tail(guest_text, 3))
+                check("player_saw_the_rejoining_state", "role=guest link=4" in guest_text,
+                      "no Rejoining phase in the guest log")
             check("guest_holds_a_rejoin_ticket", "rejoin ticket received for seat" in guest_text,
                   "no ticket line in the guest log")
             check("rejoin_went_through_the_player_entry", "rejoin requested (R)" in guest_text,
@@ -370,6 +382,7 @@ def verify(args):
             "transport_drop": bool(args.transport_drop),
             "waiting": bool(args.waiting),
             "rejoin": bool(args.rejoin),
+            "forged_ticket": bool(args.forged_ticket),
             "duration_seconds": round(time.monotonic() - started, 1),
             "host_snapshot": host_sig,
             "guest_snapshot": guest_sig,
@@ -414,6 +427,8 @@ def main():
                         help="also drop every Nth committed frame, so the hole is guaranteed")
     parser.add_argument("--rejoin", action="store_true",
                         help="kick the guest by losing frames, then re-admit it from the recorded replay")
+    parser.add_argument("--forged-ticket", action="store_true",
+                        help="try one rejoin with a forged ticket first (only with --rejoin)")
     parser.add_argument("--drop-limit", type=int, default=6,
                         help="how many frames the every-Nth loss affects before it stops")
     parser.add_argument("--waiting", action="store_true",

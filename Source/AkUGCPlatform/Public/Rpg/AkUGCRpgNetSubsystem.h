@@ -49,6 +49,8 @@ public:
      * and panel digests so Tools/Tests/verify_rpg_lobby.py can compare two machines without XR.
      */
     static bool LobbyProbeRequested();
+    /** -RpgLobbyProbeForgedTicket=1: try one rejoin with a forged ticket before the real one. */
+    static bool LobbyProbeBadTicketRequested();
 
     virtual void Deinitialize() override;
     virtual void Tick(float DeltaTime) override;
@@ -155,6 +157,10 @@ public:
     int32 GetResentFrames() const { return ResentFrames; }
     /** What this machine's connection looks like to the player: live, waiting for the host, or kicked. */
     const FAkUGCRpgClientLink& GetLink() const { return Link; }
+    /** The same link state, writable: the controller records that the player asked to rejoin. */
+    FAkUGCRpgClientLink& GetLinkMutable() { return Link; }
+    /** Guest: the host refused the rejoin; the player goes back to "kicked" with the host's reason. */
+    void GuestRejoinFailed(const FString& Reason);
     int32 GetResendRequests() const { return ResendRequests; }
     /** Guest: the host's snapshot; the guest never mutates it, it only reads its own row out of it. */
     void GuestLobbyState(const FString& Json);
@@ -219,6 +225,7 @@ private:
     bool bLobbyProbeFrameLogged = false;
     bool bLobbyProbeInterpLogged = false;
     bool bLobbyProbeRejoinSent = false;
+    bool bLobbyProbeBadTicketSent = false;
     /** Last interpolation state the probe reported, so only real transitions are logged. */
     int32 LastProbeInterpState = -1;
     FAkUGCRpgNetFaultInjector FaultInjector;

@@ -80,6 +80,37 @@ bool FAkUGCRpgClientLinkTest::RunTest(const FString& Parameters)
     Link.NoteGapAbandoned(TEXT("ignored"), 15.0);
     TestEqual(TEXT("Nothing downgrades a kick"), (int32)Link.GetPhase(), (int32)EAkUGCRpgLinkPhase::Kicked);
     TestEqual(TEXT("The kick is counted"), Link.GetKicks(), 1);
+
+    // Pressing R: the dead end becomes progress the player can see, not a silent retry.
+    Link.NoteRejoinRequested(40.0);
+    TestEqual(TEXT("A rejoin request is its own phase"), (int32)Link.GetPhase(),
+        (int32)EAkUGCRpgLinkPhase::Rejoining);
+    TestTrue(TEXT("It shows a hint"), Link.ShouldShowHint());
+    TestTrue(TEXT("The hint says which attempt this is"), Link.GetReason().Contains(TEXT("第 1 次")));
+    TestEqual(TEXT("The attempt is counted"), Link.GetRejoinAttempts(), 1);
+
+    // A request that is never answered must not hang forever.
+    Link.Tick(40.0 + AkUGCRpgLinkLimits::RejoinTimeoutSeconds + 0.01);
+    TestEqual(TEXT("An unanswered rejoin times out"), (int32)Link.GetPhase(), (int32)EAkUGCRpgLinkPhase::Kicked);
+    TestTrue(TEXT("...and says it timed out"), Link.GetReason().Contains(TEXT("超时")));
+    TestEqual(TEXT("The failure is counted"), Link.GetRejoinFailures(), 1);
+
+    // Asking again after a failure is allowed: the player can keep pressing R.
+    Link.NoteRejoinRequested(50.0);
+    TestEqual(TEXT("A second attempt is possible"), (int32)Link.GetPhase(), (int32)EAkUGCRpgLinkPhase::Rejoining);
+    TestEqual(TEXT("...and numbered"), Link.GetRejoinAttempts(), 2);
+
+    // The host refusing (bad ticket) puts the player back at the dead end with the host's own words.
+    Link.NoteRejoinFailed(TEXT("rejoin ticket for 'guest' does not match the seat"));
+    TestEqual(TEXT("A refusal ends the attempt"), (int32)Link.GetPhase(), (int32)EAkUGCRpgLinkPhase::Kicked);
+    TestTrue(TEXT("...and keeps the host's reason"), Link.GetReason().Contains(TEXT("does not match")));
+    TestEqual(TEXT("The refusal is counted"), Link.GetRejoinFailures(), 2);
+
+    // And a frame ends it for real.
+    Link.NoteRejoinRequested(60.0);
+    Link.NoteFrameApplied(61.0);
+    TestEqual(TEXT("A frame after a rejoin makes it live"), (int32)Link.GetPhase(), (int32)EAkUGCRpgLinkPhase::Live);
+    TestFalse(TEXT("The hint goes away"), Link.ShouldShowHint());
     return true;
 }
 

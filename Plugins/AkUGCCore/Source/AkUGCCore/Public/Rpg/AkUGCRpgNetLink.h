@@ -10,6 +10,8 @@ namespace AkUGCRpgLinkLimits
     inline constexpr double WaitingSeconds = 1.0;
     /** How many recorded frames a rejoining guest may be fed. Longer matches need a state snapshot, not a replay. */
     inline constexpr int32 MaxRejoinFrames = 1800;
+    /** A rejoin request the host never answers stops being "in progress" after this long. */
+    inline constexpr double RejoinTimeoutSeconds = 5.0;
 }
 
 /** What the guest's connection looks like to the player. */
@@ -22,7 +24,9 @@ enum class EAkUGCRpgLinkPhase : uint8
     /** Frames stopped and the hole was not recovered: the picture is frozen and the player is told so. */
     Waiting,
     /** The host ended this connection; only a fresh join can help. */
-    Kicked
+    Kicked,
+    /** The player asked to come back and the host has not answered yet. */
+    Rejoining
 };
 
 /**
@@ -49,6 +53,10 @@ public:
     void NoteGapAbandoned(const FString& Reason, double NowSeconds);
     /** The host closed this connection (timeout, kick, desync). Terminal until Reset. */
     void NoteKicked(const FString& Reason);
+    /** The player asked to rejoin: the HUD can now show progress instead of a dead end. */
+    void NoteRejoinRequested(double NowSeconds);
+    /** The host refused the rejoin (bad ticket, no seat, replay too long): the player is back to Kicked, told why. */
+    void NoteRejoinFailed(const FString& Reason);
     /** Advances the wait clock; turns a stalled Live link into Waiting. */
     void Tick(double NowSeconds);
 
@@ -56,8 +64,15 @@ public:
     const FString& GetReason() const { return Reason; }
     /** Seconds since the last applied frame (or since the wait started, whichever says more). */
     double GetSecondsSinceFrame() const { return SecondsSinceFrame; }
-    /** True when the HUD should show the "waiting for the host" hint. */
-    bool ShouldShowHint() const { return Phase == EAkUGCRpgLinkPhase::Waiting || Phase == EAkUGCRpgLinkPhase::Kicked; }
+    /** True when the HUD should show a connection hint of some kind. */
+    bool ShouldShowHint() const
+    {
+        return Phase == EAkUGCRpgLinkPhase::Waiting || Phase == EAkUGCRpgLinkPhase::Kicked
+            || Phase == EAkUGCRpgLinkPhase::Rejoining;
+    }
+    bool IsRejoining() const { return Phase == EAkUGCRpgLinkPhase::Rejoining; }
+    int32 GetRejoinAttempts() const { return RejoinAttempts; }
+    int32 GetRejoinFailures() const { return RejoinFailures; }
     /** A kicked guest can only get back in by joining again; a waiting one is still connected. */
     bool NeedsRejoin() const { return Phase == EAkUGCRpgLinkPhase::Kicked; }
     int32 GetAbandonedGaps() const { return AbandonedGaps; }
@@ -75,6 +90,9 @@ private:
     int32 AbandonedGaps = 0;
     int32 Kicks = 0;
     int32 Recoveries = 0;
+    int32 RejoinAttempts = 0;
+    int32 RejoinFailures = 0;
+    double RejoinRequestedSeconds = 0.0;
 };
 
 /**

@@ -11,6 +11,9 @@ void FAkUGCRpgClientLink::Reset()
     AbandonedGaps = 0;
     Kicks = 0;
     Recoveries = 0;
+    RejoinAttempts = 0;
+    RejoinFailures = 0;
+    RejoinRequestedSeconds = 0.0;
 }
 
 void FAkUGCRpgClientLink::Begin(double NowSeconds)
@@ -66,8 +69,42 @@ void FAkUGCRpgClientLink::NoteKicked(const FString& InReason)
     Reason = InReason.IsEmpty() ? FString(TEXT("the host closed this connection")) : InReason;
 }
 
+void FAkUGCRpgClientLink::NoteRejoinRequested(double NowSeconds)
+{
+    if (Phase != EAkUGCRpgLinkPhase::Kicked && Phase != EAkUGCRpgLinkPhase::Rejoining)
+    {
+        // Asking to rejoin only means something from a dead end; anywhere else it is a no-op, not a state change.
+        return;
+    }
+    ++RejoinAttempts;
+    Phase = EAkUGCRpgLinkPhase::Rejoining;
+    Reason = FString::Printf(TEXT("正在重新加入…（第 %d 次）"), RejoinAttempts);
+    RejoinRequestedSeconds = NowSeconds;
+}
+
+void FAkUGCRpgClientLink::NoteRejoinFailed(const FString& InReason)
+{
+    if (Phase != EAkUGCRpgLinkPhase::Rejoining)
+    {
+        return;
+    }
+    ++RejoinFailures;
+    Phase = EAkUGCRpgLinkPhase::Kicked;
+    Reason = InReason.IsEmpty() ? FString(TEXT("重连被拒绝")) : InReason;
+}
+
 void FAkUGCRpgClientLink::Tick(double NowSeconds)
 {
+    if (Phase == EAkUGCRpgLinkPhase::Rejoining)
+    {
+        // A request nobody answers is not progress: after the timeout the player is told it failed and can try again.
+        if (NowSeconds - RejoinRequestedSeconds >= AkUGCRpgLinkLimits::RejoinTimeoutSeconds)
+        {
+            NoteRejoinFailed(FString::Printf(TEXT("重连超时（%.0f 秒无回应）"),
+                AkUGCRpgLinkLimits::RejoinTimeoutSeconds));
+        }
+        return;
+    }
     if (Phase == EAkUGCRpgLinkPhase::Idle || Phase == EAkUGCRpgLinkPhase::Kicked || !bHaveFrame)
     {
         return;

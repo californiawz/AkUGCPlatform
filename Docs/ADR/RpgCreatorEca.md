@@ -581,3 +581,21 @@
 - 验证（真实数字）：Build.bat `Result: Succeeded`；定向 `RunTests AkUGC.Core.Rpg.SeatTicket` **1/1**（未知座位拒绝且说明"没有票据"、正确票据通过、**换连接后仍然通过**、空票据与错票据各自被拒并说明、重新入座让旧票作废、一个座位只持一张票、`Revoke` 后失效、两个座位的票互不通用、`Reset` 清空）；全量 `Automation RunTests AkUGC` **273** 项全部通过、0 失败（上一轮 272 + 本轮 1，`Saved/Logs/RpgFull16.log`）；`python Tools/Tests/verify_rpg_lobby.py --rejoin` **38/38 通过、41.8 秒**，四段证据齐全：主机 `TICKET seat='guest' issued` → 客机 `rejoin ticket received for seat 2` → 客机 `rejoin requested (R) as 'guest' ticket=<held>` → 主机 `re-admitted at frame 6 with 6 recorded frame(s)` → 客机 `REJOINED frame=6 replayed=6 of 6 applied=6`（`Saved/Acceptance/RpgLobby/20261209_212559/lobby_result.json`）；健康链路 31/31、`--waiting` 35/35 复跑仍绿；`Tools/Tests/verify_rpg_boundary.py` 通过。
 - 已知限制：**错票据的端到端拒绝只在 Core 测过**，双进程里没有跑"拿别人的票去抢座"的场景（要在同一台机器上起第三个进程或用命令行把票据写坏，本轮没做）；票据是确定性派生的，不是秘密——能读到日志的人就能伪造，真正的身份需要账号体系；票据不过期，只在重新入座或离开时失效；`R` 键是单纯的按键绑定，没有 UI 按钮，也没有"重连中…"的等待反馈（按下去之后要么回局要么继续显示断开）；重连仍受上一轮的 1800 帧（90 秒）上限约束。
 - 仍未实现（对照 War3 编辑器）：账号级身份与票据过期；状态快照式长局重连；重连中的进度反馈与观战；不可靠通道 + 序号/确认的完整传输层；服务器权威校验与防作弊；回放播放器 UI；跨设备/跨网络的多端验收。
+
+## 第三十八轮：重连过程反馈与伪造票据的端到端拒绝
+
+- 目标：上一轮按 R 之后是一段沉默——成功就回局，失败就继续显示"已断开"，玩家不知道自己在等什么。本轮让重连**变成一个看得见的过程**（`Rejoining` 阶段 + 进度文案 + 超时失败），并且把"票据校验"从 Core 单元测试搬到双进程里**真拒一次伪造票据**。
+- Core（`FAkUGCRpgClientLink` 第五个阶段 `Rejoining`）：
+  - `NoteRejoinRequested(Now)`：只有从 `Kicked`（或再次按 R）才生效，其他状态是 no-op——不是随便什么时候都能"重连中"。计数 `RejoinAttempts`，文案 `正在重新加入…（第 N 次）`。
+  - `NoteRejoinFailed(Reason)`：主机拒绝（票据不符、没有座位、重放太长）时把玩家放回 `Kicked` 并保留主机原话，可以再按 R。
+  - `Tick`：5 秒没有回应就自动判定 `重连超时（5 秒无回应）`——请求发出去不等于成功，这一条和上一轮"只有应用一帧才算 Live"是同一个原则。
+  - `NoteFrameApplied` 仍然把 `Rejoining` 直接带回 `Live`：唯一的成功证据还是帧。
+- UE：
+  - `RequestRejoin()` 先 `Link.NoteRejoinRequested`，再发请求；探针也走这条（玩家路径）。
+  - `HostRejoin` 失败时不再只是写日志：`ClientRpgRejoinFailed(Reason)` → 客机 `GuestRejoinFailed` → `Link.NoteRejoinFailed`，客机日志 `rejoin FAILED: <原因>`。
+  - HUD：`Rejoining` 时显示 `正在重新加入…　<原因>`，`Kicked` 时仍是 `已断开：<原因>　按 R 重新加入`。
+  - 探针新开关 `-RpgLobbyProbeForgedTicket=1`：先拿 `00000000-0000-bad` 这张伪造票试一次，再按 R 走真票据——一次运行同时证明"该拒的拒了"和"该成的成了"。
+- 验收（`--rejoin --forged-ticket`）：等 `link=3`（被踢）→ `rejoin FAILED`（伪造票被拒）→ `link=4`（Rejoining 阶段）→ `REJOINED frame=`，并断言：伪造票被拒且原因是 `does not match`、玩家确实看到了 Rejoining、票据存在、走的是 R 路径、主机校验通过、重放前缀非空、重连后回到 Live。
+- 验证（真实数字）：Build.bat `Result: Succeeded`；定向 `RunTests AkUGC.Core.Rpg.Link` **1/1**（扩展后含：按 R 进入 Rejoining 与第几次的文案、5 秒无回应自动超时并计数、失败后可以再按、主机拒绝保留原话、重连成功只由帧确认）；全量 `Automation RunTests AkUGC` **273** 项全部通过、0 失败（本轮没有新增测试文件，扩展的是既有 `LinkPhases`；`Saved/Logs/RpgFull17.log`）；`python Tools/Tests/verify_rpg_lobby.py --rejoin --forged-ticket` **40/40 通过、48.3 秒**，证据链：`rejoin attempted with a forged ticket` → `link=4 reason=正在重新加入…（第 1 次）` → `rejoin FAILED: rejoin ticket for 'guest' does not match the seat` → `REJOINED frame=6 replayed=6 of 6 applied=6` → 继续推进到 `frame 65`（`Saved/Acceptance/RpgLobby/20261209_213139/lobby_result.json`）；健康链路 31/31、`--rejoin`（不带伪造票）38/38 仍绿；`Tools/Tests/verify_rpg_boundary.py` 通过。
+- 已知限制：`Rejoining` 的进度只有"第几次尝试"和"要不要超时"，没有"已重放 N/M 帧"这类真实进度（那需要主机分块下发，本轮没做）；主机侧的拒绝是**一次性 RPC**，如果那条 RPC 自己丢了，客机只能等 5 秒超时；伪造票据开关是探针专用，玩家没法在 UI 里输入票据（也不该有）；HUD 仍是 Canvas 文本，没有进度条或动画；票据本身仍是确定性派生的，不是秘密。
+- 仍未实现（对照 War3 编辑器）：分块重放与真实进度；账号级身份与票据过期；状态快照式长局重连；重连后补播中断画面；不可靠通道 + 序号/确认的完整传输层；服务器权威校验与防作弊；回放播放器 UI；跨设备/跨网络的多端验收。

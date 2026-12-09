@@ -297,6 +297,14 @@ void AAkUGCRpgPlayerController::ClientRpgTicket_Implementation(int32 Seat, const
     }
 }
 
+void AAkUGCRpgPlayerController::ClientRpgRejoinFailed_Implementation(const FString& Reason)
+{
+    if (auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr)
+    {
+        Net->GuestRejoinFailed(Reason);
+    }
+}
+
 void AAkUGCRpgPlayerController::RequestRejoin()
 {
     auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr;
@@ -304,6 +312,8 @@ void AAkUGCRpgPlayerController::RequestRejoin()
     {
         return;
     }
+    // Pressing R is progress the player can see: the link says "rejoining" until a frame or a refusal arrives.
+    Net->GetLinkMutable().NoteRejoinRequested(GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0);
     // The seat name is how the host finds the row; the ticket is why it believes the claim.
     const FString SeatName = Net->GetLocalLobbyName().ToString();
     const FString Ticket = Net->GetRejoinTicket();
@@ -340,6 +350,11 @@ void AAkUGCRpgPlayerController::ServerRpgRejoin_Implementation(const FString& Re
     const bool bOk = Net->HostRejoin(this, SeatName, Ticket, Message);
     UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobby] rejoin '%s': %s"), *SeatName.ToString(),
         bOk ? *Message : *FString::Printf(TEXT("refused: %s"), *Message));
+    if (!bOk)
+    {
+        // The player pressed R and is waiting: a refusal has to come back as a refusal, not as silence.
+        ClientRpgRejoinFailed(Message);
+    }
 }
 
 void AAkUGCRpgPlayerController::ClientRpgRejoin_Implementation(int32 Slot, const FString& PlayerId,
