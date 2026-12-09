@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "displayName": "计时机制示例：三次脉冲后完成",
+  "units": [
+    {"id":"hero_unit","displayName":"冒险者","maxHealth":300,"attackDamage":45,"attackRange":500,"faction":"Friendly"},
+    {"id":"npc_unit","displayName":"计时观察者","maxHealth":100,"attackDamage":0,"attackRange":200,"faction":"Neutral"}
+  ],
+  "items": [],
+  "entities": [
+    {"id":"hero","unitId":"hero_unit","location":{"x":0,"y":0,"z":0}},
+    {"id":"observer","unitId":"npc_unit","location":{"x":-400,"y":0,"z":0}}
+  ],
+  "regions": [],
+  "variables": [{"id":"pulses","initialValue":0},{"id":"completed","initialValue":0}],
+  "triggers": [
+    {
+      "id":"pulse_timer","displayName":"每秒累计一次，最多三次","bEnabled":true,
+      "event":"Timer","eventKey":"","timerPeriodSeconds":1,"bTimerRepeating":true,
+      "conditions":[{"variable":"pulses","operator":"Less","value":3}],
+      "actions":[{"type":"AddVariable","key":"pulses","amount":1,"text":""},{"type":"Message","key":"","amount":0,"text":"计时脉冲：进度增加。"}]
+    },
+    {
+      "id":"complete_timer","displayName":"三秒后检查并完成","bEnabled":true,
+      "event":"Timer","eventKey":"","timerPeriodSeconds":3,"bTimerRepeating":false,
+      "conditions":[{"variable":"pulses","operator":"GreaterOrEqual","value":3}],
+      "actions":[{"type":"SetVariable","key":"completed","amount":1,"text":""},{"type":"Message","key":"","amount":0,"text":"三次计时脉冲完成。完成规则仅在作者文档中定义。"}]
+    }
+  ]
+}

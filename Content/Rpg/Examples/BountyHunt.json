@@ -1,0 +1,119 @@
+{
+  "schemaVersion": 1,
+  "displayName": "赏金猎场：表达式、单位动作与触发器开关",
+  "units": [
+    {"id":"hero_unit","displayName":"赏金猎人","maxHealth":300,"attackDamage":45,"attackRange":500,"faction":"Friendly"},
+    {"id":"keeper_unit","displayName":"赏金板管理员","maxHealth":300,"attackDamage":0,"attackRange":200,"faction":"Neutral"},
+    {"id":"gnoll","displayName":"豺狼人","maxHealth":90,"attackDamage":10,"attackRange":200,"faction":"Hostile"}
+  ],
+  "items": [
+    {"id":"pelt","displayName":"豺狼人毛皮"}
+  ],
+  "entities": [
+    {"id":"hero","unitId":"hero_unit","location":{"x":0,"y":0,"z":0}},
+    {"id":"keeper","unitId":"keeper_unit","location":{"x":-400,"y":0,"z":0}},
+    {"id":"gnoll_1","unitId":"gnoll","location":{"x":900,"y":-300,"z":0}},
+    {"id":"gnoll_2","unitId":"gnoll","location":{"x":900,"y":0,"z":0}},
+    {"id":"gnoll_3","unitId":"gnoll","location":{"x":900,"y":300,"z":0}}
+  ],
+  "regions": [
+    {"id":"camp","center":{"x":900,"y":0,"z":0},"extent":{"x":500,"y":600,"z":300}}
+  ],
+  "variables": [
+    {"id":"bounty","initialValue":0},
+    {"id":"gold","initialValue":0},
+    {"id":"hunted","initialValue":0},
+    {"id":"wave","initialValue":0},
+    {"id":"hero_hp","initialValue":300}
+  ],
+  "triggers": [
+    {
+      "id":"post_bounty","displayName":"开局随机赏金","bEnabled":true,"event":"GameStart","eventKey":"",
+      "conditions":[],
+      "actions":[
+        {"type":"SetVariable","key":"bounty","amount":0,"amountExpression":{"left":{"type":"Random","value":20,"maxValue":40,"key":""},"operator":"None","right":{"type":"Literal","value":0,"maxValue":0,"key":""}},"text":""},
+        {"type":"Message","key":"","amount":0,"text":"赏金板：每只豺狼人赏金 {bounty} 金币。清剿营地三次即可完成狩猎。"}
+      ]
+    },
+    {
+      "id":"ambush","displayName":"营地伏击","bEnabled":true,"event":"RegionEnter","eventKey":"camp",
+      "conditions":[
+        {"variable":"","operator":"Greater","value":60,"leftExpression":{"left":{"type":"UnitHealth","value":0,"maxValue":0,"key":""},"operator":"None","right":{"type":"Literal","value":0,"maxValue":0,"key":""}}}
+      ],
+      "actions":[
+        {"type":"DamageUnit","key":"","amount":0,"amountExpression":{"left":{"type":"Random","value":20,"maxValue":60,"key":""},"operator":"None","right":{"type":"Literal","value":0,"maxValue":0,"key":""}},"text":""},
+        {"type":"SetVariable","key":"hero_hp","amount":0,"amountExpression":{"left":{"type":"UnitHealth","value":0,"maxValue":0,"key":""},"operator":"None","right":{"type":"Literal","value":0,"maxValue":0,"key":""}},"text":""},
+        {"type":"Message","key":"","amount":0,"text":"进入营地遭遇伏击！剩余生命 {hero_hp}。"}
+      ]
+    },
+    {
+      "id":"collect_bounty","displayName":"猎杀领赏","bEnabled":true,"event":"UnitKilled","eventKey":"gnoll",
+      "conditions":[],
+      "actions":[
+        {"type":"AddVariable","key":"hunted","amount":1,"text":""},
+        {"type":"GiveItem","key":"pelt","amount":1,"text":""},
+        {"type":"AddVariable","key":"gold","amount":0,"amountExpression":{"left":{"type":"Variable","value":0,"maxValue":0,"key":"bounty"},"operator":"None","right":{"type":"Literal","value":0,"maxValue":0,"key":""}},"text":""},
+        {"type":"Message","key":"","amount":0,"text":"猎杀第 {hunted} 只豺狼人，赏金 +{bounty}，金币 {gold}。"}
+      ]
+    },
+    {
+      "id":"hunt_complete","displayName":"第三次清剿：完成狩猎","bEnabled":true,"event":"UnitKilled","eventKey":"gnoll",
+      "conditions":[
+        {"variable":"","operator":"Equal","value":0,"leftExpression":{"left":{"type":"AliveUnits","value":0,"maxValue":0,"key":"gnoll"},"operator":"None","right":{"type":"Literal","value":0,"maxValue":0,"key":""}}},
+        {"variable":"wave","operator":"GreaterOrEqual","value":2}
+      ],
+      "actions":[
+        {"type":"SetVariable","key":"wave","amount":3,"text":""},
+        {"type":"DisableTrigger","key":"ambush","amount":0,"text":""},
+        {"type":"Message","key":"","amount":0,"text":"狩猎完成！共猎杀 {hunted} 只，累计金币 {gold}。"}
+      ]
+    },
+    {
+      "id":"camp_cleared","displayName":"营地清空：提高赏金并倒计时","bEnabled":true,"event":"UnitKilled","eventKey":"gnoll",
+      "conditions":[
+        {"variable":"","operator":"Equal","value":0,"leftExpression":{"left":{"type":"AliveUnits","value":0,"maxValue":0,"key":"gnoll"},"operator":"None","right":{"type":"Literal","value":0,"maxValue":0,"key":""}}},
+        {"variable":"wave","operator":"Less","value":2}
+      ],
+      "actions":[
+        {"type":"AddVariable","key":"wave","amount":1,"text":""},
+        {"type":"SetVariable","key":"bounty","amount":0,"amountExpression":{"left":{"type":"Variable","value":0,"maxValue":0,"key":"bounty"},"operator":"Add","right":{"type":"Literal","value":10,"maxValue":0,"key":""}},"text":""},
+        {"type":"EnableTrigger","key":"regroup","amount":0,"text":""},
+        {"type":"Message","key":"","amount":0,"text":"营地已清空！豺狼人将在 8 秒后重整，赏金提高到 {bounty}。"}
+      ]
+    },
+    {
+      "id":"regroup","displayName":"8秒后豺狼人重整","bEnabled":false,"event":"Timer","eventKey":"","timerPeriodSeconds":8,"bTimerRepeating":false,
+      "conditions":[],
+      "actions":[
+        {"type":"ReviveUnit","key":"gnoll_1","amount":0,"text":""},
+        {"type":"ReviveUnit","key":"gnoll_2","amount":0,"text":""},
+        {"type":"ReviveUnit","key":"gnoll_3","amount":0,"text":""},
+        {"type":"Message","key":"","amount":0,"text":"第 {wave} 波清剿后，豺狼人重新占领了营地。"}
+      ]
+    },
+    {
+      "id":"sell_pelts","displayName":"出售毛皮","bEnabled":true,"event":"Interact","eventKey":"keeper",
+      "conditions":[
+        {"variable":"","operator":"Greater","value":0,"leftExpression":{"left":{"type":"ItemCount","value":0,"maxValue":0,"key":"pelt"},"operator":"None","right":{"type":"Literal","value":0,"maxValue":0,"key":""}}}
+      ],
+      "actions":[
+        {"type":"AddVariable","key":"gold","amount":0,"amountExpression":{"left":{"type":"ItemCount","value":0,"maxValue":0,"key":"pelt"},"operator":"Multiply","right":{"type":"Literal","value":15,"maxValue":0,"key":""}},"text":""},
+        {"type":"RemoveItem","key":"pelt","amount":0,"amountExpression":{"left":{"type":"ItemCount","value":0,"maxValue":0,"key":"pelt"},"operator":"None","right":{"type":"Literal","value":0,"maxValue":0,"key":""}},"text":""},
+        {"type":"Message","key":"","amount":0,"text":"毛皮每张 15 金币，已全部出售。金币 {gold}。"}
+      ]
+    },
+    {
+      "id":"buy_potion","displayName":"购买治疗药水","bEnabled":true,"event":"Interact","eventKey":"keeper",
+      "conditions":[
+        {"variable":"gold","operator":"GreaterOrEqual","value":60},
+        {"variable":"","operator":"Less","value":300,"leftExpression":{"left":{"type":"UnitHealth","value":0,"maxValue":0,"key":"hero"},"operator":"None","right":{"type":"Literal","value":0,"maxValue":0,"key":""}}}
+      ],
+      "actions":[
+        {"type":"AddVariable","key":"gold","amount":-60,"text":""},
+        {"type":"HealUnit","key":"hero","amount":150,"text":""},
+        {"type":"SetVariable","key":"hero_hp","amount":0,"amountExpression":{"left":{"type":"UnitHealth","value":0,"maxValue":0,"key":"hero"},"operator":"None","right":{"type":"Literal","value":0,"maxValue":0,"key":""}},"text":""},
+        {"type":"Message","key":"","amount":0,"text":"购买治疗药水（60 金币）：生命 {hero_hp}，剩余金币 {gold}。"}
+      ]
+    }
+  ]
+}

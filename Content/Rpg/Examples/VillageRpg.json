@@ -1,0 +1,250 @@
+{
+	"schemaVersion": 1,
+	"displayName": "林地委托：可编辑的事件机制",
+	"units": [
+		{
+			"id": "hero_unit",
+			"displayName": "冒险者",
+			"maxHealth": 300,
+			"attackDamage": 45,
+			"attackRange": 500,
+			"faction": "Friendly"
+		},
+		{
+			"id": "quest_npc",
+			"displayName": "林地守望者",
+			"maxHealth": 300,
+			"attackDamage": 0,
+			"attackRange": 200,
+			"faction": "Neutral"
+		},
+		{
+			"id": "gnoll",
+			"displayName": "豺狼人",
+			"maxHealth": 90,
+			"attackDamage": 10,
+			"attackRange": 200,
+			"faction": "Hostile"
+		}
+	],
+	"items": [
+		{
+			"id": "token",
+			"displayName": "守望者信物"
+		}
+	],
+	"entities": [
+		{
+			"id": "hero",
+			"unitId": "hero_unit",
+			"location":
+			{
+				"x": 0,
+				"y": 0,
+				"z": 0
+			}
+		},
+		{
+			"id": "quest_giver",
+			"unitId": "quest_npc",
+			"location":
+			{
+				"x": -400,
+				"y": 0,
+				"z": 0
+			}
+		},
+		{
+			"id": "wolf_1",
+			"unitId": "gnoll",
+			"location":
+			{
+				"x": 900,
+				"y": -300,
+				"z": 0
+			}
+		},
+		{
+			"id": "wolf_2",
+			"unitId": "gnoll",
+			"location":
+			{
+				"x": 900,
+				"y": 0,
+				"z": 0
+			}
+		},
+		{
+			"id": "wolf_3",
+			"unitId": "gnoll",
+			"location":
+			{
+				"x": 900,
+				"y": 300,
+				"z": 0
+			}
+		}
+	],
+	"regions": [
+		{
+			"id": "forest",
+			"center":
+			{
+				"x": 900,
+				"y": 0,
+				"z": 0
+			},
+			"extent":
+			{
+				"x": 500,
+				"y": 600,
+				"z": 300
+			}
+		}
+	],
+	"variables": [
+		{
+			"id": "quest_state",
+			"initialValue": 0
+		},
+		{
+			"id": "kills",
+			"initialValue": 0
+		},
+		{
+			"id": "gold",
+			"initialValue": 0
+		}
+	],
+	"triggers": [
+		{
+			"id": "accept_quest",
+			"displayName": "接受委托",
+			"bEnabled": true,
+			"event": "Interact",
+			"eventKey": "quest_giver",
+			"conditions": [
+				{
+					"variable": "quest_state",
+					"operator": "Equal",
+					"value": 0
+				}
+			],
+			"actions": [
+				{
+					"type": "SetVariable",
+					"key": "quest_state",
+					"amount": 1,
+					"text": ""
+				},
+				{
+					"type": "Message",
+					"key": "",
+					"amount": 0,
+					"text": "请清除林地中的三名豺狼人。"
+				}
+			]
+		},
+		{
+			"id": "count_kill",
+			"displayName": "记录进度",
+			"bEnabled": true,
+			"event": "UnitKilled",
+			"eventKey": "gnoll",
+			"conditions": [
+				{
+					"variable": "quest_state",
+					"operator": "Equal",
+					"value": 1
+				}
+			],
+			"actions": [
+				{
+					"type": "AddVariable",
+					"key": "kills",
+					"amount": 1,
+					"text": ""
+				},
+				{
+					"type": "Message",
+					"key": "",
+					"amount": 0,
+					"text": "委托进度增加。"
+				}
+			]
+		},
+		{
+			"id": "complete_quest",
+			"displayName": "完成委托",
+			"bEnabled": true,
+			"event": "UnitKilled",
+			"eventKey": "gnoll",
+			"conditions": [
+				{
+					"variable": "quest_state",
+					"operator": "Equal",
+					"value": 1
+				},
+				{
+					"variable": "kills",
+					"operator": "GreaterOrEqual",
+					"value": 3
+				}
+			],
+			"actions": [
+				{
+					"type": "SetVariable",
+					"key": "quest_state",
+					"amount": 2,
+					"text": ""
+				},
+				{
+					"type": "Message",
+					"key": "",
+					"amount": 0,
+					"text": "委托已完成，请返回领取奖励。"
+				}
+			]
+		},
+		{
+			"id": "claim_reward",
+			"displayName": "领取奖励",
+			"bEnabled": true,
+			"event": "Interact",
+			"eventKey": "quest_giver",
+			"conditions": [
+				{
+					"variable": "quest_state",
+					"operator": "Equal",
+					"value": 2
+				}
+			],
+			"actions": [
+				{
+					"type": "GiveItem",
+					"key": "token",
+					"amount": 1,
+					"text": ""
+				},
+				{
+					"type": "AddVariable",
+					"key": "gold",
+					"amount": 100,
+					"text": ""
+				},
+				{
+					"type": "SetVariable",
+					"key": "quest_state",
+					"amount": 3,
+					"text": ""
+				},
+				{
+					"type": "Message",
+					"key": "",
+					"amount": 0,
+					"text": "获得守望者信物和一百金币。"
+				}
+			]
+		}
+	]
+}

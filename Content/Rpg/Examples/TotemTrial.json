@@ -1,0 +1,75 @@
+{
+  "schemaVersion": 1,
+  "displayName": "图腾试炼：分支、循环、遍历单位与函数触发器",
+  "units": [
+    {"id":"hero_unit","displayName":"试炼者","maxHealth":300,"attackDamage":45,"attackRange":500,"faction":"Friendly"},
+    {"id":"shaman_unit","displayName":"雷霆萨满","maxHealth":300,"attackDamage":0,"attackRange":200,"faction":"Neutral"},
+    {"id":"gnoll","displayName":"豺狼人","maxHealth":90,"attackDamage":10,"attackRange":200,"faction":"Hostile"}
+  ],
+  "items": [],
+  "entities": [
+    {"id":"hero","unitId":"hero_unit","location":{"x":0,"y":0,"z":0}},
+    {"id":"shaman","unitId":"shaman_unit","location":{"x":-400,"y":0,"z":0}},
+    {"id":"gnoll_1","unitId":"gnoll","location":{"x":900,"y":-300,"z":0}},
+    {"id":"gnoll_2","unitId":"gnoll","location":{"x":900,"y":0,"z":0}},
+    {"id":"gnoll_3","unitId":"gnoll","location":{"x":900,"y":300,"z":0}}
+  ],
+  "regions": [
+    {"id":"camp","center":{"x":900,"y":0,"z":0},"extent":{"x":500,"y":600,"z":300}}
+  ],
+  "variables": [
+    {"id":"charges","initialValue":3},
+    {"id":"volleys","initialValue":0},
+    {"id":"healed","initialValue":0},
+    {"id":"cast","initialValue":0}
+  ],
+  "triggers": [
+    {
+      "id":"totem_pulse","displayName":"图腾每2秒治疗营地内重伤单位","bEnabled":true,"event":"Timer","eventKey":"","timerPeriodSeconds":2,"bTimerRepeating":true,
+      "conditions":[],
+      "actions":[
+        {"type":"ForEachUnitInRegion","key":"camp","amount":0,"text":""},
+        {"type":"If","key":"","amount":0,"text":"","condition":{"variable":"","operator":"Less","value":90,"leftExpression":{"left":{"type":"UnitHealth","value":0,"maxValue":0,"key":""},"operator":"None","right":{"type":"Literal","value":0,"maxValue":0,"key":""}}}},
+        {"type":"HealUnit","key":"","amount":15,"text":""},
+        {"type":"AddVariable","key":"healed","amount":1,"text":""},
+        {"type":"End","key":"","amount":0,"text":""},
+        {"type":"End","key":"","amount":0,"text":""}
+      ]
+    },
+    {
+      "id":"thunder_volley","displayName":"函数：雷霆齐射（每只豺狼人30伤害）","bEnabled":true,"event":"Function","eventKey":"",
+      "conditions":[],
+      "actions":[
+        {"type":"AddVariable","key":"volleys","amount":1,"text":""},
+        {"type":"ForEachUnitOfType","key":"gnoll","amount":0,"text":""},
+        {"type":"DamageUnit","key":"","amount":30,"text":""},
+        {"type":"End","key":"","amount":0,"text":""}
+      ]
+    },
+    {
+      "id":"ask_shaman","displayName":"请萨满施法","bEnabled":true,"event":"Interact","eventKey":"shaman",
+      "conditions":[],
+      "actions":[
+        {"type":"If","key":"","amount":0,"text":"","condition":{"variable":"charges","operator":"Greater","value":0}},
+        {"type":"AddVariable","key":"charges","amount":-1,"text":""},
+        {"type":"Repeat","key":"cast","amount":2,"text":""},
+        {"type":"RunTrigger","key":"thunder_volley","amount":1,"text":""},
+        {"type":"End","key":"","amount":0,"text":""},
+        {"type":"Message","key":"","amount":0,"text":"萨满连续召唤 {cast} 道雷霆，剩余充能 {charges}。"},
+        {"type":"Else","key":"","amount":0,"text":""},
+        {"type":"Message","key":"","amount":0,"text":"萨满的充能已耗尽，去营地亲手解决剩下的豺狼人吧。"},
+        {"type":"End","key":"","amount":0,"text":""}
+      ]
+    },
+    {
+      "id":"trial_complete","displayName":"豺狼人全灭：试炼完成","bEnabled":true,"event":"UnitKilled","eventKey":"gnoll",
+      "conditions":[
+        {"variable":"","operator":"Equal","value":0,"leftExpression":{"left":{"type":"AliveUnits","value":0,"maxValue":0,"key":"gnoll"},"operator":"None","right":{"type":"Literal","value":0,"maxValue":0,"key":""}}}
+      ],
+      "actions":[
+        {"type":"DisableTrigger","key":"totem_pulse","amount":0,"text":""},
+        {"type":"Message","key":"","amount":0,"text":"试炼完成：雷霆齐射 {volleys} 次，图腾治疗 {healed} 次。"}
+      ]
+    }
+  ]
+}

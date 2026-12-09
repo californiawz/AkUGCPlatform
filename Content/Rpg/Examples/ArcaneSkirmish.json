@@ -1,0 +1,86 @@
+{
+  "schemaVersion": 1,
+  "displayName": "奥术遭遇战：技能、Buff与AI施法",
+  "units": [
+    {"id":"hero_unit","displayName":"见习法师","maxHealth":320,"attackDamage":30,"attackRange":450,"faction":"Friendly","maxMana":150,"manaRegen":6,"abilities":["fireball","frost_nova","mend"]},
+    {"id":"gnoll_brute","displayName":"豺狼人蛮兵","maxHealth":240,"attackDamage":14,"attackRange":170,"faction":"Hostile","moveSpeed":240,"attackCooldown":1.2,"acquireRange":650,"abilities":["war_cry"]},
+    {"id":"gnoll_shaman","displayName":"豺狼人萨满","maxHealth":160,"attackDamage":8,"attackRange":500,"faction":"Hostile","moveSpeed":220,"attackCooldown":1.5,"acquireRange":900,"maxMana":100,"manaRegen":5,"abilities":["poison_bolt","dark_mend"]}
+  ],
+  "items": [],
+  "entities": [
+    {"id":"hero","unitId":"hero_unit","location":{"x":0,"y":0,"z":0}},
+    {"id":"brute_1","unitId":"gnoll_brute","location":{"x":1100,"y":-200,"z":0}},
+    {"id":"brute_2","unitId":"gnoll_brute","location":{"x":1100,"y":200,"z":0}},
+    {"id":"shaman_1","unitId":"gnoll_shaman","location":{"x":1400,"y":0,"z":0}}
+  ],
+  "regions": [
+    {"id":"arena","center":{"x":1200,"y":0,"z":0},"extent":{"x":500,"y":600,"z":300}}
+  ],
+  "variables": [
+    {"id":"kills","initialValue":0},
+    {"id":"novas","initialValue":0}
+  ],
+  "triggers": [
+    {
+      "id":"intro","displayName":"开场说明","bEnabled":true,"event":"GameStart","eventKey":"",
+      "conditions":[],
+      "actions":[
+        {"type":"Message","key":"","amount":0,"text":"按 1 火球、2 冰霜新星、3 治疗术。萨满会施放毒箭并治疗同伴，蛮兵会战吼强化。"}
+      ]
+    },
+    {
+      "id":"nova_cast","displayName":"冰霜新星施放时","bEnabled":true,"event":"AbilityCast","eventKey":"frost_nova",
+      "conditions":[],
+      "actions":[
+        {"type":"AddVariable","key":"novas","amount":1,"text":""},
+        {"type":"Message","key":"","amount":0,"text":"冰霜新星（第 {novas} 次）：周围敌人被冻伤减速。"}
+      ]
+    },
+    {
+      "id":"brute_down","displayName":"蛮兵倒下","bEnabled":true,"event":"UnitKilled","eventKey":"gnoll_brute",
+      "conditions":[],
+      "actions":[
+        {"type":"AddVariable","key":"kills","amount":1,"text":""},
+        {"type":"RunTrigger","key":"check_victory","amount":1,"text":""}
+      ]
+    },
+    {
+      "id":"shaman_down","displayName":"萨满倒下","bEnabled":true,"event":"UnitKilled","eventKey":"gnoll_shaman",
+      "conditions":[],
+      "actions":[
+        {"type":"AddVariable","key":"kills","amount":1,"text":""},
+        {"type":"Message","key":"","amount":0,"text":"萨满倒下了，敌人失去了治疗。"},
+        {"type":"RunTrigger","key":"check_victory","amount":1,"text":""}
+      ]
+    },
+    {
+      "id":"check_victory","displayName":"函数：检查是否全灭","bEnabled":true,"event":"Function","eventKey":"",
+      "conditions":[
+        {"variable":"","operator":"Equal","value":0,"leftExpression":{"left":{"type":"AliveUnits","value":0,"maxValue":0,"key":"gnoll_brute"},"operator":"Add","right":{"type":"AliveUnits","value":0,"maxValue":0,"key":"gnoll_shaman"}}}
+      ],
+      "actions":[
+        {"type":"Message","key":"","amount":0,"text":"竞技场清空！共击败 {kills} 名敌人。"}
+      ]
+    },
+    {
+      "id":"hero_down","displayName":"法师倒下","bEnabled":true,"event":"UnitKilled","eventKey":"hero_unit",
+      "conditions":[],
+      "actions":[
+        {"type":"Message","key":"","amount":0,"text":"你倒下了……按 Enter 重新开始。"}
+      ]
+    }
+  ],
+  "abilities": [
+    {"id":"fireball","displayName":"火球术","target":"Enemy","range":700,"radius":0,"manaCost":30,"cooldown":3,"damage":60,"heal":0,"buff":""},
+    {"id":"frost_nova","displayName":"冰霜新星","target":"NoTarget","range":0,"radius":350,"manaCost":50,"cooldown":8,"damage":20,"heal":0,"buff":"chilled"},
+    {"id":"mend","displayName":"治疗术","target":"Self","range":0,"radius":0,"manaCost":40,"cooldown":10,"damage":0,"heal":120,"buff":""},
+    {"id":"war_cry","displayName":"战吼","target":"Self","range":0,"radius":0,"manaCost":0,"cooldown":15,"damage":0,"heal":0,"buff":"enraged"},
+    {"id":"poison_bolt","displayName":"毒箭","target":"Enemy","range":600,"radius":0,"manaCost":25,"cooldown":6,"damage":10,"heal":0,"buff":"poisoned"},
+    {"id":"dark_mend","displayName":"黑暗愈合","target":"Ally","range":600,"radius":0,"manaCost":35,"cooldown":8,"damage":0,"heal":50,"buff":""}
+  ],
+  "buffs": [
+    {"id":"chilled","displayName":"冻伤","duration":3,"damagePerSecond":0,"healPerSecond":0,"moveSpeedMultiplier":0.4,"attackDamageBonus":0,"stun":false},
+    {"id":"enraged","displayName":"狂怒","duration":6,"damagePerSecond":0,"healPerSecond":0,"moveSpeedMultiplier":1.2,"attackDamageBonus":10,"stun":false},
+    {"id":"poisoned","displayName":"中毒","duration":5,"damagePerSecond":8,"healPerSecond":0,"moveSpeedMultiplier":1,"attackDamageBonus":0,"stun":false}
+  ]
+}
