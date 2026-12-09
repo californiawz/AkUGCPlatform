@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Subsystems/WorldSubsystem.h"
+#include "Rpg/AkUGCRpgLobby.h"
 #include "Rpg/AkUGCRpgNet.h"
 #include "Rpg/AkUGCRpgNetRoom.h"
 #include "Rpg/AkUGCRpgReplay.h"
@@ -95,6 +96,35 @@ public:
     const FAkUGCRpgRoomRelay& GetRelay() const { return Relay; }
     const FAkUGCRpgRoomClient& GetClient() const { return Client; }
 
+    // --- 房间大厅 (war3 lobby). Every rule lives in FAkUGCRpgLobby; this is the seam that turns exec text and
+    // RPCs into calls on it and turns its snapshot into something a player can read.
+    /** Host: opens a lobby with this machine seated in slot 1 and the installed maps as its map list. */
+    UFUNCTION(BlueprintCallable, Category = "UGC|RPG|Net")
+    bool OpenLobby(FString& Error);
+    /** True while this machine owns a room: either a running relay or a lobby that has not started yet. */
+    UFUNCTION(BlueprintPure, Category = "UGC|RPG|Net")
+    bool IsHosting() const;
+    bool IsLobbyPhase() const;
+    UFUNCTION(BlueprintPure, Category = "UGC|RPG|Net")
+    FString GetLobbySnapshot() const { return LobbyJson; }
+    /**
+     * Host: one lobby intent. Ops are the verbs a war3 lobby offered - map, slot, team, ready, close, shuffle,
+     * say, join, leave, start, show - and each one is a single call into the core lobby, never a rule of its own.
+     */
+    bool HostLobbyIntent(const FString& Op, const FString& Arg, FName Actor, FString& OutMessage);
+    /** Host: the only path from a started lobby to frame 0; configures the relay with the lobby's seat order. */
+    bool StartMatchFromLobby(FString& OutMessage);
+    /** Guest: the host's snapshot; the guest never mutates it, it only reads its own row out of it. */
+    void GuestLobbyState(const FString& Json);
+    /** Host: an intent that arrived over the wire, always answered for the sender's own seat. */
+    bool HostLobbyIntentFrom(AAkUGCRpgPlayerController* PC, const FString& Op, const FString& Arg,
+        FString& OutMessage);
+    /** The name this connection holds in the lobby, None before it joined or once the relay took over. */
+    FName GetLobbyPlayerName(AAkUGCRpgPlayerController* PC) const;
+    /** Seat table plus map list, in the same words on host and guest, so a bug report reads the same both ways. */
+    FString DescribeLobby() const;
+    const FAkUGCRpgLobby& GetLobby() const { return Lobby; }
+
 private:
     UAkUGCRpgWorldSubsystem* Rpg() const;
     AAkUGCRpgPlayerController* LocalController() const;
@@ -113,9 +143,25 @@ private:
     /** Archives the recorded command log; a match that never released a frame writes nothing. */
     void FinishRecording(const FString& Reason);
     bool ComputeMapHash(const FString& DocumentJson, FString& OutHash) const;
+    /** Host: pushes the current lobby snapshot to every seated connection. */
+    void BroadcastLobbyState();
+    /** Host: the name this seat answers to; the lobby seats people, not connections. */
+    FName LobbyNameFor(AAkUGCRpgPlayerController* PC) const;
+    FName ResolveHostName() const;
+    /** Rebuilds LobbyJson from whichever lobby this machine is allowed to read. */
+    void RefreshLobbyJson();
+    /** Host: turns a map argument (1-based index, title or id) into a package id from the lobby's own list. */
+    bool ResolveMapChoice(const FString& Arg, FGuid& OutId, FString& OutError) const;
 
     FAkUGCRpgRoomRelay Relay;
     FAkUGCRpgRoomClient Client;
+    /** Host-side lobby; a guest only ever holds a read-only copy in GuestLobby. */
+    FAkUGCRpgLobby Lobby;
+    FAkUGCRpgLobby GuestLobby;
+    FString LobbyJson;
+    /** Which player name each connected guest occupies in the lobby (before the relay exists). */
+    TMap<TWeakObjectPtr<AAkUGCRpgPlayerController>, FName> LobbyPlayers;
+    int32 NextLobbyGuestId = 1;
     /** Host-side command log of the running match; archived when the room stops. */
     FAkUGCRpgReplayRecorder Recorder;
     FString MapHash;

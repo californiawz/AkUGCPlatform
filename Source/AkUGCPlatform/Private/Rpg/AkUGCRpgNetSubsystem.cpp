@@ -56,6 +56,9 @@ const TCHAR* UAkUGCRpgNetSubsystem::RoleName(EAkUGCRpgRoomRole InRole)
 void UAkUGCRpgNetSubsystem::Deinitialize()
 {
     FinishRecording(TEXT("shutdown"));
+    Lobby.Close(TEXT("shutdown"));
+    LobbyJson.Reset();
+    LobbyPlayers.Reset();
     Relay.CloseRoom();
     Super::Deinitialize();
 }
@@ -445,9 +448,40 @@ FName UAkUGCRpgNetSubsystem::PlayerFor(AAkUGCRpgPlayerController* PC) const
 
 bool UAkUGCRpgNetSubsystem::HostAccept(AAkUGCRpgPlayerController* PC, const FString& RequestedSlot)
 {
-    if (Role != EAkUGCRpgRoomRole::Host || !PC)
+    if (!PC || !IsHosting())
     {
         return false;
+    }
+    if (IsLobbyPhase())
+    {
+        // Before frame 0 there is no relay to seat anybody in: the lobby is the only authority on who is in,
+        // which is exactly war3's separation between the lobby and the game that follows it.
+        const FName* Known = LobbyPlayers.Find(PC);
+        if (Known)
+        {
+            BroadcastLobbyState();
+            return true;
+        }
+        FName Name = RequestedSlot.IsEmpty() ? NAME_None : FName(*RequestedSlot);
+        if (Name.IsNone() || Lobby.FindSeat(Name))
+        {
+            Name = FName(*FString::Printf(TEXT("player_%d"), NextLobbyGuestId++));
+        }
+        FString JoinError;
+        if (!Lobby.Join(Name, &JoinError))
+        {
+            Name = FName(*FString::Printf(TEXT("player_%d"), NextLobbyGuestId++));
+            if (!Lobby.Join(Name, &JoinError))
+            {
+                NoteStatus(FString::Printf(TEXT("lobby join refused: %s"), *JoinError));
+                PC->ClientRpgClosed(JoinError);
+                return false;
+            }
+        }
+        LobbyPlayers.Add(PC, Name);
+        UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobby] '%s' joined the lobby"), *Name.ToString());
+        BroadcastLobbyState();
+        return true;
     }
     const int32 ConnectionId = ConnectionIdFor(PC);
     FAkUGCRpgRoomSlot Existing;
@@ -720,4 +754,497 @@ void UAkUGCRpgNetSubsystem::DrainEvents()
         }
     }
     Relay.ClearEvents();
+}
+
+
+// --- 房间大厅 (war3 lobby): the seam between FAkUGCRpgLobby and this machine's players.
+namespace AkUGCRpgNetLobbyText
+{
+    /** Deterministic id for the map a session already runs, so the same document lists the same choice forever. */
+    FGuid GuidFromText(const FString& Text)
+    {
+        const FTCHARToUTF8 Utf8(*Text);
+        uint32 A = 2166136261u;
+        uint32 B = 2166136261u ^ 0x9E3779B9u;
+        uint32 C = 2246822519u;
+        uint32 D = 3266489917u;
+        for (int32 Index = 0; Index < Utf8.Length(); ++Index)
+        {
+            const uint8 Byte = static_cast<uint8>(Utf8.Get()[Index]);
+            A = (A ^ Byte) * 16777619u;
+            B = (B ^ Byte) * 2246822519u;
+            C = (C ^ Byte) * 3266489917u;
+            D = (D ^ Byte) * 668265263u;
+        }
+        return FGuid(A, B, C, D);
+    }
+
+    TArray<FString> Tokens(const FString& Arg)
+    {
+        TArray<FString> Out;
+        Arg.ParseIntoArrayWS(Out);
+        return Out;
+    }
+
+    FString SeatName(const FAkUGCRpgLobbySeat& Seat)
+    {
+        return Seat.Player.IsNone() ? FString(TEXT("-")) : Seat.Player.ToString();
+    }
+
+    /** One rendering for host and guest, so a screenshot of the lobby means the same thing on both machines. */
+    FString Describe(const FAkUGCRpgLobby& InLobby)
+    {
+        if (!InLobby.IsOpen() && !InLobby.IsClosed())
+        {
+            return FString(TEXT("lobby: none (RpgLobby open starts one on the host)"));
+        }
+        FString Out = FString::Printf(TEXT("lobby: %s, %d/%d players, %d teams, host '%s'"),
+            InLobby.IsStarted() ? TEXT("started") : (InLobby.IsClosed() ? TEXT("closed") : TEXT("open")),
+            InLobby.GetPlayerCount(), InLobby.GetSeatCount(), InLobby.GetTeamCount(),
+            *InLobby.GetHost().ToString());
+        Out += InLobby.HasMap()
+            ? FString::Printf(TEXT("\nmap: %s [%s]"), *InLobby.GetMapTitle(), *InLobby.GetMapHash().Left(12))
+            : FString(TEXT("\nmap: none"));
+        for (const FAkUGCRpgLobbySeat& Seat : InLobby.GetSeats())
+        {
+            Out += FString::Printf(TEXT("\n  slot %d | %s | team %d | %s%s%s"), Seat.Slot + 1, *SeatName(Seat),
+                Seat.Team + 1, Seat.bHost ? TEXT("host ") : TEXT(""),
+                Seat.bReady ? TEXT("ready") : TEXT("not-ready"), Seat.bClosed ? TEXT(" closed") : TEXT(""));
+        }
+        const TArray<FAkUGCRpgMapChoice>& Choices = InLobby.GetMapChoices();
+        if (Choices.Num() > 0)
+        {
+            Out += TEXT("\nmaps:");
+            for (int32 Index = 0; Index < Choices.Num(); ++Index)
+            {
+                const FAkUGCRpgMapChoice& Choice = Choices[Index];
+                Out += FString::Printf(TEXT("\n  [%d] %s v%d (%d seats)"), Index + 1, *Choice.Title,
+                    Choice.Version, Choice.Seats);
+            }
+        }
+        for (const FString& Line : InLobby.GetChatLog())
+        {
+            Out += FString::Printf(TEXT("\nchat: %s"), *Line);
+        }
+        return Out;
+    }
+}
+
+FName UAkUGCRpgNetSubsystem::ResolveHostName() const
+{
+    FString Value;
+    if (FParse::Value(FCommandLine::Get(), TEXT("RpgPlayer="), Value) && !Value.IsEmpty())
+    {
+        return FName(*Value);
+    }
+    return FName(TEXT("host"));
+}
+
+bool UAkUGCRpgNetSubsystem::IsHosting() const
+{
+    return Role == EAkUGCRpgRoomRole::Host || (Lobby.IsOpen() && !Lobby.IsClosed());
+}
+
+bool UAkUGCRpgNetSubsystem::IsLobbyPhase() const
+{
+    return Lobby.IsOpen() && !Lobby.IsClosed() && !Lobby.IsStarted();
+}
+
+void UAkUGCRpgNetSubsystem::RefreshLobbyJson()
+{
+    FString Error;
+    FString Json;
+    if (!Lobby.Serialize(Json, &Error))
+    {
+        UE_LOG(LogTemp, Warning, TEXT("[AkUGCRpgLobby] snapshot unavailable: %s"), *Error);
+        LobbyJson.Reset();
+        return;
+    }
+    LobbyJson = Json;
+}
+
+void UAkUGCRpgNetSubsystem::BroadcastLobbyState()
+{
+    RefreshLobbyJson();
+    UWorld* World = GetWorld();
+    if (!World || LobbyJson.IsEmpty())
+    {
+        return;
+    }
+    for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
+    {
+        auto* PC = Cast<AAkUGCRpgPlayerController>(It->Get());
+        if (!PC || PC->IsLocalController())
+        {
+            continue;
+        }
+        PC->ClientRpgLobbyState(LobbyJson);
+    }
+}
+
+FString UAkUGCRpgNetSubsystem::DescribeLobby() const
+{
+    // A guest never owns a lobby: whatever it last received is the whole truth it is allowed to read.
+    const FAkUGCRpgLobby& Source = (!GuestLobby.IsOpen() && !GuestLobby.IsClosed()) ? Lobby : GuestLobby;
+    return AkUGCRpgNetLobbyText::Describe(Source);
+}
+
+bool UAkUGCRpgNetSubsystem::ResolveMapChoice(const FString& Arg, FGuid& OutId, FString& OutError) const
+{
+    const TArray<FAkUGCRpgMapChoice>& Choices = Lobby.GetMapChoices();
+    const int32 Index = FCString::Atoi(*Arg);
+    if (Index >= 1 && Index <= Choices.Num())
+    {
+        OutId = Choices[Index - 1].PackageId;
+        return true;
+    }
+    for (const FAkUGCRpgMapChoice& Choice : Choices)
+    {
+        if (Choice.Title.Equals(Arg, ESearchCase::IgnoreCase)
+            || Choice.PackageId.ToString().Equals(Arg, ESearchCase::IgnoreCase))
+        {
+            OutId = Choice.PackageId;
+            return true;
+        }
+    }
+    OutError = FString::Printf(TEXT("unknown map '%s'"), *Arg);
+    return false;
+}
+
+bool UAkUGCRpgNetSubsystem::OpenLobby(FString& Error)
+{
+    auto* RpgSubsystem = Rpg();
+    if (!RpgSubsystem)
+    {
+        Error = TEXT("no rpg world subsystem");
+        return false;
+    }
+    if (IsHosting())
+    {
+        Error = TEXT("this machine already hosts a lobby or a room");
+        return false;
+    }
+    const FAkUGCRpgDocument& Document = RpgSubsystem->GetDocument();
+    int32 Teams = 1;
+    for (const FAkUGCRpgPlayerDefinition& Player : Document.Players)
+    {
+        Teams = FMath::Max(Teams, Player.Team + 1);
+    }
+    Teams = FMath::Clamp(Teams, AkUGCRpgLobbyLimits::MinTeams, AkUGCRpgLobbyLimits::MaxTeams);
+    const int32 Seats = FMath::Clamp(FMath::Max(Document.Players.Num(), AkUGCRpgLobbyLimits::MinSeats),
+        AkUGCRpgLobbyLimits::MinSeats, AkUGCRpgLobbyLimits::MaxSeats);
+    const FName HostName = ResolveHostName();
+    if (!Lobby.Open(HostName, Seats, Teams, &Error))
+    {
+        return false;
+    }
+
+    // The map list is what this machine actually has installed. A package manifest does not carry a seat count,
+    // so each package's document is read to know how many seats choosing it must open.
+    TArray<FAkUGCRpgPackEntry> Installed;
+    TArray<FString> Warnings;
+    FAkUGCRpgPackLibrary::ListInstalled(Installed, &Warnings);
+    for (const FString& Warning : Warnings)
+    {
+        UE_LOG(LogTemp, Warning, TEXT("[AkUGCRpgLobby] map list: %s"), *Warning);
+    }
+    TMap<FGuid, int32> SeatsByPackage;
+    for (const FAkUGCRpgPackEntry& Entry : Installed)
+    {
+        FAkUGCRpgPackage Package;
+        FString ReadError;
+        FAkUGCRpgDocument Parsed;
+        if (!FAkUGCRpgPackLibrary::ReadFile(Entry.Path, Package, &ReadError)
+            || !FAkUGCRpgDocumentCodec::FromJson(Package.DocumentJson, Parsed, &ReadError))
+        {
+            UE_LOG(LogTemp, Warning, TEXT("[AkUGCRpgLobby] map '%s' skipped: %s"), *Entry.Manifest.Title, *ReadError);
+            continue;
+        }
+        SeatsByPackage.Add(Entry.Manifest.PackageId, Parsed.Players.Num());
+    }
+    TArray<FAkUGCRpgMapChoice> Choices;
+    FString BuildError;
+    if (!FAkUGCRpgLobby::BuildMapChoices(Installed, SeatsByPackage, Choices, &BuildError))
+    {
+        UE_LOG(LogTemp, Warning, TEXT("[AkUGCRpgLobby] map list: %s"), *BuildError);
+    }
+
+    // The map this session already runs is offered first: a host must be able to start without packaging the
+    // document first, exactly like war3 lets you start a map you just opened in the editor.
+    FString DocumentJson;
+    FString CanonicalError;
+    FGuid DefaultMap;
+    if (FAkUGCRpgDocumentCodec::ToJson(Document, DocumentJson, &CanonicalError))
+    {
+        FAkUGCRpgMapChoice Current;
+        Current.ContentHash = FAkUGCRpgPackageCodec::ComputeContentHash(DocumentJson, &CanonicalError);
+        Current.PackageId = AkUGCRpgNetLobbyText::GuidFromText(
+            Current.ContentHash.IsEmpty() ? Document.DisplayName : Current.ContentHash);
+        Current.Title = FString::Printf(TEXT("%s (loaded map)"), *Document.DisplayName);
+        Current.Author = TEXT("local");
+        Current.Version = 1;
+        Current.Seats = Document.Players.Num();
+        DefaultMap = Current.PackageId;
+        Choices.Insert(Current, 0);
+    }
+    else
+    {
+        UE_LOG(LogTemp, Warning, TEXT("[AkUGCRpgLobby] loaded map not listable: %s"), *CanonicalError);
+    }
+    if (Choices.Num() == 0)
+    {
+        Lobby.Close(TEXT("no map"));
+        Error = TEXT("no map is available: the loaded document could not be serialized and none is installed");
+        return false;
+    }
+    if (!Lobby.SetMapChoices(Choices, &Error) || !Lobby.SelectMap(HostName, DefaultMap, &Error))
+    {
+        Lobby.Close(Error);
+        return false;
+    }
+    NoteStatus(FString::Printf(TEXT("lobby opened for '%s'"), *HostName.ToString()));
+    UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobby] %s"), *DescribeLobby());
+    return true;
+}
+
+bool UAkUGCRpgNetSubsystem::HostLobbyIntent(const FString& Op, const FString& Arg, FName Actor, FString& OutMessage)
+{
+    if (!IsHosting())
+    {
+        OutMessage = TEXT("this machine is not hosting a lobby");
+        return false;
+    }
+    if (Lobby.IsClosed())
+    {
+        OutMessage = TEXT("this lobby is closed");
+        return false;
+    }
+    const FString Verb = Op.ToLower();
+    const TArray<FString> Words = AkUGCRpgNetLobbyText::Tokens(Arg);
+    auto Number = [&Words](int32 Index, int32 Fallback)
+    {
+        return Words.IsValidIndex(Index) ? FCString::Atoi(*Words[Index]) : Fallback;
+    };
+    auto Word = [&Words](int32 Index) { return Words.IsValidIndex(Index) ? Words[Index] : FString(); };
+    if (Verb.IsEmpty() || Verb == TEXT("show") || Verb == TEXT("list") || Verb == TEXT("maps"))
+    {
+        OutMessage = DescribeLobby();
+        return true;
+    }
+    if (Verb == TEXT("start"))
+    {
+        return StartMatchFromLobby(OutMessage);
+    }
+
+    FString Error;
+    bool bApplied = true;
+    if (Verb == TEXT("map"))
+    {
+        FGuid Id;
+        bApplied = ResolveMapChoice(Word(0), Id, Error) && Lobby.SelectMap(Actor, Id, &Error);
+    }
+    else if (Verb == TEXT("join"))
+    {
+        bApplied = Lobby.Join(FName(*Word(0)), &Error);
+    }
+    else if (Verb == TEXT("leave"))
+    {
+        bApplied = Lobby.Leave(Actor, &Error);
+    }
+    else if (Verb == TEXT("slot"))
+    {
+        bApplied = Lobby.SetSeat(Actor, Actor, Number(0, 0) - 1, &Error);
+    }
+    else if (Verb == TEXT("move"))
+    {
+        bApplied = Lobby.SetSeat(Actor, FName(*Word(0)), Number(1, 0) - 1, &Error);
+    }
+    else if (Verb == TEXT("team"))
+    {
+        bApplied = Lobby.SetTeam(Actor, Actor, Number(0, 1) - 1, &Error);
+    }
+    else if (Verb == TEXT("moveteam"))
+    {
+        bApplied = Lobby.SetTeam(Actor, FName(*Word(0)), Number(1, 1) - 1, &Error);
+    }
+    else if (Verb == TEXT("ready"))
+    {
+        bApplied = Lobby.SetReady(Actor, Number(0, 1) != 0, &Error);
+    }
+    else if (Verb == TEXT("close"))
+    {
+        bApplied = Lobby.SetSeatClosed(Actor, Number(0, 0) - 1, true, &Error);
+    }
+    else if (Verb == TEXT("reopen"))
+    {
+        bApplied = Lobby.SetSeatClosed(Actor, Number(0, 0) - 1, false, &Error);
+    }
+    else if (Verb == TEXT("shuffle"))
+    {
+        bApplied = Lobby.RandomizeTeams(Actor, &Error);
+    }
+    else if (Verb == TEXT("say") || Verb == TEXT("chat"))
+    {
+        bApplied = Lobby.Chat(Actor, Arg, &Error);
+    }
+    else
+    {
+        OutMessage = FString::Printf(TEXT("unknown lobby command '%s'"), *Op);
+        return false;
+    }
+    if (!bApplied)
+    {
+        OutMessage = Error.IsEmpty() ? FString(TEXT("refused")) : Error;
+        UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobby] %s: %s refused: %s"), *Actor.ToString(), *Verb, *OutMessage);
+        return false;
+    }
+    BroadcastLobbyState();
+    OutMessage = DescribeLobby();
+    return true;
+}
+
+bool UAkUGCRpgNetSubsystem::StartMatchFromLobby(FString& OutMessage)
+{
+    auto* RpgSubsystem = Rpg();
+    if (!RpgSubsystem)
+    {
+        OutMessage = TEXT("no rpg world subsystem");
+        return false;
+    }
+    if (Role != EAkUGCRpgRoomRole::None)
+    {
+        OutMessage = TEXT("a room is already running on this machine");
+        return false;
+    }
+    FAkUGCRpgLobbyLaunch Launch;
+    FString Error;
+    if (!Lobby.Start(Lobby.GetHost(), true, Launch, &Error))
+    {
+        OutMessage = FString::Printf(TEXT("start refused: %s"), *Error);
+        return false;
+    }
+    if (!Relay.Configure(Launch.Players, AkUGCRpgNetRecipe::FrameMilliseconds, AkUGCRpgNetRecipe::PeerTimeoutSeconds,
+        AkUGCRpgNetRecipe::MaxTimeoutsBeforeDrop, &Error))
+    {
+        OutMessage = FString::Printf(TEXT("relay refused the lobby: %s"), *Error);
+        return false;
+    }
+    FAkUGCRpgRoomSlot HostSlot;
+    if (!Relay.Join(0, HostSlot, &Error))
+    {
+        Relay.CloseRoom();
+        OutMessage = Error;
+        return false;
+    }
+    // The lobby's seat order is what the command list is replayed with, so the relay must not renumber it.
+    if (!Launch.Players.IsValidIndex(HostSlot.Slot) || Launch.Players[HostSlot.Slot] != HostSlot.Player)
+    {
+        UE_LOG(LogTemp, Warning, TEXT("[AkUGCRpgLobby] seat order mismatch: relay seated '%s' in slot %d"),
+            *HostSlot.Player.ToString(), HostSlot.Slot);
+    }
+    LocalPlayer = HostSlot.Player;
+    MapHash = Launch.ContentHash;
+    Role = EAkUGCRpgRoomRole::Host;
+    FString RecordError;
+    if (!Recorder.Begin(Launch.Players, MapHash, AkUGCRpgNetRecipe::FrameMilliseconds, &RecordError))
+    {
+        UE_LOG(LogTemp, Warning, TEXT("[AkUGCRpgNet] recording disabled: %s"), *RecordError);
+        Recorder.Reset();
+    }
+    RpgSubsystem->SetExternalClock(true);
+
+    // Guests that were already waiting in the lobby take their relay seats in lobby order, then receive the map
+    // plus the hash everyone must produce: the same handshake a plain -RpgNet=join performs.
+    FString DocumentJson;
+    FString DocumentError;
+    const bool bHaveDocument = FAkUGCRpgDocumentCodec::ToJson(RpgSubsystem->GetDocument(), DocumentJson,
+        &DocumentError);
+    if (!bHaveDocument)
+    {
+        UE_LOG(LogTemp, Warning, TEXT("[AkUGCRpgLobby] guests get no map document: %s"), *DocumentError);
+    }
+    for (const FName& Player : Launch.Players)
+    {
+        AAkUGCRpgPlayerController* PC = nullptr;
+        for (const TPair<TWeakObjectPtr<AAkUGCRpgPlayerController>, FName>& Pair : LobbyPlayers)
+        {
+            if (Pair.Value == Player && Pair.Key.IsValid())
+            {
+                PC = Pair.Key.Get();
+                break;
+            }
+        }
+        if (!PC || Player == LocalPlayer)
+        {
+            continue;
+        }
+        FAkUGCRpgRoomSlot GuestSlot;
+        FString JoinError;
+        if (!Relay.Join(ConnectionIdFor(PC), GuestSlot, &JoinError))
+        {
+            UE_LOG(LogTemp, Warning, TEXT("[AkUGCRpgLobby] '%s' could not take its seat: %s"), *Player.ToString(),
+                *JoinError);
+            PC->ClientRpgClosed(JoinError);
+            continue;
+        }
+        if (bHaveDocument)
+        {
+            PC->ClientRpgJoined(GuestSlot.Slot, GuestSlot.Player.ToString(), DocumentJson, MapHash);
+        }
+    }
+    NoteStatus(FString::Printf(TEXT("hosting '%s' as '%s' for %d slots"), *Lobby.GetMapTitle(),
+        *LocalPlayer.ToString(), Launch.Players.Num()));
+    BroadcastLobbyState();
+    OutMessage = DescribeLobby();
+    return true;
+}
+
+void UAkUGCRpgNetSubsystem::GuestLobbyState(const FString& Json)
+{
+    FAkUGCRpgLobby Restored;
+    FString Error;
+    if (!FAkUGCRpgLobby::Deserialize(Json, Restored, &Error))
+    {
+        NoteStatus(FString::Printf(TEXT("lobby snapshot rejected: %s"), *Error));
+        return;
+    }
+    GuestLobby = MoveTemp(Restored);
+    LobbyJson = Json;
+    UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobby] %s"), *DescribeLobby());
+}
+
+FName UAkUGCRpgNetSubsystem::LobbyNameFor(AAkUGCRpgPlayerController* PC) const
+{
+    if (const FName* Found = LobbyPlayers.Find(PC))
+    {
+        return *Found;
+    }
+    return NAME_None;
+}
+
+FName UAkUGCRpgNetSubsystem::GetLobbyPlayerName(AAkUGCRpgPlayerController* PC) const
+{
+    return LobbyNameFor(PC);
+}
+
+bool UAkUGCRpgNetSubsystem::HostLobbyIntentFrom(AAkUGCRpgPlayerController* PC, const FString& Op, const FString& Arg,
+    FString& OutMessage)
+{
+    if (!PC)
+    {
+        OutMessage = TEXT("no controller");
+        return false;
+    }
+    // A remote verb is answered for the seat the lobby gave that connection: a guest can never act as the host
+    // by naming somebody else, because the name is never read out of the command text.
+    const FName Actor = LobbyNameFor(PC);
+    if (Actor.IsNone())
+    {
+        OutMessage = TEXT("you are not seated in this lobby");
+        return false;
+    }
+    const bool bApplied = HostLobbyIntent(Op, Arg, Actor, OutMessage);
+    UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobby] %s: %s -> %s"), *Actor.ToString(), *Op,
+        bApplied ? TEXT("ok") : *OutMessage);
+    return bApplied;
 }

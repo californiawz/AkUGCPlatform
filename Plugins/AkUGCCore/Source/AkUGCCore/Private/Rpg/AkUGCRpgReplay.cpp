@@ -11,14 +11,14 @@
 
 namespace
 {
-    const TCHAR* const FormatKey = TEXT("format");
-    const TCHAR* const VersionKey = TEXT("version");
-    const TCHAR* const MapHashKey = TEXT("mapHash");
-    const TCHAR* const SlotsKey = TEXT("slots");
-    const TCHAR* const FrameMillisecondsKey = TEXT("frameMilliseconds");
-    const TCHAR* const FrameCountKey = TEXT("frameCount");
-    const TCHAR* const FinalHashKey = TEXT("finalHash");
-    const TCHAR* const FramesKey = TEXT("frames");
+    const TCHAR* const AkUGCRpgReplayFileFormatKey = TEXT("format");
+    const TCHAR* const AkUGCRpgReplayFileVersionKey = TEXT("version");
+    const TCHAR* const AkUGCRpgReplayFileMapHashKey = TEXT("mapHash");
+    const TCHAR* const AkUGCRpgReplayFileSlotsKey = TEXT("slots");
+    const TCHAR* const AkUGCRpgReplayFileFrameMillisecondsKey = TEXT("frameMilliseconds");
+    const TCHAR* const AkUGCRpgReplayFileFrameCountKey = TEXT("frameCount");
+    const TCHAR* const AkUGCRpgReplayFileFinalHashKey = TEXT("finalHash");
+    const TCHAR* const AkUGCRpgReplayFileFramesKey = TEXT("frames");
 
     inline bool AkUGCRpgReplayFail(FString* Error, const FString& Message)
     {
@@ -82,12 +82,12 @@ bool FAkUGCRpgReplay::Serialize(const FAkUGCRpgReplay& In, FString& OutJson, FSt
         return false;
     }
     const TSharedRef<FJsonObject> Root = MakeShared<FJsonObject>();
-    Root->SetStringField(FormatKey, AkUGCRpgReplayLimits::Format);
-    Root->SetNumberField(VersionKey, AkUGCRpgReplayLimits::FormatVersion);
-    Root->SetStringField(MapHashKey, In.Header.MapHash);
-    Root->SetNumberField(FrameMillisecondsKey, In.Header.FrameMilliseconds);
-    Root->SetNumberField(FrameCountKey, In.Header.FrameCount);
-    Root->SetStringField(FinalHashKey, In.Header.FinalHash);
+    Root->SetStringField(AkUGCRpgReplayFileFormatKey, AkUGCRpgReplayLimits::Format);
+    Root->SetNumberField(AkUGCRpgReplayFileVersionKey, AkUGCRpgReplayLimits::FormatVersion);
+    Root->SetStringField(AkUGCRpgReplayFileMapHashKey, In.Header.MapHash);
+    Root->SetNumberField(AkUGCRpgReplayFileFrameMillisecondsKey, In.Header.FrameMilliseconds);
+    Root->SetNumberField(AkUGCRpgReplayFileFrameCountKey, In.Header.FrameCount);
+    Root->SetStringField(AkUGCRpgReplayFileFinalHashKey, In.Header.FinalHash);
 
     TArray<TSharedPtr<FJsonValue>> SlotValues;
     SlotValues.Reserve(In.Header.Slots.Num());
@@ -95,7 +95,7 @@ bool FAkUGCRpgReplay::Serialize(const FAkUGCRpgReplay& In, FString& OutJson, FSt
     {
         SlotValues.Add(MakeShared<FJsonValueString>(Player.ToString()));
     }
-    Root->SetArrayField(SlotsKey, SlotValues);
+    Root->SetArrayField(AkUGCRpgReplayFileSlotsKey, SlotValues);
 
     TArray<TSharedPtr<FJsonValue>> FrameValues;
     FrameValues.Reserve(In.Frames.Num());
@@ -118,7 +118,7 @@ bool FAkUGCRpgReplay::Serialize(const FAkUGCRpgReplay& In, FString& OutJson, FSt
         FrameObject->SetArrayField(TEXT("commands"), CommandValues);
         FrameValues.Add(MakeShared<FJsonValueObject>(FrameObject));
     }
-    Root->SetArrayField(FramesKey, FrameValues);
+    Root->SetArrayField(AkUGCRpgReplayFileFramesKey, FrameValues);
 
     FString Text;
     const TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&Text);
@@ -149,35 +149,35 @@ bool FAkUGCRpgReplay::Deserialize(const FString& Json, FAkUGCRpgReplay& Out, FSt
         return AkUGCRpgReplayFail(Error, TEXT("RPG replay is not valid JSON"));
     }
     FString Format;
-    if (!Root->TryGetStringField(FormatKey, Format) || Format != AkUGCRpgReplayLimits::Format)
+    if (!Root->TryGetStringField(AkUGCRpgReplayFileFormatKey, Format) || Format != AkUGCRpgReplayLimits::Format)
     {
         return AkUGCRpgReplayFail(Error, TEXT("RPG replay does not carry the replay format marker"));
     }
     double Version = 0.0;
-    if (!Root->TryGetNumberField(VersionKey, Version)
+    if (!Root->TryGetNumberField(AkUGCRpgReplayFileVersionKey, Version)
         || FMath::RoundToInt(Version) != AkUGCRpgReplayLimits::FormatVersion)
     {
         return AkUGCRpgReplayFail(Error, TEXT("RPG replay format version is not supported"));
     }
     FAkUGCRpgReplay Parsed;
-    if (!Root->TryGetStringField(MapHashKey, Parsed.Header.MapHash))
+    if (!Root->TryGetStringField(AkUGCRpgReplayFileMapHashKey, Parsed.Header.MapHash))
     {
         return AkUGCRpgReplayFail(Error, TEXT("RPG replay has no map hash"));
     }
-    Root->TryGetStringField(FinalHashKey, Parsed.Header.FinalHash);
+    Root->TryGetStringField(AkUGCRpgReplayFileFinalHashKey, Parsed.Header.FinalHash);
     double FrameMilliseconds = 0.0;
-    if (!Root->TryGetNumberField(FrameMillisecondsKey, FrameMilliseconds))
+    if (!Root->TryGetNumberField(AkUGCRpgReplayFileFrameMillisecondsKey, FrameMilliseconds))
     {
         return AkUGCRpgReplayFail(Error, TEXT("RPG replay has no frame length"));
     }
     Parsed.Header.FrameMilliseconds = FMath::RoundToInt(FrameMilliseconds);
     double FrameCount = 0.0;
-    if (!Root->TryGetNumberField(FrameCountKey, FrameCount))
+    if (!Root->TryGetNumberField(AkUGCRpgReplayFileFrameCountKey, FrameCount))
     {
         return AkUGCRpgReplayFail(Error, TEXT("RPG replay has no frame count"));
     }
     const TArray<TSharedPtr<FJsonValue>>* SlotValues = nullptr;
-    if (!Root->TryGetArrayField(SlotsKey, SlotValues) || !SlotValues)
+    if (!Root->TryGetArrayField(AkUGCRpgReplayFileSlotsKey, SlotValues) || !SlotValues)
     {
         return AkUGCRpgReplayFail(Error, TEXT("RPG replay has no slot list"));
     }
@@ -197,7 +197,7 @@ bool FAkUGCRpgReplay::Deserialize(const FString& Json, FAkUGCRpgReplay& Out, FSt
         Parsed.Header.Slots.Add(Player);
     }
     const TArray<TSharedPtr<FJsonValue>>* FrameValues = nullptr;
-    if (!Root->TryGetArrayField(FramesKey, FrameValues) || !FrameValues)
+    if (!Root->TryGetArrayField(AkUGCRpgReplayFileFramesKey, FrameValues) || !FrameValues)
     {
         return AkUGCRpgReplayFail(Error, TEXT("RPG replay has no frame list"));
     }

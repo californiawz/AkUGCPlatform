@@ -83,6 +83,44 @@ void AAkUGCRpgPlayerController::RpgNet(const FString& Mode)
     }
 }
 
+void AAkUGCRpgPlayerController::RpgLobby(const FString& Args)
+{
+    auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr;
+    if (!Net) { return; }
+    // The verb is one word, everything after it is the argument, so `say` keeps its spacing intact.
+    const FString Trimmed = Args.TrimStartAndEnd();
+    TArray<FString> Tokens;
+    Trimmed.ParseIntoArrayWS(Tokens);
+    const FString Op = Tokens.Num() > 0 ? Tokens[0] : FString(TEXT("show"));
+    FString Arg;
+    int32 Split = INDEX_NONE;
+    if (Trimmed.FindChar(TEXT(' '), Split))
+    {
+        Arg = Trimmed.Mid(Split + 1).TrimStartAndEnd();
+    }
+    if (Op.Equals(TEXT("open"), ESearchCase::IgnoreCase))
+    {
+        FString Error;
+        const bool bOpened = Net->OpenLobby(Error);
+        UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobby] open: %s"), bOpened ? *Net->DescribeLobby() : *Error);
+        return;
+    }
+    if (!HasAuthority())
+    {
+        // A guest owns no lobby: it can only ask, and the answer comes back as a fresh snapshot.
+        ServerRpgLobbyIntent(Op, Arg);
+        return;
+    }
+    if (!Net->IsHosting())
+    {
+        UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobby] %s: this machine is not hosting (RpgLobby open first)"), *Op);
+        return;
+    }
+    FString Message;
+    const bool bApplied = Net->HostLobbyIntent(Op, Arg, Net->GetLobby().GetHost(), Message);
+    UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobby] %s: %s"), *Op, bApplied ? *Message : *FString::Printf(TEXT("refused: %s"), *Message));
+}
+
 FString AAkUGCRpgPlayerController::RequestedSlotName()
 {
     FString Value;
@@ -130,6 +168,23 @@ void AAkUGCRpgPlayerController::ClientRpgDesync_Implementation(const FString& De
 void AAkUGCRpgPlayerController::ClientRpgClosed_Implementation(const FString& Reason)
 {
     if (auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr) { Net->GuestClosed(Reason); }
+}
+
+void AAkUGCRpgPlayerController::ServerRpgLobbyIntent_Implementation(const FString& Op, const FString& Arg)
+{
+    if (auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr)
+    {
+        FString Message;
+        Net->HostLobbyIntentFrom(this, Op, Arg, Message);
+    }
+}
+
+void AAkUGCRpgPlayerController::ClientRpgLobbyState_Implementation(const FString& LobbyJson)
+{
+    if (auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr)
+    {
+        Net->GuestLobbyState(LobbyJson);
+    }
 }
 
 FName AAkUGCRpgPlayerController::AbilityForSlot(int32 Slot) const

@@ -7,10 +7,10 @@
 
 namespace
 {
-    const TCHAR* const FormatKey = TEXT("format");
-    const TCHAR* const VersionKey = TEXT("version");
-    const TCHAR* const FrameKey = TEXT("frame");
-    const TCHAR* const CommandsKey = TEXT("commands");
+    const TCHAR* const AkUGCRpgNetRoomFormatKey = TEXT("format");
+    const TCHAR* const AkUGCRpgNetRoomVersionKey = TEXT("version");
+    const TCHAR* const AkUGCRpgNetRoomFrameKey = TEXT("frame");
+    const TCHAR* const AkUGCRpgNetRoomCommandsKey = TEXT("commands");
 }
 
 // ---------------------------------------------------------------- frame broadcast
@@ -60,16 +60,16 @@ bool FAkUGCRpgRoomFrame::Serialize(const FAkUGCRpgRoomFrame& In, FString& OutJso
         return false;
     }
     const TSharedRef<FJsonObject> Root = MakeShared<FJsonObject>();
-    Root->SetStringField(FormatKey, AkUGCRpgNetRoomLimits::FrameFormat);
-    Root->SetNumberField(VersionKey, AkUGCRpgNetRoomLimits::FrameFormatVersion);
-    Root->SetNumberField(FrameKey, In.Frame);
+    Root->SetStringField(AkUGCRpgNetRoomFormatKey, AkUGCRpgNetRoomLimits::FrameFormat);
+    Root->SetNumberField(AkUGCRpgNetRoomVersionKey, AkUGCRpgNetRoomLimits::FrameFormatVersion);
+    Root->SetNumberField(AkUGCRpgNetRoomFrameKey, In.Frame);
     TArray<TSharedPtr<FJsonValue>> Values;
     Values.Reserve(In.Commands.Num());
     for (const FString& Command : In.Commands)
     {
         Values.Add(MakeShared<FJsonValueString>(Command));
     }
-    Root->SetArrayField(CommandsKey, Values);
+    Root->SetArrayField(AkUGCRpgNetRoomCommandsKey, Values);
 
     FString Text;
     const TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&Text);
@@ -114,23 +114,23 @@ bool FAkUGCRpgRoomFrame::Deserialize(const FString& Json, FAkUGCRpgRoomFrame& Ou
         return Fail(TEXT("room frame is not valid JSON"));
     }
     FString Format;
-    if (!Root->TryGetStringField(FormatKey, Format) || Format != AkUGCRpgNetRoomLimits::FrameFormat)
+    if (!Root->TryGetStringField(AkUGCRpgNetRoomFormatKey, Format) || Format != AkUGCRpgNetRoomLimits::FrameFormat)
     {
         return Fail(TEXT("room frame does not carry the RPG room format marker"));
     }
     double Version = 0.0;
-    if (!Root->TryGetNumberField(VersionKey, Version)
+    if (!Root->TryGetNumberField(AkUGCRpgNetRoomVersionKey, Version)
         || FMath::RoundToInt(Version) != AkUGCRpgNetRoomLimits::FrameFormatVersion)
     {
         return Fail(TEXT("room frame format version is not supported"));
     }
     double FrameNumber = 0.0;
-    if (!Root->TryGetNumberField(FrameKey, FrameNumber))
+    if (!Root->TryGetNumberField(AkUGCRpgNetRoomFrameKey, FrameNumber))
     {
         return Fail(TEXT("room frame has no frame number"));
     }
     const TArray<TSharedPtr<FJsonValue>>* Values = nullptr;
-    if (!Root->TryGetArrayField(CommandsKey, Values) || !Values)
+    if (!Root->TryGetArrayField(AkUGCRpgNetRoomCommandsKey, Values) || !Values)
     {
         return Fail(TEXT("room frame has no command list"));
     }

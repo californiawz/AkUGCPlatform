@@ -39,6 +39,13 @@ public:
     /** Exec: RpgNet host|join opens a lockstep room on this machine; RpgNet off returns to standalone. */
     UFUNCTION(Exec)
     void RpgNet(const FString& Mode);
+    /**
+     * Exec: RpgLobby <op> [args] drives the war3 style lobby - open | show | map <n|title> | slot <n> |
+     * team <n> | ready [0|1] | close <n> | reopen <n> | shuffle | say <text> | start | leave.
+     * The host runs it directly; a guest's verb is forwarded as an intent, and only the host's answer is law.
+     */
+    UFUNCTION(Exec)
+    void RpgLobby(const FString& Args);
 
     // --- Lockstep transport. The protocol itself lives in AkUGCCore; these calls only carry it over the wire.
     /**
@@ -67,6 +74,12 @@ public:
     /** Host -> guest: the room is gone. */
     UFUNCTION(Client, Reliable)
     void ClientRpgClosed(const FString& Reason);
+    /** Guest -> host: one lobby verb, forwarded verbatim; the host decides whether it is allowed. */
+    UFUNCTION(Server, Reliable)
+    void ServerRpgLobbyIntent(const FString& Op, const FString& Arg);
+    /** Host -> guest: the whole lobby, roster and map list included, so a guest renders the host's truth. */
+    UFUNCTION(Client, Reliable)
+    void ClientRpgLobbyState(const FString& LobbyJson);
 private:
     void UseSlot1() { RpgUseItem(1); }
     void UseSlot2() { RpgUseItem(2); }
