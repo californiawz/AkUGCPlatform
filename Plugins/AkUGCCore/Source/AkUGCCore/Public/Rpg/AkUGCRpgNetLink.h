@@ -18,6 +18,8 @@ namespace AkUGCRpgLinkLimits
     inline constexpr double ChunkAckTimeoutSeconds = 1.0;
     /** After this many unanswered resends the host stops trying and tells the guest it failed. */
     inline constexpr int32 MaxChunkResends = 5;
+    /** Chunks allowed in flight at once. A stop-and-wait rejoin costs one round trip per chunk. */
+    inline constexpr int32 ChunkWindow = 4;
 }
 
 /** What the guest's connection looks like to the player. */
@@ -226,6 +228,59 @@ private:
     double SentAtSeconds = 0.0;
     /** False means "the chunk in flight has not been handed to the wire yet", which is the state after an ACK. */
     bool bHasSent = false;
+    bool bFailed = false;
+    FString FailReason;
+};
+
+/**
+ * Sliding-window rejoin sender: several chunks in flight, cumulative ACKs, and only the hole is resent.
+ *
+ * Stop-and-wait costs one round trip per chunk, which on a 30-chunk replay is half a minute of waiting for nothing.
+ * A window fixes that, and cumulative acknowledgement keeps the bookkeeping honest: "chunk k is applied" also means
+ * "everything before k is applied", so the sender only has to track the frontier and the send time of each chunk
+ * still in flight. When one chunk goes missing, exactly that chunk is resent - the ones behind it were not lost.
+ */
+class AKUGCCORE_API FAkUGCRpgRejoinWindow
+{
+public:
+    void Begin(const TArray<FAkUGCRpgRejoinChunk>& InChunks, double NowSeconds, int32 InWindow = AkUGCRpgLinkLimits::ChunkWindow);
+    void Reset();
+
+    int32 GetChunks() const { return Chunks.Num(); }
+    int32 GetWindow() const { return Window; }
+    /** How many chunks the guest has confirmed, oldest first: ACK(k) moves this to k+1. */
+    int32 GetAcked() const { return Acked; }
+    int32 GetAckedFrames() const { return AckedFrames; }
+    int32 GetTotalFrames() const { return TotalFrames; }
+    int32 GetInFlight() const;
+    int32 GetResends() const { return Resends; }
+    bool IsComplete() const { return Chunks.Num() > 0 && Acked >= Chunks.Num(); }
+    bool IsFailed() const { return bFailed; }
+    const FString& GetFailReason() const { return FailReason; }
+
+    /**
+     * Chunks to send right now: empty window slots first (in order), then any single chunk that timed out.
+     * Returns them in send order so the caller just walks the list.
+     */
+    void TakeDueChunks(double NowSeconds, TArray<int32>& OutIndices);
+    /** The guest applied `Index` (cumulative: everything up to it is applied too). */
+    bool Ack(int32 Index, double NowSeconds, FString* Error = nullptr);
+
+private:
+    struct FSlot
+    {
+        bool bSent = false;
+        double SentAtSeconds = 0.0;
+        int32 Attempts = 0;
+    };
+    void Fail(const FString& Reason);
+    TArray<FAkUGCRpgRejoinChunk> Chunks;
+    TArray<FSlot> Slots;
+    int32 Window = AkUGCRpgLinkLimits::ChunkWindow;
+    int32 Acked = 0;
+    int32 TotalFrames = 0;
+    int32 AckedFrames = 0;
+    int32 Resends = 0;
     bool bFailed = false;
     FString FailReason;
 };

@@ -412,3 +412,140 @@ bool FAkUGCRpgRejoinSender::Ack(int32 Index, double NowSeconds, FString* Error)
     ArmTimeout(NowSeconds);
     return true;
 }
+
+void FAkUGCRpgRejoinWindow::Reset()
+{
+    Chunks.Reset();
+    Slots.Reset();
+    Acked = 0;
+    TotalFrames = 0;
+    AckedFrames = 0;
+    Resends = 0;
+    bFailed = false;
+    FailReason.Reset();
+}
+
+void FAkUGCRpgRejoinWindow::Begin(const TArray<FAkUGCRpgRejoinChunk>& InChunks, double NowSeconds, int32 InWindow)
+{
+    Reset();
+    Chunks = InChunks;
+    Window = FMath::Max(1, InWindow);
+    Slots.Init(FSlot(), Chunks.Num());
+    for (const FAkUGCRpgRejoinChunk& Chunk : Chunks)
+    {
+        TotalFrames += Chunk.Frames.Num();
+    }
+}
+
+int32 FAkUGCRpgRejoinWindow::GetInFlight() const
+{
+    int32 Count = 0;
+    for (int32 Index = Acked; Index < FMath::Min(Chunks.Num(), Acked + Window); ++Index)
+    {
+        if (Slots[Index].bSent)
+        {
+            ++Count;
+        }
+    }
+    return Count;
+}
+
+void FAkUGCRpgRejoinWindow::Fail(const FString& Reason)
+{
+    bFailed = true;
+    FailReason = Reason;
+}
+
+void FAkUGCRpgRejoinWindow::TakeDueChunks(double NowSeconds, TArray<int32>& OutIndices)
+{
+    OutIndices.Reset();
+    if (bFailed || Chunks.Num() == 0 || IsComplete())
+    {
+        return;
+    }
+    // Fill the window first: everything from the frontier up to frontier+window goes out at once.
+    const int32 Limit = FMath::Min(Chunks.Num(), Acked + Window);
+    for (int32 Index = Acked; Index < Limit; ++Index)
+    {
+        if (!Slots[Index].bSent)
+        {
+            Slots[Index].bSent = true;
+            Slots[Index].SentAtSeconds = NowSeconds;
+            Slots[Index].Attempts = 1;
+            OutIndices.Add(Index);
+        }
+    }
+    // Then look for a hole: only the lowest timed-out chunk is resent, not the whole window.
+    for (int32 Index = Acked; Index < Limit; ++Index)
+    {
+        FSlot& Slot = Slots[Index];
+        if (!Slot.bSent || NowSeconds - Slot.SentAtSeconds < AkUGCRpgLinkLimits::ChunkAckTimeoutSeconds)
+        {
+            continue;
+        }
+        ++Slot.Attempts;
+        ++Resends;
+        Slot.SentAtSeconds = NowSeconds;
+        if (Slot.Attempts > AkUGCRpgLinkLimits::MaxChunkResends)
+        {
+            Fail(FString::Printf(TEXT("chunk %d was not acknowledged after %d attempts"), Index, Slot.Attempts - 1));
+            return;
+        }
+        OutIndices.Add(Index);
+        return;
+    }
+}
+
+bool FAkUGCRpgRejoinWindow::Ack(int32 Index, double NowSeconds, FString* Error)
+{
+    if (bFailed)
+    {
+        if (Error)
+        {
+            *Error = FailReason;
+        }
+        return false;
+    }
+    if (Index == INDEX_NONE)
+    {
+        if (Error)
+        {
+            *Error = TEXT("no chunk was acknowledged");
+        }
+        return false;
+    }
+    if (Index < Acked)
+    {
+        if (Error)
+        {
+            *Error = FString::Printf(TEXT("chunk %d was already acknowledged (%d so far)"), Index, Acked);
+        }
+        return false;
+    }
+    if (Index >= Chunks.Num())
+    {
+        if (Error)
+        {
+            *Error = FString::Printf(TEXT("chunk %d does not exist (there are %d)"), Index, Chunks.Num());
+        }
+        return false;
+    }
+    if (Index >= Acked + Window)
+    {
+        if (Error)
+        {
+            // Outside the window means the guest is acknowledging a chunk that was never sent: a protocol bug.
+            *Error = FString::Printf(TEXT("chunk %d is outside the window [%d..%d)"), Index, Acked, Acked + Window);
+        }
+        return false;
+    }
+    // Cumulative: everything up to and including Index is confirmed.
+    for (int32 Filled = Acked; Filled <= Index; ++Filled)
+    {
+        AckedFrames += Chunks[Filled].Frames.Num();
+        Slots[Filled] = FSlot();
+    }
+    Acked = Index + 1;
+    (void)NowSeconds;
+    return true;
+}

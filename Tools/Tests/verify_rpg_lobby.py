@@ -150,6 +150,7 @@ def verify(args):
         if args.rejoin:
             # Small chunks so a short replay still proves the chunked path and the progress it reports.
             host_extra.append(f"-RpgRejoinChunk={args.rejoin_chunk}")
+            host_extra.append(f"-RpgRejoinWindow={args.rejoin_window}")
         host, handle, host_args = launch(editor, project, "host", map_url, output, host_extra)
         processes.append(host)
         handles.append(handle)
@@ -189,6 +190,9 @@ def verify(args):
             # In the waiting scenario the guest is *supposed* to never apply a frame; asking for one would just
             # burn the timeout and hide the state the run is about.
             guest.wait_for(f"{PROBE} role=guest frame=", 240)
+            # The interpolation evidence lands one tick later (two samples are needed before it can say anything);
+            # without this wait the run is a race that passes or fails on timing.
+            guest.wait_for(f"{PROBE} role=guest interp=", 60)
         if args.transport_drop:
             # Loss plus retransmission is a sequence, not a snapshot: wait for the hole, then for the room to close it.
             guest.wait_for("frame dropped in transit", 120)
@@ -361,18 +365,17 @@ def verify(args):
             # twice and the alternation check would see two sends in a row.
             host_only = read(output / "host.log")
             stream = re.findall(r"REJOIN (sent chunk|ACK) (\d+)/", host_only)
-            # send(k) must be answered by ACK(k), and ACK(k) may only be followed by the next chunk (or the first
-            # chunk of a fresh rejoin cycle). Anything else means the host ran ahead of the acknowledgements.
-            sequence_ok = len(stream) >= 2
-            for index in range(len(stream) - 1):
-                kind, number = stream[index]
-                next_kind, next_number = stream[index + 1]
-                if kind == "sent chunk":
-                    sequence_ok = sequence_ok and next_kind == "ACK" and next_number == number
-                else:
-                    sequence_ok = sequence_ok and next_kind == "sent chunk"                         and int(next_number) in (int(number) + 1, 1)
+            events = [kind for kind, _ in stream]
+            # A sliding window sends more than one chunk before the first ACK: that is the difference between this
+            # round and the previous stop-and-wait flow, and it is the only thing worth asserting about ordering.
+            first_ack = events.index("ACK") if "ACK" in events else len(events)
+            parallel = events[:first_ack].count("sent chunk")
             sends = [int(value) for kind, value in stream if kind == "sent chunk"]
-            check("ack_drove_the_chunk_sequence", sequence_ok and len(sends) >= 2,
+            check("window_sent_parallel_chunks", parallel >= 2, f"sent_before_first_ack={parallel}")
+            check("window_stayed_within_its_size", parallel <= args.rejoin_window,
+                  f"sent_before_first_ack={parallel} window={args.rejoin_window}")
+            check("ack_drove_the_chunk_sequence",
+                  bool(sends) and sends[0] == 1 and sorted(set(sends)) == list(range(1, max(sends) + 1)),
                   f"sends={sends} stream={stream}")
             check("rejoin_progress_was_reported",
                   bool(chunks) and int(chunks[-1][2]) == int(chunks[-1][3]) and int(chunks[-1][3]) > 0,
@@ -419,6 +422,7 @@ def verify(args):
             "rejoin": bool(args.rejoin),
             "forged_ticket": bool(args.forged_ticket),
             "rejoin_chunk": args.rejoin_chunk,
+            "rejoin_window": args.rejoin_window,
             "duration_seconds": round(time.monotonic() - started, 1),
             "host_snapshot": host_sig,
             "guest_snapshot": guest_sig,
@@ -463,6 +467,8 @@ def main():
                         help="also drop every Nth committed frame, so the hole is guaranteed")
     parser.add_argument("--rejoin", action="store_true",
                         help="kick the guest by losing frames, then re-admit it from the recorded replay")
+    parser.add_argument("--rejoin-window", type=int, default=2,
+                        help="chunks allowed in flight at once on the host")
     parser.add_argument("--rejoin-chunk", type=int, default=2,
                         help="frames per rejoin chunk on the host (small so a short match still chunks)")
     parser.add_argument("--forged-ticket", action="store_true",

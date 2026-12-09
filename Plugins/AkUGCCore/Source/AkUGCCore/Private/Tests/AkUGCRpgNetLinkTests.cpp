@@ -360,4 +360,96 @@ bool FAkUGCRpgRejoinSenderTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("...with no resends"), Good.GetResends(), 0);
     return true;
 }
+/**
+ * A window, not a metronome: several chunks in flight, cumulative ACKs, and only the hole is resent.
+ *
+ * Stop-and-wait costs one round trip per chunk; a window is what makes a 30-chunk replay finish in a few trips
+ * instead of thirty. The trade is that the sender now has to be careful: an ACK confirms a *prefix*, and when one
+ * chunk goes missing only that chunk may be resent - resending the whole window would be correct but dishonest about
+ * which one was lost.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgRejoinWindowTest,"AkUGC.Core.Rpg.RejoinWindow",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgRejoinWindowTest::RunTest(const FString& Parameters)
+{
+    using namespace AkUGCRpgLinkTestsPrivate;
+    FAkUGCRpgRejoinBuffer Plan;
+    Plan.Begin();
+    FString Error;
+    for (int32 Index = 0; Index < 10; ++Index)
+    {
+        Plan.AddFrame(Frame(Index), &Error);
+    }
+    const TArray<FAkUGCRpgRejoinChunk> Chunks = AkUGCRpgSplitRejoinChunks(Plan, 2);
+    TestEqual(TEXT("Ten frames make five chunks"), Chunks.Num(), 5);
+
+    FAkUGCRpgRejoinWindow Window;
+    Window.Begin(Chunks, 10.0, 3);
+    TArray<int32> Due;
+    Window.TakeDueChunks(10.0, Due);
+    TestEqual(TEXT("The whole window goes out at once"), Due.Num(), 3);
+    TestEqual(TEXT("...oldest first"), Due[0], 0);
+    TestEqual(TEXT("...filling the window"), Due[2], 2);
+    TestEqual(TEXT("Three chunks are in flight"), Window.GetInFlight(), 3);
+
+    // Nothing more until an ACK arrives: the window is full.
+    Window.TakeDueChunks(10.1, Due);
+    TestEqual(TEXT("A full window sends nothing"), Due.Num(), 0);
+
+    // Cumulative ACK: chunk 1 (the second) confirms 0 and 1 and slides the window forward by two.
+    TestTrue(TEXT("Chunk 1 is acknowledged"), Window.Ack(1, 10.2, &Error));
+    TestEqual(TEXT("The frontier moves past both"), Window.GetAcked(), 2);
+    TestEqual(TEXT("...and their frames are counted"), Window.GetAckedFrames(), 4);
+    Window.TakeDueChunks(10.2, Due);
+    TestEqual(TEXT("Two new chunks fill the slid window"), Due.Num(), 2);
+    TestEqual(TEXT("...starting where the frontier is"), Due[0], 3);
+
+    // Selective resend: chunk 2 (still unacknowledged, behind the frontier+window) times out on its own.
+    Window.TakeDueChunks(10.2 + AkUGCRpgLinkLimits::ChunkAckTimeoutSeconds + 0.01, Due);
+    TestEqual(TEXT("Only the hole is resent"), Due.Num(), 1);
+    TestEqual(TEXT("...and it is the lowest missing chunk"), Due[0], 2);
+    TestEqual(TEXT("The resend is counted"), Window.GetResends(), 1);
+
+    // Out-of-window and stale acknowledgements are refused rather than silently skipping chunks.
+    TestFalse(TEXT("A stale ACK is refused"), Window.Ack(0, 11.4, &Error));
+    TestTrue(TEXT("...and explains itself"), Error.Contains(TEXT("already acknowledged")));
+    TestFalse(TEXT("An ACK for a chunk that does not exist is refused"), Window.Ack(9, 11.4, &Error));
+    TestTrue(TEXT("...and says so"), Error.Contains(TEXT("does not exist")));
+    // A chunk that exists but has not been sent yet is outside the window: acknowledging it would skip a hole.
+    FAkUGCRpgRejoinWindow Narrow;
+    Narrow.Begin(Chunks, 12.0, 2);
+    Narrow.TakeDueChunks(12.0, Due);
+    TestFalse(TEXT("An ACK outside the window is refused"), Narrow.Ack(3, 12.1, &Error));
+    TestTrue(TEXT("...and names the window"), Error.Contains(TEXT("outside the window")));
+
+    // Completing: cumulatively acknowledge everything and the sender is done with no resends.
+    FAkUGCRpgRejoinWindow Fast;
+    Fast.Begin(Chunks, 20.0, 3);
+    for (int32 Index = 0; Index < 5; ++Index)
+    {
+        Fast.TakeDueChunks(20.0 + Index * 0.01, Due);
+        TestTrue(TEXT("Every chunk is acknowledged in turn"), Fast.Ack(Index, 20.0 + Index * 0.01 + 0.001, &Error));
+    }
+    TestTrue(TEXT("Five ACKs complete the replay"), Fast.IsComplete());
+    TestEqual(TEXT("...covering every frame"), Fast.GetAckedFrames(), 10);
+    TestEqual(TEXT("...with no resends"), Fast.GetResends(), 0);
+
+    // A chunk nobody acknowledges eventually fails the flow, naming that chunk.
+    FAkUGCRpgRejoinWindow Stuck;
+    Stuck.Begin(Chunks, 30.0, 2);
+    double Now = 30.0;
+    while (!Stuck.IsFailed() && Now < 45.0)
+    {
+        Now += 0.5;
+        Stuck.TakeDueChunks(Now, Due);
+        // Ack only the first chunk, then never again: chunk 1 is the hole.
+        if (Stuck.GetAcked() == 0)
+        {
+            Stuck.Ack(0, Now, &Error);
+        }
+    }
+    TestTrue(TEXT("A permanently missing chunk fails the flow"), Stuck.IsFailed());
+    TestTrue(TEXT("...and says which one"), Stuck.GetFailReason().Contains(TEXT("chunk 1")));
+    return true;
+}
 #endif

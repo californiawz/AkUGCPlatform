@@ -152,6 +152,8 @@ public:
     void HostRejoinAck(AAkUGCRpgPlayerController* PC, int32 Index, FString& OutMessage);
     int32 GetRejoinChunkIndex() const { return RejoinChunkIndex; }
     int32 GetRejoinChunkCount() const { return RejoinSender.GetChunks(); }
+    /** How many chunks are allowed in flight at once (sliding window). */
+    int32 GetRejoinWindowSize() const { return RejoinSender.GetWindow(); }
     /** Guest: how far the rejoin has got, for the HUD and the probe. */
     int32 GetRejoinAppliedFrames() const { return RejoinProgress.GetApplied(); }
     int32 GetRejoinTotalFrames() const { return RejoinProgress.GetTotal(); }
@@ -255,7 +257,7 @@ private:
     FAkUGCRpgRejoinProgress RejoinProgress;
     int32 PendingRejoinChunks = 0;
     /** Host: ACK-driven sender, one chunk in flight at a time. */
-    FAkUGCRpgRejoinSender RejoinSender;
+    FAkUGCRpgRejoinWindow RejoinSender;
     TArray<FAkUGCRpgRejoinChunk> RejoinChunks;
     TWeakObjectPtr<AAkUGCRpgPlayerController> RejoinTarget;
     int32 RejoinChunkIndex = INDEX_NONE;

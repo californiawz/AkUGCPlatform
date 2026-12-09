@@ -856,7 +856,16 @@ bool UAkUGCRpgNetSubsystem::HostRejoin(AAkUGCRpgPlayerController* PC, FName Play
     // One chunk in flight: the rest go out only when the guest says the previous one landed.
     RejoinChunks = Chunks;
     RejoinTarget = PC;
-    RejoinSender.Begin(RejoinChunks, GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0);
+    static const int32 WindowSize = []
+    {
+        FString Value;
+        if (FParse::Value(FCommandLine::Get(), TEXT("RpgRejoinWindow="), Value))
+        {
+            return FMath::Clamp(FCString::Atoi(*Value), 1, AkUGCRpgLinkLimits::MaxRejoinFrames);
+        }
+        return AkUGCRpgLinkLimits::ChunkWindow;
+    }();
+    RejoinSender.Begin(RejoinChunks, GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0, WindowSize);
     PumpRejoinChunks();
     OutMessage = FString::Printf(TEXT("re-admitted at frame %d with %d recorded frame(s) in %d chunk(s)"),
         Plan.GetLastFrame() + 1, Plan.Num(), Chunks.Num());
@@ -1783,7 +1792,8 @@ void UAkUGCRpgNetSubsystem::PumpRejoinChunks()
     }
     const double Now = World->GetTimeSeconds();
     AAkUGCRpgPlayerController* PC = RejoinTarget.Get();
-    const int32 Index = RejoinSender.TakeDueChunk(Now);
+    TArray<int32> Due;
+    RejoinSender.TakeDueChunks(Now, Due);
     if (RejoinSender.IsFailed())
     {
         const FString Reason = RejoinSender.GetFailReason();
@@ -1797,24 +1807,31 @@ void UAkUGCRpgNetSubsystem::PumpRejoinChunks()
         RejoinTarget.Reset();
         return;
     }
-    if (Index == INDEX_NONE || !PC || !RejoinChunks.IsValidIndex(Index))
+    if (!PC)
     {
         return;
     }
-    TArray<FString> FrameJsons;
-    FrameJsons.Reserve(RejoinChunks[Index].Frames.Num());
-    for (const FAkUGCRpgRoomFrame& Frame : RejoinChunks[Index].Frames)
+    for (const int32 Index : Due)
     {
-        FString Json;
-        if (FAkUGCRpgRoomFrame::Serialize(Frame, Json))
+        if (!RejoinChunks.IsValidIndex(Index))
         {
-            FrameJsons.Add(Json);
+            continue;
         }
+        TArray<FString> FrameJsons;
+        FrameJsons.Reserve(RejoinChunks[Index].Frames.Num());
+        for (const FAkUGCRpgRoomFrame& Frame : RejoinChunks[Index].Frames)
+        {
+            FString Json;
+            if (FAkUGCRpgRoomFrame::Serialize(Frame, Json))
+            {
+                FrameJsons.Add(Json);
+            }
+        }
+        RejoinChunkIndex = Index;
+        PC->ClientRpgRejoinChunk(Index, RejoinChunks.Num(), FrameJsons);
+        UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] REJOIN sent chunk %d/%d (%d frames, in flight %d, window %d)"),
+            Index + 1, RejoinChunks.Num(), FrameJsons.Num(), RejoinSender.GetInFlight(), RejoinSender.GetWindow());
     }
-    RejoinChunkIndex = Index;
-    PC->ClientRpgRejoinChunk(Index, RejoinChunks.Num(), FrameJsons);
-    UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] REJOIN sent chunk %d/%d (%d frames, attempt %d)"), Index + 1,
-        RejoinChunks.Num(), FrameJsons.Num(), RejoinSender.GetResends() + 1);
 }
 
 void UAkUGCRpgNetSubsystem::HostRejoinAck(AAkUGCRpgPlayerController* PC, int32 Index, FString& OutMessage)
