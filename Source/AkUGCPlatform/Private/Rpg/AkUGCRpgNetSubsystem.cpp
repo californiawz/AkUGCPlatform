@@ -865,7 +865,8 @@ bool UAkUGCRpgNetSubsystem::HostRejoin(AAkUGCRpgPlayerController* PC, FName Play
         }
         return AkUGCRpgLinkLimits::ChunkWindow;
     }();
-    RejoinSender.Begin(RejoinChunks, GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0, WindowSize);
+    // Adaptive: the RTO follows the measured round trip and the window grows on clean ACKs, halves on a timeout.
+    RejoinSender.Begin(RejoinChunks, GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0, WindowSize, true);
     PumpRejoinChunks();
     OutMessage = FString::Printf(TEXT("re-admitted at frame %d with %d recorded frame(s) in %d chunk(s)"),
         Plan.GetLastFrame() + 1, Plan.Num(), Chunks.Num());
@@ -1829,8 +1830,10 @@ void UAkUGCRpgNetSubsystem::PumpRejoinChunks()
         }
         RejoinChunkIndex = Index;
         PC->ClientRpgRejoinChunk(Index, RejoinChunks.Num(), FrameJsons);
-        UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] REJOIN sent chunk %d/%d (%d frames, in flight %d, window %d)"),
-            Index + 1, RejoinChunks.Num(), FrameJsons.Num(), RejoinSender.GetInFlight(), RejoinSender.GetWindow());
+        UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] REJOIN sent chunk %d/%d (%d frames, in flight %d, window %d, "
+            "srtt=%.4f rto=%.4f)"),
+            Index + 1, RejoinChunks.Num(), FrameJsons.Num(), RejoinSender.GetInFlight(), RejoinSender.GetWindow(),
+            RejoinSender.GetSrtt(), RejoinSender.GetRtoSeconds());
     }
 }
 

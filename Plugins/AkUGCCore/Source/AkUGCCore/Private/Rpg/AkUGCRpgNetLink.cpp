@@ -422,14 +422,33 @@ void FAkUGCRpgRejoinWindow::Reset()
     AckedFrames = 0;
     Resends = 0;
     bFailed = false;
+    bBackedOff = false;
+    Srtt = 0.0;
+    RttVar = 0.0;
+    RttSamples = 0;
+    WindowGrowths = 0;
+    WindowShrinks = 0;
     FailReason.Reset();
 }
 
-void FAkUGCRpgRejoinWindow::Begin(const TArray<FAkUGCRpgRejoinChunk>& InChunks, double NowSeconds, int32 InWindow)
+double FAkUGCRpgRejoinWindow::GetRtoSeconds() const
+{
+    if (RttSamples == 0)
+    {
+        // No measurement yet: the fixed constant is the honest answer, and it is what the tests pin.
+        return AkUGCRpgLinkLimits::ChunkAckTimeoutSeconds;
+    }
+    const double Rto = Srtt + 4.0 * RttVar;
+    return FMath::Clamp(Rto, AkUGCRpgLinkLimits::RtoMinSeconds, AkUGCRpgLinkLimits::RtoMaxSeconds);
+}
+
+void FAkUGCRpgRejoinWindow::Begin(const TArray<FAkUGCRpgRejoinChunk>& InChunks, double NowSeconds, int32 InWindow,
+    bool bInAdaptive)
 {
     Reset();
     Chunks = InChunks;
     Window = FMath::Max(1, InWindow);
+    bAdaptive = bInAdaptive;
     Slots.Init(FSlot(), Chunks.Num());
     for (const FAkUGCRpgRejoinChunk& Chunk : Chunks)
     {
@@ -479,13 +498,24 @@ void FAkUGCRpgRejoinWindow::TakeDueChunks(double NowSeconds, TArray<int32>& OutI
     for (int32 Index = Acked; Index < Limit; ++Index)
     {
         FSlot& Slot = Slots[Index];
-        if (!Slot.bSent || NowSeconds - Slot.SentAtSeconds < AkUGCRpgLinkLimits::ChunkAckTimeoutSeconds)
+        if (!Slot.bSent || NowSeconds - Slot.SentAtSeconds < GetRtoSeconds())
         {
             continue;
         }
         ++Slot.Attempts;
         ++Resends;
         Slot.SentAtSeconds = NowSeconds;
+        if (bAdaptive)
+        {
+            // Multiplicative decrease: a timeout is the one signal that says "slow down".
+            const int32 Halved = FMath::Max(AkUGCRpgLinkLimits::ChunkWindowMin, Window / 2);
+            if (Halved < Window)
+            {
+                Window = Halved;
+                ++WindowShrinks;
+                bBackedOff = true;
+            }
+        }
         if (Slot.Attempts > AkUGCRpgLinkLimits::MaxChunkResends)
         {
             Fail(FString::Printf(TEXT("chunk %d was not acknowledged after %d attempts"), Index, Slot.Attempts - 1));
@@ -538,6 +568,30 @@ bool FAkUGCRpgRejoinWindow::Ack(int32 Index, double NowSeconds, FString* Error)
             *Error = FString::Printf(TEXT("chunk %d is outside the window [%d..%d)"), Index, Acked, Acked + Window);
         }
         return false;
+    }
+    // Measure the round trip of the newest chunk this ACK confirms, and let the window grow if it was clean.
+    if (bAdaptive && Index < Slots.Num() && Slots[Index].bSent)
+    {
+        const double Sample = FMath::Max(0.0, NowSeconds - Slots[Index].SentAtSeconds);
+        if (RttSamples == 0)
+        {
+            Srtt = Sample;
+            RttVar = Sample * 0.5;
+        }
+        else
+        {
+            RttVar = 0.75 * RttVar + 0.25 * FMath::Abs(Srtt - Sample);
+            Srtt = 0.875 * Srtt + 0.125 * Sample;
+        }
+        ++RttSamples;
+        const int32 Limit = FMath::Min(Chunks.Num(), AkUGCRpgLinkLimits::ChunkWindowMax);
+        if (Window < Limit && Slots[Index].Attempts <= 1)
+        {
+            // Additive increase: one clean acknowledgement buys one more chunk in flight.
+            ++Window;
+            ++WindowGrowths;
+            bBackedOff = false;
+        }
     }
     // Cumulative: everything up to and including Index is confirmed.
     for (int32 Filled = Acked; Filled <= Index; ++Filled)

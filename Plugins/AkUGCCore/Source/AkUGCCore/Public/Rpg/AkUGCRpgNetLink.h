@@ -20,6 +20,12 @@ namespace AkUGCRpgLinkLimits
     inline constexpr int32 MaxChunkResends = 5;
     /** Chunks allowed in flight at once. A stop-and-wait rejoin costs one round trip per chunk. */
     inline constexpr int32 ChunkWindow = 4;
+    /** Adaptive window bounds: grow one per clean ACK, halve on a timeout, never outside this range. */
+    inline constexpr int32 ChunkWindowMin = 1;
+    inline constexpr int32 ChunkWindowMax = 16;
+    /** Retransmission timeout bounds: RTO = srtt + 4*rttvar, clamped here. */
+    inline constexpr double RtoMinSeconds = 0.05;
+    inline constexpr double RtoMaxSeconds = 2.0;
 }
 
 /** What the guest's connection looks like to the player. */
@@ -243,7 +249,25 @@ private:
 class AKUGCCORE_API FAkUGCRpgRejoinWindow
 {
 public:
-    void Begin(const TArray<FAkUGCRpgRejoinChunk>& InChunks, double NowSeconds, int32 InWindow = AkUGCRpgLinkLimits::ChunkWindow);
+    void Begin(const TArray<FAkUGCRpgRejoinChunk>& InChunks, double NowSeconds,
+        int32 InWindow = AkUGCRpgLinkLimits::ChunkWindow, bool bInAdaptive = false);
+    /**
+     * Adaptive mode: the retransmission timeout follows the measured round trip (srtt + 4*rttvar) instead of the
+     * fixed constant, the window grows by one per clean acknowledgement (additive increase) and halves when a chunk
+     * times out (multiplicative decrease). It is off by default so a caller that wants predictable pacing - and the
+     * tests that pin it - keeps exact control.
+     */
+    void SetAdaptive(bool bEnabled) { bAdaptive = bEnabled; }
+    bool IsAdaptive() const { return bAdaptive; }
+    double GetSrtt() const { return Srtt; }
+    double GetRttVar() const { return RttVar; }
+    /** srtt + 4*rttvar, clamped to [RtoMinSeconds, RtoMaxSeconds]; the fixed constant until a sample exists. */
+    double GetRtoSeconds() const;
+    int32 GetRttSamples() const { return RttSamples; }
+    int32 GetWindowGrowths() const { return WindowGrowths; }
+    int32 GetWindowShrinks() const { return WindowShrinks; }
+    /** True when the last window change was a shrink (used by the acceptance run to see the backoff). */
+    bool WasBackedOff() const { return bBackedOff; }
     void Reset();
 
     int32 GetChunks() const { return Chunks.Num(); }
@@ -282,5 +306,12 @@ private:
     int32 AckedFrames = 0;
     int32 Resends = 0;
     bool bFailed = false;
+    bool bAdaptive = false;
+    bool bBackedOff = false;
+    double Srtt = 0.0;
+    double RttVar = 0.0;
+    int32 RttSamples = 0;
+    int32 WindowGrowths = 0;
+    int32 WindowShrinks = 0;
     FString FailReason;
 };

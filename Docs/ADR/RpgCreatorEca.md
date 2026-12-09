@@ -648,3 +648,17 @@
 - 验证（真实数字）：Build.bat `Result: Succeeded`；定向 `RunTests AkUGC.Core.Rpg.Rejoin` **5/5**（新增 `RejoinWindow`：窗口一次发出 3 块、满窗口不再发、累积 ACK 让 frontier 前进 2 并补 2 块、**只重发最低的洞**、重复/不存在/窗口外三类 ACK 各自被拒、5 个累积 ACK 零重发走完、永久丢块最终失败并点名）；全量 `Automation RunTests AkUGC` **276** 项全部通过、0 失败（上一轮 275 + 本轮 1，`Saved/Logs/RpgFull20.log`）；`python Tools/Tests/verify_rpg_lobby.py --rejoin --forged-ticket` **47/47 通过、50.5 秒**，主机序列 `sent chunk 1/3 (in flight 2, window 2) → sent chunk 2/3 → ACK 1/3 → sent chunk 3/3 → ACK 2/3 → ACK 3/3`，即**头两块在第一个 ACK 之前就已并行在飞**；健康链路 31/31（修掉竞态后稳定通过）；`Tools/Tests/verify_rpg_boundary.py` 通过。
 - 已知限制：窗口大小是常数/命令行，**不按 RTT 自适应**；没有拥塞退避（丢块只重发、不缩窗）；累积 ACK 意味着一个洞会挡住后面所有块的确认（这是累积语义的固有代价，要避免得用 SACK）；重复块被客机的进度检查丢弃而不回滚；失败只通知客机，不自动降级观战。
 - 仍未实现（对照 War3 编辑器）：RTT 自适应与拥塞控制；SACK；状态快照式长局重连；重连后补播中断画面；账号级身份；不可靠通道 + 序号/确认的完整传输层；服务器权威校验与防作弊；回放播放器 UI；跨设备/跨网络的多端验收。
+
+## 第四十二轮：重连窗口的 RTT 估计与自适应（按实测往返调窗、丢块退避）
+
+- 目标：上一轮的窗口和超时都是常数——窗口 4、超时 1 秒。真实链路上这两个数要么太小（1 秒超时打在没有丢的块上）要么太大（丢一块要等整整一秒）。本轮让它们跟着**实测往返时间**走：RTO = `srtt + 4×rttvar`，窗口在干净的 ACK 上 +1、在超时上折半。
+- Core（仍在 `FAkUGCRpgRejoinWindow`）：
+  - **RTT 估计**（Jacobson/Karels）：每个 ACK 用它确认的最新一块的发送时刻算一个样本；首个样本 `srtt = R, rttvar = R/2`，之后 `rttvar = 0.75×rttvar + 0.25×|srtt − R|`、`srtt = 0.875×srtt + 0.125×R`。`GetRtoSeconds()` 返回 `srtt + 4×rttvar`，**钳在 `[RtoMinSeconds=0.05, RtoMaxSeconds=2.0]`**；没有样本时仍返回固定常数 `ChunkAckTimeoutSeconds=1.0`——这一点是刻意的：老测试和"不想自适应"的调用方依赖精确的固定节奏。
+  - **窗口自适应**：`bAdaptive=true` 时，一次**没有重发过**的干净 ACK 让窗口 +1（`WindowGrowths`），上限 `ChunkWindowMax=16` 与块总数取小；某个块超时则窗口**折半**（`WindowShrinks`，`WasBackedOff()` 置真），下限 `ChunkWindowMin=1`。`-RpgRejoinWindow` 改的是起始窗口。
+  - 自适应**默认关闭**，UE 侧 `HostRejoin` 显式打开。
+- UE：`Begin(..., WindowSize, /*adaptive*/true)`；每块发送日志补上 `srtt=… rto=…`，块日志因此能直接读出一个"链路变好 → RTO 收紧 → 窗口变大"的过程。
+- 验收（`--rejoin --forged-ticket --rejoin-window 2`）新增三条断言：`rtt_was_measured`（srtt 采到了非零值）、`rto_was_reported`（每次 RTO 都在 `[0.04, 2.01]` 内）、`window_grew_with_clean_acks`（窗口从首块到最后一块变大）。真跑证据：
+  `sent chunk 1/3 (in flight 2, window 2, srtt=0.0000 rto=1.0000)` → `sent chunk 2/3 (… window 2, srtt=0.0000 rto=1.0000)` → `sent chunk 3/3 (… window 3, srtt=0.0135 rto=0.0500)`：**第一次测量到的往返是 13.5 ms，RTO 立刻从 1.0 收到下限 0.05，窗口在同一时刻涨到 3。**
+- 验证（真实数字）：Build.bat `Result: Succeeded`；定向 `RunTests AkUGC.Core.Rpg.Rejoin` **6/6**（新增 `RejoinAdaptive`：无样本时 RTO = 固定常数、100 ms 往返后 srtt≈0.1 且 RTO ≥ srtt、连续干净 ACK 让窗口逐次 +1 且不越上限、超时让窗口折半并标记退避且不破下限、10 秒的荒谬 RTT 也只把 RTO 顶到 2.0、关闭自适应后 RTO 与窗口纹丝不动）；全量 `Automation RunTests AkUGC` **277** 项全部通过、0 失败（上一轮 276 + 本轮 1，`Saved/Logs/RpgFull21.log`）；`python Tools/Tests/verify_rpg_lobby.py --rejoin --forged-ticket` **50/50 通过、51.4 秒**；健康链路 31/31 仍绿；`Tools/Tests/verify_rpg_boundary.py` 通过。
+- 已知限制：RTT 样本只来自 ACK，一天里没有 ACK 就没有新样本（超时期间 RTO 不会退化，这一点比 TCP 简单也比 TCP 弱）；窗口只有"一涨一折半"，没有慢启动阶段，短重连（3 块）根本涨不到上限；折半只发生一次/一次超时，连续丢块会连折到 1 但不会通知客机；`RtoMinSeconds=0.05` 在真机 loopback 上等于"几乎立刻重发"，高延迟链路上没问题，但极低延迟 + 极高抖动的链路上可能产生多余重发（重发只浪费带宽，不影响正确性，因为客机的进度检查会拒掉重复块）。
+- 仍未实现（对照 War3 编辑器）：慢启动/拥塞避免的完整环路；SACK；状态快照式长局重连；重连后补播中断画面；账号级身份；不可靠通道 + 序号/确认的完整传输层；服务器权威校验与防作弊；回放播放器 UI；跨设备/跨网络的多端验收。

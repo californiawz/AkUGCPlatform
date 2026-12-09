@@ -374,6 +374,14 @@ def verify(args):
             check("window_sent_parallel_chunks", parallel >= 2, f"sent_before_first_ack={parallel}")
             check("window_stayed_within_its_size", parallel <= args.rejoin_window,
                   f"sent_before_first_ack={parallel} window={args.rejoin_window}")
+            srtt = re.findall(r"srtt=([\d.]+) rto=([\d.]+)", host_only)
+            check("rtt_was_measured", bool(srtt) and any(float(value) > 0.0 for value, _ in srtt),
+                  f"srtt={srtt}")
+            check("rto_was_reported", bool(srtt) and all(0.04 <= float(rto) <= 2.01 for _, rto in srtt),
+                  f"rto={[r for _, r in srtt]}")
+            windows = [int(value) for value in re.findall(r"window (\d+)", host_only)]
+            check("window_grew_with_clean_acks", bool(windows) and windows[-1] > windows[0],
+                  f"windows={windows}")
             check("ack_drove_the_chunk_sequence",
                   bool(sends) and sends[0] == 1 and sorted(set(sends)) == list(range(1, max(sends) + 1)),
                   f"sends={sends} stream={stream}")

@@ -452,4 +452,86 @@ bool FAkUGCRpgRejoinWindowTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("...and says which one"), Stuck.GetFailReason().Contains(TEXT("chunk 1")));
     return true;
 }
+/**
+ * The window has to react to the link, not to a constant.
+ *
+ * A retransmission timeout shorter than the real round trip fires on chunks that were never lost; one much longer
+ * stalls a rejoin after every hiccup. The same goes for the window: growing on clean ACKs and halving on a timeout is
+ * the whole point of adapting. This test pins the estimator and the two directions of the window.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgRejoinAdaptiveTest,"AkUGC.Core.Rpg.RejoinAdaptive",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgRejoinAdaptiveTest::RunTest(const FString& Parameters)
+{
+    using namespace AkUGCRpgLinkTestsPrivate;
+    FAkUGCRpgRejoinBuffer Plan;
+    Plan.Begin();
+    FString Error;
+    for (int32 Index = 0; Index < 40; ++Index)
+    {
+        Plan.AddFrame(Frame(Index), &Error);
+    }
+    const TArray<FAkUGCRpgRejoinChunk> Chunks = AkUGCRpgSplitRejoinChunks(Plan, 2);
+    TestEqual(TEXT("Forty frames make twenty chunks"), Chunks.Num(), 20);
+
+    // No measurement yet: the RTO is the fixed constant, which is what a caller without adaptation expects.
+    FAkUGCRpgRejoinWindow Window;
+    Window.Begin(Chunks, 10.0, 2, true);
+    TestTrue(TEXT("The sender is adaptive"), Window.IsAdaptive());
+    TestEqual(TEXT("Without samples the RTO is the fixed constant"), Window.GetRtoSeconds(),
+        AkUGCRpgLinkLimits::ChunkAckTimeoutSeconds);
+
+    // A 100 ms round trip: srtt lands near it, and the RTO has to be at least as large as srtt.
+    TArray<int32> Due;
+    Window.TakeDueChunks(10.0, Due);
+    TestTrue(TEXT("Chunk 0 is acknowledged after 100 ms"), Window.Ack(0, 10.1, &Error));
+    TestEqual(TEXT("One RTT sample"), Window.GetRttSamples(), 1);
+    TestTrue(TEXT("srtt is the measured round trip"), FMath::IsNearlyEqual(Window.GetSrtt(), 0.1, 0.001));
+    TestTrue(TEXT("RTO covers srtt"), Window.GetRtoSeconds() >= Window.GetSrtt());
+    TestTrue(TEXT("RTO is clamped to a sane range"), Window.GetRtoSeconds() >= AkUGCRpgLinkLimits::RtoMinSeconds);
+
+    // Clean ACKs grow the window one chunk at a time.
+    const int32 WindowBefore = Window.GetWindow();
+    for (int32 Index = 1; Index < 6; ++Index)
+    {
+        Window.TakeDueChunks(10.1 + Index * 0.1, Due);
+        Window.Ack(Index, 10.1 + Index * 0.1 + 0.05, &Error);
+    }
+    TestTrue(TEXT("Clean ACKs grow the window"), Window.GetWindow() > WindowBefore);
+    TestTrue(TEXT("...one step per ACK"), Window.GetWindowGrowths() >= 3);
+    TestTrue(TEXT("...and never past the ceiling"),
+        Window.GetWindow() <= AkUGCRpgLinkLimits::ChunkWindowMax);
+
+    // A hole halves it: multiplicative decrease, and the backoff is visible.
+    FAkUGCRpgRejoinWindow Backoff;
+    Backoff.Begin(Chunks, 20.0, 8, true);
+    Backoff.TakeDueChunks(20.0, Due);
+    TestTrue(TEXT("The window starts at eight"), Backoff.GetWindow() == 8);
+    // Nobody acknowledges anything for long enough to trip the RTO.
+    Backoff.TakeDueChunks(20.0 + AkUGCRpgLinkLimits::RtoMaxSeconds + 0.01, Due);
+    TestTrue(TEXT("A timeout halves the window"), Backoff.GetWindow() < 8);
+    TestTrue(TEXT("...and counts as a shrink"), Backoff.GetWindowShrinks() >= 1);
+    TestTrue(TEXT("...and is reported as a backoff"), Backoff.WasBackedOff());
+    TestTrue(TEXT("...but never below the floor"), Backoff.GetWindow() >= AkUGCRpgLinkLimits::ChunkWindowMin);
+
+    // A wildly slow link cannot push the RTO past its ceiling.
+    FAkUGCRpgRejoinWindow Slow;
+    Slow.Begin(Chunks, 30.0, 2, true);
+    Slow.TakeDueChunks(30.0, Due);
+    Slow.Ack(0, 30.0 + 10.0, &Error);
+    TestTrue(TEXT("An absurd RTT still yields a clamped RTO"),
+        Slow.GetRtoSeconds() <= AkUGCRpgLinkLimits::RtoMaxSeconds + 0.0001);
+    TestTrue(TEXT("...and never below the floor"), Slow.GetRtoSeconds() >= AkUGCRpgLinkLimits::RtoMinSeconds - 0.0001);
+
+    // Adaptation is off by default: the fixed pacing the earlier tests rely on stays exactly as it was.
+    FAkUGCRpgRejoinWindow Fixed;
+    Fixed.Begin(Chunks, 40.0, 3);
+    TestFalse(TEXT("A plain window does not adapt"), Fixed.IsAdaptive());
+    Fixed.TakeDueChunks(40.0, Due);
+    Fixed.Ack(0, 40.5, &Error);
+    TestEqual(TEXT("...so its RTO stays the constant"), Fixed.GetRtoSeconds(),
+        AkUGCRpgLinkLimits::ChunkAckTimeoutSeconds);
+    TestEqual(TEXT("...and the window never moves"), Fixed.GetWindow(), 3);
+    return true;
+}
 #endif
