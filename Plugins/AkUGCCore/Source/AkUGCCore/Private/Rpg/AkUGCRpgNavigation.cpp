@@ -209,7 +209,8 @@ bool FAkUGCRpgNavGrid::FindPath(const FVector2D& Start, const FVector2D& Goal, T
     return true;
 }
 
-bool AkUGCRpgBuildNavGrid(const FAkUGCRpgDocument& Document, FAkUGCRpgNavGrid& OutGrid)
+bool AkUGCRpgBuildNavGrid(const FAkUGCRpgDocument& Document, FAkUGCRpgNavGrid& OutGrid,
+    const TSet<FName>* BrokenDoodads)
 {
     OutGrid = FAkUGCRpgNavGrid();
     if (!AkUGCRpgHasGeometry(Document)) { return false; }
@@ -268,7 +269,7 @@ bool AkUGCRpgBuildNavGrid(const FAkUGCRpgDocument& Document, FAkUGCRpgNavGrid& O
             const int32 Index = Row * Columns + Column;
             const FVector2D Center = OutGrid.CellCenter(Column, Row);
             Ground[Index] = AkUGCRpgGroundHeight(Document, Center);
-            if (AkUGCRpgIsBlockedAt(Document, FVector(Center.X, Center.Y, Ground[Index])))
+            if (AkUGCRpgIsBlockedAt(Document, FVector(Center.X, Center.Y, Ground[Index]), nullptr, BrokenDoodads))
             {
                 OutGrid.Blocked[Index] = 1;
             }

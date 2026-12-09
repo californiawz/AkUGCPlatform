@@ -82,6 +82,8 @@ private:
     FAkUGCRpgRuntime Runtime;
     TMap<FName,TWeakObjectPtr<AActor>> Visuals;
     TMap<FName,TWeakObjectPtr<AActor>> GroundVisuals;
+    /** Doodad Id -> spawned prop actor, so a destroyed prop can be hidden without rebuilding the scene. */
+    TMap<FName,TWeakObjectPtr<AActor>> DoodadVisuals;
     TArray<TWeakObjectPtr<AActor>> Environment;
     /** Heightmap terrain sections, one procedural mesh actor per surface kind. */
     TArray<TWeakObjectPtr<AActor>> TerrainSections;

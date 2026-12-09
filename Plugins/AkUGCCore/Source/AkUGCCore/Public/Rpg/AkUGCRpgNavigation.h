@@ -40,6 +40,8 @@ struct AKUGCCORE_API FAkUGCRpgNavGrid
 
 /** Builds the walkability grid for Document: footprint of the heightmap plus every patch and doodad, padded by
  * two cells. Cells are blocked by blocking geometry, by Water, and by ground steps above MaxWalkableStep.
+ * BrokenDoodads lists props already destroyed at runtime; their cells stay walkable.
  * Returns false when the document has no geometry at all (units then keep straight-line movement).
  */
-AKUGCCORE_API bool AkUGCRpgBuildNavGrid(const FAkUGCRpgDocument& Document, FAkUGCRpgNavGrid& OutGrid);
+AKUGCCORE_API bool AkUGCRpgBuildNavGrid(const FAkUGCRpgDocument& Document, FAkUGCRpgNavGrid& OutGrid,
+    const TSet<FName>* BrokenDoodads = nullptr);

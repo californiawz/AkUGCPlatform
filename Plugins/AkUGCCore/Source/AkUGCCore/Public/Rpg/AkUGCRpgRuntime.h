@@ -104,6 +104,22 @@ struct AKUGCCORE_API FAkUGCRpgUnitState
     bool bPathPlanned = false;
 };
 
+/** Runtime state of one authored doodad; destruction is work-local, like unit health. */
+USTRUCT(BlueprintType)
+struct AKUGCCORE_API FAkUGCRpgDoodadState
+{
+    GENERATED_BODY()
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    FName Id;
+    /** Remaining health; 0 for indestructible props and for destroyed ones. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    int32 Health = 0;
+    /** One-way: a destroyed prop never comes back within a run. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    bool bDestroyed = false;
+};
+
 USTRUCT(BlueprintType)
 struct AKUGCCORE_API FAkUGCRpgQuestProgress
 {
@@ -158,6 +174,9 @@ struct AKUGCCORE_API FAkUGCRpgSnapshot
     /** One entry per document quest, in document order; progress is aligned with its objectives. */
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
     TArray<FAkUGCRpgQuestProgress> Quests;
+    /** One entry per document doodad, in document order; destroyed props stop blocking and rendering. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    TArray<FAkUGCRpgDoodadState> Doodads;
 
     FRandomStream Random;
     TMap<FName, TSet<FName>> RegionMembership;
@@ -188,6 +207,10 @@ public:
      * Death keeps the unit state and internally emits UnitKilled exactly once.
      */
     bool Damage(FName SourceEntity, FName TargetEntity, double Amount, FString* Error = nullptr);
+    /** Chops/hits a destructible doodad (Health > 0). Lethal damage drops its yield, removes its blocking
+     * and raises DoodadDestroyed with the attacker as the triggering unit (None for environment damage).
+     */
+    bool DamageDoodad(FName DoodadId, double Amount, FName SourceEntity = NAME_None, FString* Error = nullptr);
     /** Any live unit may move; only Friendly units emit region-enter events. */
     bool Move(FName EntityId, FVector Location, FString* Error = nullptr);
     /** Walks to Location over time instead of teleporting: sets a Move order and, when the document has
@@ -264,11 +287,23 @@ private:
     bool RecordKillForQuests(FAkUGCRpgSnapshot& State, FName UnitDefinitionId, int32& Budget, int32 Depth, FString* Error) const;
     /** Plans (or clears) the unit's waypoint list toward Goal using the nav grid. Runs on replan only. */
     void PlanPath(FAkUGCRpgUnitState& Unit, const FVector2D& Goal) const;
+    /** Doodads destroyed so far; blocking checks skip them and the nav grid excludes them. */
+    TSet<FName> BrokenDoodads(const FAkUGCRpgSnapshot& State) const;
+    /** AkUGCRpgIsBlockedAt plus the runtime's destroyed-doodad state. */
+    bool IsBlockedNow(const FAkUGCRpgSnapshot& State, FVector Location, FName* OutObstacle = nullptr) const;
+    /** Drops the yield and raises DoodadDestroyed; shared by the action, the public command and actions. */
+    bool BreakDoodad(FAkUGCRpgSnapshot& State, FName DoodadId, FName SourceEntity, int32& Budget, int32 EventDepth,
+        FString* Error) const;
+    /** Applies damage to a doodad inside a command; returns false only on invalid references. */
+    bool DealDoodadDamage(FAkUGCRpgSnapshot& State, FName DoodadId, double Amount, FName SourceEntity,
+        int32& Budget, int32 EventDepth, FString* Error) const;
 
     FAkUGCRpgDocument Document;
     FAkUGCRpgSnapshot Snapshot;
-    /** Walkability grid of the loaded document; only heightmap documents get one (see AkUGCRpgBuildNavGrid). */
-    FAkUGCRpgNavGrid NavGrid;
-    bool bHasNavGrid = false;
+    /** Walkability grid of the loaded document; only heightmap documents get one (see AkUGCRpgBuildNavGrid).
+     * Mutable: breaking a blocking doodad opens cells, so const command paths refresh it in place.
+     */
+    mutable FAkUGCRpgNavGrid NavGrid;
+    mutable bool bHasNavGrid = false;
     bool bLoaded = false;
 };

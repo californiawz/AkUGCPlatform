@@ -94,7 +94,7 @@ void UAkUGCRpgWorldSubsystem::ClearVisuals()
     for (auto& Pair : GroundVisuals) { if (AActor* Actor = Pair.Value.Get()) { Actor->Destroy(); } }
     for (auto& Weak : Environment) { if (AActor* Actor = Weak.Get()) { Actor->Destroy(); } }
     for (auto& Weak : TerrainSections) { if (AActor* Actor = Weak.Get()) { Actor->Destroy(); } }
-    Visuals.Reset(); GroundVisuals.Reset(); Environment.Reset(); TerrainSections.Reset();
+    Visuals.Reset(); GroundVisuals.Reset(); DoodadVisuals.Reset(); Environment.Reset(); TerrainSections.Reset();
 }
 
 void UAkUGCRpgWorldSubsystem::CloseProject()
@@ -112,6 +112,8 @@ AActor* UAkUGCRpgWorldSubsystem::FindVisual(FName Id) const
 FName UAkUGCRpgWorldSubsystem::GetEntityForActor(AActor* Actor) const
 {
     for (const auto& Pair : Visuals) { if (Pair.Value.Get() == Actor) { return Pair.Key; } }
+    // Destructible props are clickable too; they answer with their doodad id so Attack can chop them.
+    for (const auto& Pair : DoodadVisuals) { if (Pair.Value.Get() == Actor) { return Pair.Key; } }
     return NAME_None;
 }
 
@@ -158,6 +160,40 @@ bool UAkUGCRpgWorldSubsystem::Attack(FName SourceId, FName TargetId, FString& Er
     const auto* Target = Snapshot.Units.FindByPredicate([&](const auto& U) { return U.Id == TargetId; });
     const auto* Def = Source ? Runtime.GetDocument().Units.FindByPredicate([&](const auto& U) { return U.Id == Source->UnitId; }) : nullptr;
     const auto* TargetDef = Target ? Runtime.GetDocument().Units.FindByPredicate([&](const auto& U) { return U.Id == Target->UnitId; }) : nullptr;
+    const FAkUGCRpgDoodadDefinition* PropDef = AkUGCRpgFindDoodad(Runtime.GetDocument(), TargetId);
+    if (PropDef)
+    {
+        // Chopping a prop shares the unit attack path: same cooldown, same damage, same debug feedback.
+        const auto* Prop = Snapshot.Doodads.FindByPredicate([&](const auto& D) { return D.Id == TargetId; });
+        if (PropDef->Health <= 0 || (Prop && Prop->bDestroyed))
+        { Error = TEXT("这个目标已经无法破坏。"); LastStatus = Error; return false; }
+        if (!Source || !Def || Def->Faction != EAkUGCRpgFaction::Friendly)
+        { Error = TEXT("只有存活的友方单位可以破坏目标。"); LastStatus = Error; return false; }
+        const double Reach = Def->AttackRange + AkUGCRpgDoodadBlockingRadius(PropDef->Kind) * PropDef->Scale;
+        if (FVector::Dist2D(Source->Location, PropDef->Location) > Reach)
+        { Error = TEXT("目标太远，请靠近后再破坏。"); LastStatus = Error; return false; }
+        const double PropNow = GetWorld()->GetTimeSeconds();
+        if (AttackReadyTime.FindRef(SourceId) > PropNow)
+        { Error = TEXT("攻击冷却中（0.6 秒）。"); LastStatus = Error; return false; }
+        const FVector PropSource = Source->Location;
+        const double PropDamage = Runtime.EffectiveAttackDamage(SourceId);
+        if (!Runtime.DamageDoodad(TargetId, PropDamage, SourceId, &Error)) { LastStatus = PlayerFacing(Error); return false; }
+        AttackReadyTime.Add(SourceId, PropNow + 0.6);
+        bMoving = false;
+        const bool bStillStanding = Runtime.GetSnapshot().Doodads.ContainsByPredicate(
+            [&](const auto& D) { return D.Id == TargetId && !D.bDestroyed && D.Health > 0; });
+        if (GetWorld()->GetNetMode() != NM_DedicatedServer)
+        {
+            DrawDebugDirectionalArrow(GetWorld(), PropSource + FVector(0,0,100), PropDef->Location + FVector(0,0,100),
+                55, FColor::Yellow, false, 0.45f, 0, 8.0f);
+            DrawDebugSphere(GetWorld(), PropDef->Location + FVector(0,0,60), 90, 12,
+                bStillStanding ? FColor::Orange : FColor::Green, false, 0.35f, 0, 4);
+        }
+        LastStatus = FString::Printf(TEXT("%s %s：%.0f 点伤害"),
+            bStillStanding ? TEXT("敲打") : TEXT("摧毁"), *TargetId.ToString(), PropDamage);
+        UpdateVisuals();
+        return true;
+    }
     if (!Def || !TargetDef || TargetDef->Faction != EAkUGCRpgFaction::Hostile
         || !ValidateCommandPair(SourceId, TargetId, Def->AttackRange, Error))
     { if (Error.IsEmpty()) { Error = TEXT("请选择一个存活的敌人。"); } LastStatus = Error; return false; }
@@ -380,7 +416,9 @@ void UAkUGCRpgWorldSubsystem::RebuildGeometry()
         if (!Actor) { continue; }
         const float S = static_cast<float>(Doodad.Scale);
         auto* Root = Actor->GetStaticMeshComponent(); Root->SetMobility(EComponentMobility::Movable);
-        Root->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        // Destructible props must be clickable, so the cursor can target them; indestructible ones stay inert.
+        Root->SetCollisionEnabled(Doodad.Health > 0 ? ECollisionEnabled::QueryOnly : ECollisionEnabled::NoCollision);
+        Root->SetCollisionResponseToAllChannels(ECR_Block);
         switch (Doodad.Kind)
         {
         case EAkUGCRpgDoodadKind::Tree:
@@ -418,6 +456,7 @@ void UAkUGCRpgWorldSubsystem::RebuildGeometry()
             continue;
         }
         Environment.Add(Actor);
+        DoodadVisuals.Add(Doodad.Id, Actor);
     }
 }
 
@@ -486,10 +525,15 @@ void UAkUGCRpgWorldSubsystem::UpdateVisuals()
         if (auto* M = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Art/Materials/M_UnitBody.M_UnitBody"))) { C->SetMaterial(0, M); }
         GroundVisuals.Add(Ground.Id, Marker);
     }
+    // Destroyed props leave the world: the runtime already stops their blocking, the actor just hides.
+    for (const auto& Prop : Snapshot.Doodads)
+    {
+        const auto Weak = DoodadVisuals.FindRef(Prop.Id);
+        if (AActor* Actor = Weak.Get()) { Actor->SetActorHiddenInGame(Prop.bDestroyed); }
+    }
     for (const auto& Unit : Snapshot.Units)
     {
-        auto* Actor = FindVisual(Unit.Id);
-        if (!Actor) { Actor = SpawnVisual(Unit); }
+        auto* Actor = FindVisual(Unit.Id);        if (!Actor) { Actor = SpawnVisual(Unit); }
         if (!Actor) { continue; }
         Actor->SetActorHiddenInGame(!Unit.bAlive); Actor->SetActorEnableCollision(Unit.bAlive);
         const FVector Prev = PreviousLocations.FindRef(Unit.Id);

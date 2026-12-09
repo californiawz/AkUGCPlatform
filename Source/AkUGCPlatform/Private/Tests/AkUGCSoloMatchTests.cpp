@@ -79,7 +79,9 @@ bool FAkUGCSoloCycleTest::RunTest(const FString& Parameters)
     FAkUGCProjectDocument Overlap = Source;
     TArray<FAkUGCEntityRecord*> Slots;
     for (auto& Entity : Overlap.Scenes[0].Entities) { if (Entity.PrefabId == TEXT("official.gameplay.tower_slot")) { Slots.Add(&Entity); } }
-    Slots[1]->Transform = Slots[0]->Transform;
+    // The four-lane map authors more than two slots, so collapse every slot onto the first one: the plan
+    // must charge exactly once no matter how many authored slots share a position.
+    for (int32 Index = 1; Index < Slots.Num(); ++Index) { Slots[Index]->Transform = Slots[0]->Transform; }
     TestTrue(TEXT("Overlapping slots produce valid deterministic plan"), FAkUGCTowerDefenseBot::BuildPreparationTransaction(Overlap, Registry, Second, SecondCount, &Error));
     TestEqual(TEXT("Overlapping slots cannot charge for duplicate tower"), SecondCount, 1);
     FAkUGCTowerDefenseFinalState Last;
@@ -95,8 +97,15 @@ bool FAkUGCSoloCycleTest::RunTest(const FString& Parameters)
         TestFalse(TEXT("Duplicate start rejected"), Mode->StartSoloMatch(&Error));
         TestEqual(TEXT("Bot tower count projected"), Mode->GetBotTowerCount(), 2);
         UAkUGCLogicRuntimeSubsystem* Logic = World->GetSubsystem<UAkUGCLogicRuntimeSubsystem>();
-        TestTrue(TEXT("Authority simulation completes"), Logic->AdvanceLogicTime(120.0).bSucceeded);
-        Mode->ProjectStateToGameState(State);
+        // The authored map decides the wave count, so simulate until the authority settles instead of
+        // hard-coding a duration that a bigger map outgrows.
+        bool bAdvanced = true;
+        for (int32 Step = 0; Step < 40 && !State->GetScoreSnapshot().bSettled && bAdvanced; ++Step)
+        {
+            bAdvanced = Logic->AdvanceLogicTime(30.0).bSucceeded;
+            Mode->ProjectStateToGameState(State);
+        }
+        TestTrue(TEXT("Authority simulation completes"), bAdvanced);
         TestEqual(TEXT("Flow enters Settlement"), State->GetMatchFlow(), EAkUGCMatchFlow::Settlement);
         TestTrue(TEXT("Match completes with immutable score"), State->GetScoreSnapshot().bSettled);
         Last.Score = State->GetScoreSnapshot();

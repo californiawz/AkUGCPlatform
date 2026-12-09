@@ -179,3 +179,17 @@
 - 示例 Content/Rpg/Examples/HeightmapRun.json：16×16、格宽 200、原点 (-1500,-1500)，西侧缓坡（峰值 110 厘米）、x≈100 处一条水面河列（第 7/8 行为 -18 厘米浅滩渡口）、东北 560 厘米石顶悬崖，配 3 个装饰物与 3 个触发器。试玩：-RpgExample=HeightmapRun。
 - 验证：新增 AkUGC.Core.Rpg.HeightmapValidation / HeightmapSampling / NavigationPath / HeightmapSimulation / HeightmapExample 五项；`Automation RunTests AkUGC` 全量 148 项无失败，Tools/Tests/verify_rpg_boundary.py 通过。PIE 截图确认高度图地表（缓坡、水面、东北悬崖棱面）与单位站位正常绘制。
 - 已知限制：水面只阻挡地面单位（没有游泳/飞行）；相邻格落差阈值固定 120 厘米，面板不可调；纯地形块文档仍走轴向滑动而不是 A*；高度图网格每次重建都重建顶点缓冲（4096 格量级尚可，大地图上连续刷会有停顿）；纹理刷子仍是单一表面色，没有多层混合与过渡。
+
+## 第十三轮：可破坏装饰物与采集
+
+- 目标：把上一轮的装饰物从"静态障碍"升级成 War3 那种可砍可采的资源点：作者给装饰物配生命与掉落，玩家用普通攻击把它打碎，碎片变成地面掉落后自动拾取，触发器可以监听"装饰物被摧毁"来做任务与引导。
+- 文档层：装饰物新增三个可选字段 health / yieldItem / yieldCount。health 是 1..5000 的整数，0 表示不可破坏（等于旧文档语义，旧文档逐字节不变）；yieldItem 必须是文档里已声明的物品标识，yieldCount 是 1..999。严格编码：字段顺序固定为 health → yieldItem → yieldCount，health=0 不得写出，无 yieldItem 时不得写出 yieldCount，yieldCount=1 也视为默认值不写；写了 yieldItem 却没有 health>0、分数生命、超限数量都会明确报错。
+- Core 契约：动作新增 DamageDoodad（键=装饰物标识，数量=伤害值），事件新增 DoodadDestroyed（键=装饰物，触发单位=打碎它的攻击者，环境伤害为 None），操作数新增 DoodadHealth（读剩余生命，已摧毁与不可破坏都读 0）。`FAkUGCRpgRuntime::DamageDoodad(DoodadId, Amount, SourceEntity)` 是运行时公开命令：非致命伤害只扣血，致命伤害把生命清零、按 yieldCount 生成地面物品、记入已摧毁集合并以攻击者为触发单位抛一次 DoodadDestroyed；再次打到废墟是**无操作且返回 true**（和"打已死单位"一致的幂等语义），因此触发器不会重复计分、掉落也不会重复生成。
+- 阻挡与寻路：`AkUGCRpgIsBlockedAt` 增加 `BrokenDoodads` 参数，已摧毁的装饰物不再阻挡；运行时把它包装成 `IsBlockedNow`，Move/OrderMove/Simulate 与 A* 网格全部走这一层，所以砍开一棵挡路的树之后那一格立刻可以走过去。装饰物被摧毁时导航网格就地作废重建（NavGrid 改成 mutable），站在废墟里的单位不会被卡住；同时新增 `AkUGCRpgFindDoodad` 供 UI 与命令查表。
+- 运行时表现：可破坏装饰物开启 QueryOnly 碰撞以便鼠标点中（不可破坏的保持无碰撞，纯背景），`GetEntityForActor` 让点到装饰物时返回它的标识；玩家靠近后按空格攻击会先找最近的敌人，没有敌人就打最近的**未被摧毁且 health>0** 的装饰物，冷却沿用 0.6 秒、伤害沿用单位实际攻击力，HUD 显示"敲打 xxx：N 点伤害"，打碎时变"摧毁 xxx：N 点伤害"；装饰物被打碎后对应 Actor 从场景隐藏，地面掉落物沿用既有拾取流程。
+- 作者面板：装饰物卡片新增"生命（0=不可破坏）"数字框；填了生命才展开"被摧毁后掉落（地面物品，走近自动拾取）"的物品引用与"掉落数量"，清空物品会自动把数量复位成 1。事件/动作/操作数下拉里新增"装饰物被摧毁""破坏装饰物""装饰物生命"，事件的目标引用自动过滤为装饰物列表。
+- 示例 Content/Rpg/Examples/GatherRun.json：三棵可砍的树（tree_a/tree_b 100 生命掉 2 个 wood，tree_c 120 生命掉 3 个）、两块可采的矿（rock_a/rock_b 160 生命掉 1 个 ore）、一个不可破坏的图腾门 totem_gate，配 7 个触发器（intro/chop_a/chop_b/chop_c/ore_dropped/gather_done/wolf_killed）演示"砍三棵树 → 提示 → 交任务"的全链路。试玩：-RpgExample=GatherRun。
+- 顺带修复两处真实缺陷：(1) `AkUGCRpgHeightmapContains` 只校验行列与格宽，导致未写高度（默认 16×16 但 Heights 为空）的结构体被当成"有覆盖"，任何地面查询都对空数组索引，编辑器直接崩在 Array.h:1339——现在同时要求 `Heights.Num() == Columns*Rows`，`AkUGCRpgHeightmapHeightAt` 也先做同样校验再采样；(2) 塔防 `AkUGC.Runtime.Solo.DeterministicBotAndReplay` 的 120 秒固定推进在四路塔防地图上已经走不完所有波次，改为"每 30 秒推进一次、最多 40 次、直到权威结算"，并让重叠塔位断言真的把所有塔位叠在一起（原断言在 4 塔位地图上恒失败）。
+- 验证：新增 AkUGC.Core.Rpg.DoodadHealthValidation / DoodadHarvest / DoodadBlocking / DoodadActions 四项，覆盖严格编解码与默认值/越界拒绝、非致命与致命伤害、掉落数量、Destroyed 只抛一次、废墟幂等、砍开后那一格可通行、动作与操作数接线、命令回滚。回归结果：`Automation RunTests AkUGC.Runtime` 56 项、`AkUGC.Core` 90 项，全部通过且无 Array index 崩溃（此前"153 项全绿"是日志复用导致计数累加的假象）；Tools/Tests/verify_rpg_boundary.py 通过。PIE 验收（`-RpgExample=GatherRun`，RPG_CreatorDemo）：靠近 tree_a 连打三下，生命 100→66→32→0，HUD 从"敲打 tree_a：34 点伤害"变"摧毁 tree_a：34 点伤害"，消息区出现"树木倒下了，地上掉了两块木材。"，快照里 tree_a 标记 destroyed、地图上出现 wood@1/wood@2 两个掉落，走过去后掉落清空且 `Inventory.Get("wood")` 读到 2（截图 Saved/AIAgent/screenshots/viewport_20261209-105855-778_*.png 中原地已无树）。
+- 已知限制：装饰物只有"生命+掉落"一种采集方式，没有采集技能/采集时长/掉落表权重；被摧毁即设置 Actor 隐藏，没有碎裂特效或残骸；掉落物地面模型仍是统一方块；不能修复或种植回去；面板的装饰物生命/掉落字段只做过自动化与截图验证，没有逐控件人手点测。
+- 仍未实现（对照 War3 编辑器）：纹理刷子、玩家自定义布局（对话框与任务 UI）、数组与局部变量、触发器调试器（单步/观察变量）、多人同步与地图打包分发。

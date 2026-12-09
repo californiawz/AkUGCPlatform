@@ -69,6 +69,9 @@ namespace AkUGCRpgLimits
     inline constexpr double MaxDoodadHeight = 5000.0;
     inline constexpr double MinDoodadScale = 0.25;
     inline constexpr double MaxDoodadScale = 4.0;
+    /** Destructible doodads: health 1..5000 (0 = indestructible) and 1..999 yielded item copies. */
+    inline constexpr int32 MaxDoodadHealth = 5000;
+    inline constexpr int32 MaxDoodadYield = 999;
     /** Authored heightmap: a Columns x Rows grid of walkable heights. */
     inline constexpr int32 MinHeightmapCellsPerAxis = 4;
     inline constexpr int32 MaxHeightmapCellsPerAxis = 64;
@@ -175,7 +178,9 @@ enum class EAkUGCRpgEventType : uint8
     /** EventKey is a quest; raised after it became Active. No triggering unit. */
     QuestAccepted,
     /** EventKey is a quest; raised when its last objective filled or CompleteQuest ran. No triggering unit. */
-    QuestCompleted
+    QuestCompleted,
+    /** EventKey is a doodad that just lost its last health; the triggering unit is the attacker that broke it. */
+    DoodadDestroyed
 };
 
 UENUM(BlueprintType)
@@ -246,7 +251,9 @@ enum class EAkUGCRpgActionType : uint8
     /** Key is a quest: marks it Failed. No-op unless it is Active. */
     FailQuest,
     /** Key is an objective of an Active quest; adds Amount (>=1) to its progress, clamped at Required. */
-    AdvanceObjective
+    AdvanceObjective,
+    /** Key is a destructible doodad; subtracts Amount (>=1) health and destroys it at zero. */
+    DamageDoodad
 };
 
 UENUM(BlueprintType)
@@ -274,7 +281,9 @@ enum class EAkUGCRpgOperandType : uint8
     /** Key is a quest; 0 Inactive, 1 Active, 2 Complete, 3 Failed. */
     QuestState,
     /** Key is an objective; its recorded progress. */
-    QuestProgress
+    QuestProgress,
+    /** Key is a doodad; remaining health (0 once destroyed, and for indestructible props). */
+    DoodadHealth
 };
 
 UENUM(BlueprintType)
@@ -577,6 +586,15 @@ struct AKUGCCORE_API FAkUGCRpgDoodadDefinition
     /** Radius that the prop blocks unit movement with (see AkUGCRpgDoodadBlockingRadius). */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
     bool bBlocking = true;
+    /** Health of a destructible prop in 1..5000; 0 means indestructible (a plain decoration). */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    int32 Health = 0;
+    /** Ground item spawned when the prop is destroyed; requires Health > 0 and omits together with YieldCount. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FName YieldItem;
+    /** Copies of YieldItem dropped on destruction, 1..999 (unused unless YieldItem is set). */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    int32 YieldCount = 1;
 };
 
 /** Authored heightmap: a regular grid of walkable heights with a per-cell surface kind.
@@ -739,8 +757,13 @@ AKUGCCORE_API double AkUGCRpgDoodadBlockingRadius(EAkUGCRpgDoodadKind Kind);
 
 /** True when authored terrain or a doodad blocks movement at Location (blocking is purely 2D, like a cliff).
  * OutObstacle receives the blocking patch/doodad ID. Cheap enough to call per simulated unit step.
+ * BrokenDoodads lists doodads destroyed at runtime; those stop blocking.
  */
-AKUGCCORE_API bool AkUGCRpgIsBlockedAt(const FAkUGCRpgDocument& Document, FVector Location, FName* OutObstacle = nullptr);
+AKUGCCORE_API bool AkUGCRpgIsBlockedAt(const FAkUGCRpgDocument& Document, FVector Location,
+    FName* OutObstacle = nullptr, const TSet<FName>* BrokenDoodads = nullptr);
+
+/** Authored doodad with this ID, or nullptr. */
+AKUGCCORE_API const FAkUGCRpgDoodadDefinition* AkUGCRpgFindDoodad(const FAkUGCRpgDocument& Document, FName DoodadId);
 
 /** True when Document has authored geometry at all (patches, doodads or a heightmap). */
 inline bool AkUGCRpgHasGeometry(const FAkUGCRpgDocument& Document)

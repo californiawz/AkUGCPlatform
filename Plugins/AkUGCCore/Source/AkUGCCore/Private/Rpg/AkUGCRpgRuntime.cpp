@@ -120,6 +120,13 @@ bool FAkUGCRpgRuntime::Load(const FAkUGCRpgDocument& InDocument, FString* Error)
         Candidate.Quests.Add(MoveTemp(Progress));
     }
     Candidate.TimerDueTimes.Init(-1.0, InDocument.Triggers.Num());
+    for (const auto& Doodad : InDocument.Doodads)
+    {
+        FAkUGCRpgDoodadState State;
+        State.Id = Doodad.Id;
+        State.Health = Doodad.Health;
+        Candidate.Doodads.Add(State);
+    }
     Candidate.Random.Initialize(AkUGCRpgRuntimePrivate::DefaultRandomSeed);
     Document = InDocument;
     // Grid pathing needs authored height so units follow real terrain; patch-only documents keep sliding.
@@ -473,6 +480,12 @@ bool FAkUGCRpgRuntime::ResolveOperand(FAkUGCRpgSnapshot& State, const FAkUGCRpgO
         if (!Target) { return Fail(Error, TEXT("RPG expression unit is not registered.")); }
         Out = static_cast<int64>(FMath::TruncToDouble(Target->CurrentHealth)); return true;
     }
+    case EAkUGCRpgOperandType::DoodadHealth:
+    {
+        const auto* Prop = State.Doodads.FindByPredicate([&O](const FAkUGCRpgDoodadState& D) { return D.Id == O.Key; });
+        if (!Prop) { return Fail(Error, TEXT("RPG expression doodad is not registered.")); }
+        Out = Prop->Health; return true;
+    }
     case EAkUGCRpgOperandType::AliveUnits:
         Out = State.Units.FilterByPredicate([&O](const FAkUGCRpgUnitState& U) { return U.bAlive && U.UnitId == O.Key; }).Num();
         return true;
@@ -684,6 +697,11 @@ bool FAkUGCRpgRuntime::RunAction(FAkUGCRpgSnapshot& State, const FAkUGCRpgAction
         }
         Target->CurrentHealth = FMath::Max(0.0, Target->CurrentHealth - Amount);
         return Target->CurrentHealth > 0.0 || Kill(State, EntityId, Budget, Depth + 1, Error);
+    }
+    case EAkUGCRpgActionType::DamageDoodad:
+    {
+        if (Amount < 1 || Amount > AkUGCRpgLimits::MaxDamage) { return Fail(Error, TEXT("RPG doodad damage must be 1..100000.")); }
+        return DealDoodadDamage(State, EntityId, Amount, Triggering, Budget, Depth + 1, Error);
     }
     case EAkUGCRpgActionType::KillUnit:
     {
@@ -1114,6 +1132,80 @@ bool FAkUGCRpgRuntime::Damage(FName SourceEntity, FName TargetEntity, double Amo
     return Succeed(Error);
 }
 
+bool FAkUGCRpgRuntime::DamageDoodad(FName DoodadId, double Amount, FName SourceEntity, FString* Error)
+{
+    using namespace AkUGCRpgRuntimePrivate;
+    if (!RequireStarted(Error)) { return false; }
+    if (!FMath::IsFinite(Amount) || Amount <= 0.0 || Amount > AkUGCRpgLimits::MaxDamage)
+    {
+        return Fail(Error, TEXT("RPG doodad damage must be finite and in 1..100000."));
+    }
+    FAkUGCRpgSnapshot Candidate = Snapshot;
+    if (!SourceEntity.IsNone())
+    {
+        const auto* Source = Unit(Candidate, SourceEntity);
+        if (!Source || !Source->bAlive) { return Fail(Error, TEXT("RPG doodad damage source is not a live entity.")); }
+    }
+    int32 Budget = 0;
+    if (!DealDoodadDamage(Candidate, DoodadId, Amount, SourceEntity, Budget, 0, Error)) { return false; }
+    Snapshot = MoveTemp(Candidate);
+    return Succeed(Error);
+}
+
+TSet<FName> FAkUGCRpgRuntime::BrokenDoodads(const FAkUGCRpgSnapshot& State) const
+{
+    TSet<FName> Result;
+    for (const FAkUGCRpgDoodadState& D : State.Doodads) { if (D.bDestroyed) { Result.Add(D.Id); } }
+    return Result;
+}
+
+bool FAkUGCRpgRuntime::IsBlockedNow(const FAkUGCRpgSnapshot& State, FVector Location, FName* OutObstacle) const
+{
+    const TSet<FName> Broken = BrokenDoodads(State);
+    return AkUGCRpgIsBlockedAt(Document, Location, OutObstacle, Broken.IsEmpty() ? nullptr : &Broken);
+}
+
+bool FAkUGCRpgRuntime::BreakDoodad(FAkUGCRpgSnapshot& State, FName DoodadId, FName SourceEntity, int32& Budget,
+    int32 EventDepth, FString* Error) const
+{
+    using namespace AkUGCRpgRuntimePrivate;
+    if (EventDepth > AkUGCRpgLimits::MaxEventDepth) { return Fail(Error, TEXT("RPG nested event depth exceeded; command rolled back.")); }
+    auto* Prop = State.Doodads.FindByPredicate([DoodadId](const FAkUGCRpgDoodadState& D) { return D.Id == DoodadId; });
+    if (!Prop || Prop->bDestroyed) { return true; }
+    Prop->Health = 0;
+    Prop->bDestroyed = true;
+    // Breaking a blocking prop opens its cells; plan future paths through the gap. In-flight paths stay
+    // valid because destruction only ever removes obstacles.
+    if (bHasNavGrid)
+    {
+        const TSet<FName> Broken = BrokenDoodads(State);
+        bHasNavGrid = AkUGCRpgBuildNavGrid(Document, NavGrid, &Broken);
+    }
+    const FAkUGCRpgDoodadDefinition* Def = AkUGCRpgFindDoodad(Document, DoodadId);
+    const FVector Location = Def ? Def->Location : FVector::ZeroVector;
+    if (Def && !Def->YieldItem.IsNone())
+    {
+        // A full ground-item table skips the drop instead of failing the command, like unit loot.
+        for (int32 Copy = 0; Copy < Def->YieldCount; ++Copy) { AddGroundItem(State, Def->YieldItem, Location); }
+    }
+    return Evaluate(State, EAkUGCRpgEventType::DoodadDestroyed, DoodadId, SourceEntity, Budget, EventDepth, Error);
+}
+
+bool FAkUGCRpgRuntime::DealDoodadDamage(FAkUGCRpgSnapshot& State, FName DoodadId, double Amount, FName SourceEntity,
+    int32& Budget, int32 EventDepth, FString* Error) const
+{
+    using namespace AkUGCRpgRuntimePrivate;
+    const FAkUGCRpgDoodadDefinition* Def = AkUGCRpgFindDoodad(Document, DoodadId);
+    if (!Def) { return Fail(Error, TEXT("RPG doodad is not registered.")); }
+    if (Def->Health == 0) { return Fail(Error, TEXT("RPG doodad is not destructible.")); }
+    auto* Prop = State.Doodads.FindByPredicate([DoodadId](const FAkUGCRpgDoodadState& D) { return D.Id == DoodadId; });
+    if (!Prop) { return Fail(Error, TEXT("RPG doodad state is missing.")); }
+    // A destroyed prop is a no-op: repeat hits from a loop or a stale order must not re-fire the event.
+    if (Prop->bDestroyed) { return true; }
+    if (Amount > 0.0) { Prop->Health = FMath::Max(0, Prop->Health - static_cast<int32>(FMath::RoundToDouble(Amount))); }
+    return Prop->Health > 0 || BreakDoodad(State, DoodadId, SourceEntity, Budget, EventDepth, Error);
+}
+
 bool FAkUGCRpgRuntime::Move(FName EntityId, FVector Location, FString* Error)
 {
     using namespace AkUGCRpgRuntimePrivate;
@@ -1123,7 +1215,7 @@ bool FAkUGCRpgRuntime::Move(FName EntityId, FVector Location, FString* Error)
     const auto* Moving = Unit(Candidate, EntityId);
     if (!Moving || !Moving->bAlive) { return Fail(Error, TEXT("RPG move requires a live registered entity.")); }
     // Blocking is 2D; a unit already standing inside an obstacle may still step out of it below.
-    if (AkUGCRpgIsBlockedAt(Document, Location) && !AkUGCRpgIsBlockedAt(Document, Moving->Location))
+    if (IsBlockedNow(Candidate, Location) && !IsBlockedNow(Candidate, Moving->Location))
     {
         // With a nav grid a blocked click becomes "walk as close as you can" instead of a hard refusal.
         TArray<FVector2D> Points;
@@ -1170,7 +1262,7 @@ bool FAkUGCRpgRuntime::OrderMove(FName EntityId, FVector Location, FString* Erro
     const auto* Moving = Unit(Candidate, EntityId);
     if (!Moving || !Moving->bAlive) { return Fail(Error, TEXT("RPG move requires a live registered entity.")); }
     // Blocking is 2D; a unit already standing inside an obstacle may still walk out of it.
-    const bool bBlockedGoal = AkUGCRpgIsBlockedAt(Document, Location) && !AkUGCRpgIsBlockedAt(Document, Moving->Location);
+    const bool bBlockedGoal = IsBlockedNow(Candidate, Location) && !IsBlockedNow(Candidate, Moving->Location);
     FVector Goal = Location;
     TArray<FVector2D> Detour;
     if (bBlockedGoal)
@@ -1383,12 +1475,12 @@ bool FAkUGCRpgRuntime::Simulate(FAkUGCRpgSnapshot& State, double DeltaSeconds, i
         if (bHasNavGrid) { Next.Z = AkUGCRpgGroundHeight(Document, FVector2D(Next.X, Next.Y)); }
         if (!ValidLocation(Next)) { return Fail(Error, TEXT("RPG unit simulation left the spatial budget.")); }
         // 2D obstacles stop the straight step; axis-aligned sliding keeps moving units rounding corners.
-        if (!AkUGCRpgIsBlockedAt(Document, U.Location) && AkUGCRpgIsBlockedAt(Document, Next))
+        if (!IsBlockedNow(State, U.Location) && IsBlockedNow(State, Next))
         {
             const FVector SlideX(Next.X, U.Location.Y, U.Location.Z);
             const FVector SlideY(U.Location.X, Next.Y, U.Location.Z);
-            if (!AkUGCRpgIsBlockedAt(Document, SlideX)) { Next = SlideX; }
-            else if (!AkUGCRpgIsBlockedAt(Document, SlideY)) { Next = SlideY; }
+            if (!IsBlockedNow(State, SlideX)) { Next = SlideX; }
+            else if (!IsBlockedNow(State, SlideY)) { Next = SlideY; }
             else { continue; }
         }
         if (!Relocate(State, Id, Next, Budget, Error)) { return false; }

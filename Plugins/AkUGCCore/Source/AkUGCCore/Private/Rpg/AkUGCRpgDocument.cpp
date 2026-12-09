@@ -51,7 +51,7 @@ namespace AkUGCRpgDocumentPrivate
 
     const TCHAR* const Factions[] = { TEXT("Friendly"), TEXT("Hostile"), TEXT("Neutral") };
     const TCHAR* const Events[] = { TEXT("GameStart"), TEXT("Interact"), TEXT("UnitKilled"), TEXT("RegionEnter"), TEXT("Timer"), TEXT("Function"), TEXT("AbilityCast"), TEXT("ItemPickedUp"),
-        TEXT("QuestAccepted"), TEXT("QuestCompleted") };
+        TEXT("QuestAccepted"), TEXT("QuestCompleted"), TEXT("DoodadDestroyed") };
     const TCHAR* const ItemKinds[] = { TEXT("Stash"), TEXT("Equipment"), TEXT("Consumable") };
     const TCHAR* const AbilityTargets[] = { TEXT("Enemy"), TEXT("Ally"), TEXT("Self"), TEXT("NoTarget") };
     const TCHAR* const Operators[] = { TEXT("Equal"), TEXT("NotEqual"), TEXT("Less"), TEXT("GreaterOrEqual"), TEXT("Greater"), TEXT("LessOrEqual") };
@@ -61,10 +61,10 @@ namespace AkUGCRpgDocumentPrivate
         TEXT("ForEachUnitOfType"), TEXT("ForEachUnitInRegion"), TEXT("RunTrigger"),
         TEXT("CreateUnit"), TEXT("OrderMove"), TEXT("OrderAttack"), TEXT("OrderStop"),
         TEXT("CastAbility"), TEXT("ApplyBuff"), TEXT("RemoveBuff"), TEXT("GiveUnitItem"), TEXT("TakeUnitItem"), TEXT("CreateGroundItem"),
-        TEXT("AcceptQuest"), TEXT("CompleteQuest"), TEXT("FailQuest"), TEXT("AdvanceObjective") };
+        TEXT("AcceptQuest"), TEXT("CompleteQuest"), TEXT("FailQuest"), TEXT("AdvanceObjective"), TEXT("DamageDoodad") };
     const TCHAR* const Operands[] = { TEXT("Literal"), TEXT("Variable"), TEXT("Random"), TEXT("ItemCount"),
         TEXT("UnitHealth"), TEXT("AliveUnits"), TEXT("ElapsedSeconds"), TEXT("KillCount"), TEXT("UnitMana"), TEXT("UnitHasBuff"), TEXT("UnitItemCount"), TEXT("UnitFreeSlots"),
-        TEXT("QuestState"), TEXT("QuestProgress") };
+        TEXT("QuestState"), TEXT("QuestProgress"), TEXT("DoodadHealth") };
     const TCHAR* const ObjectiveKinds[] = { TEXT("Manual"), TEXT("Kill") };
     const TCHAR* const TerrainKinds[] = { TEXT("Grass"), TEXT("Dirt"), TEXT("Water"), TEXT("Stone") };
     const TCHAR* const DoodadKinds[] = { TEXT("Tree"), TEXT("Rock"), TEXT("Fence"), TEXT("Crate"), TEXT("Totem") };
@@ -159,6 +159,14 @@ namespace AkUGCRpgDocumentPrivate
         if (!Has(Object, Key)) { Out = Default; return true; }
         if (!Number(Object, Key, Out, Error)) { return false; }
         return Out != Default || Fail(Error, FString::Printf(TEXT("%s must be omitted when it equals its default."), Key));
+    }
+
+    /** Absent means none; an explicit empty string is non-canonical because absence already encodes NAME_None. */
+    bool OptionalName(const FObject& Object, const TCHAR* Key, FName& Out, FString* Error)
+    {
+        Out = NAME_None;
+        if (!Has(Object, Key)) { return true; }
+        return Name(Object, Key, Out, Error);
     }
 
     bool Integer(const FObject& Object, const TCHAR* Key, int32& Out, FString* Error)
@@ -557,7 +565,8 @@ namespace AkUGCRpgDocumentPrivate
             && OptionalArray(O, TEXT("doodads"), D.Doodads, AkUGCRpgLimits::MaxDoodads,
             [E](const FObject& I, FAkUGCRpgDoodadDefinition& V)
             {
-                if (!Fields(I, { TEXT("id"), TEXT("kind"), TEXT("location"), TEXT("bBlocking") }, E, { TEXT("yaw"), TEXT("scale") })
+                if (!Fields(I, { TEXT("id"), TEXT("kind"), TEXT("location"), TEXT("bBlocking") }, E,
+                        { TEXT("yaw"), TEXT("scale"), TEXT("health"), TEXT("yieldItem"), TEXT("yieldCount") })
                     || !Name(I, TEXT("id"), V.Id, E)
                     || !Enum(I, TEXT("kind"), V.Kind, DoodadKinds, E)
                     || !ReadVector(I, TEXT("location"), V.Location, E)
@@ -566,6 +575,41 @@ namespace AkUGCRpgDocumentPrivate
                 const FValue Blocking = Field(I, TEXT("bBlocking"), EJson::Boolean);
                 if (!Blocking.IsValid()) { return Fail(E, TEXT("bBlocking must be a boolean.")); }
                 V.bBlocking = Blocking->AsBool();
+                const FValue Health = Field(I, TEXT("health"), EJson::Number);
+                if (Health.IsValid())
+                {
+                    const double Value = Health->AsNumber();
+                    if (FMath::Frac(Value) != 0.0 || Value < 1.0 || Value > AkUGCRpgLimits::MaxDoodadHealth)
+                    {
+                        return Fail(E, TEXT("doodad health must be an integer in 1..5000."));
+                    }
+                    V.Health = static_cast<int32>(Value);
+                }
+                if (!OptionalName(I, TEXT("yieldItem"), V.YieldItem, E)) { return false; }
+                const FValue YieldCount = Field(I, TEXT("yieldCount"), EJson::Number);
+                if (YieldCount.IsValid())
+                {
+                    const double Value = YieldCount->AsNumber();
+                    if (FMath::Frac(Value) != 0.0 || Value < 1.0 || Value > AkUGCRpgLimits::MaxDoodadYield)
+                    {
+                        return Fail(E, TEXT("doodad yieldCount must be an integer in 1..999."));
+                    }
+                    V.YieldCount = static_cast<int32>(Value);
+                }
+                // Canonical form: yield fields exist only on destructible props, and yieldCount is
+                // omitted when it equals 1, so each value has exactly one encoding.
+                if (V.Health == 0 && (!V.YieldItem.IsNone() || YieldCount.IsValid()))
+                {
+                    return Fail(E, TEXT("doodad yield needs health."));
+                }
+                if (YieldCount.IsValid() && V.YieldCount == 1)
+                {
+                    return Fail(E, TEXT("doodad yieldCount must be omitted when it equals 1."));
+                }
+                if (V.YieldItem.IsNone() && V.YieldCount != 1)
+                {
+                    return Fail(E, TEXT("doodad yieldCount requires yieldItem."));
+                }
                 return true;
             }, E)
             && ReadHeightmap(O, TEXT("heightmap"), D.Heightmap, E);
@@ -763,6 +807,12 @@ namespace AkUGCRpgDocumentPrivate
                 if (V.Yaw != 0.0) { I->SetNumberField(TEXT("yaw"), V.Yaw); }
                 if (V.Scale != 1.0) { I->SetNumberField(TEXT("scale"), V.Scale); }
                 I->SetBoolField(TEXT("bBlocking"), V.bBlocking);
+                if (V.Health != 0) { I->SetNumberField(TEXT("health"), V.Health); }
+                if (!V.YieldItem.IsNone())
+                {
+                    WriteName(I, TEXT("yieldItem"), V.YieldItem);
+                    if (V.YieldCount != 1) { I->SetNumberField(TEXT("yieldCount"), V.YieldCount); }
+                }
                 return I;
             });
         }
@@ -805,7 +855,7 @@ bool FAkUGCRpgDocumentCodec::Validate(const FAkUGCRpgDocument& D, FString* Error
     {
         return Fail(Error, TEXT("RPG document exceeds its array budget."));
     }
-    TSet<FName> AllIds, UnitIds, ItemIds, EntityIds, RegionIds, VariableIds, StashItemIds, CarriedItemIds;
+    TSet<FName> AllIds, UnitIds, ItemIds, EntityIds, RegionIds, VariableIds, StashItemIds, CarriedItemIds, DoodadIds;
     const auto Register = [&AllIds, Error](FName Id, TSet<FName>* Category)
     {
         if (!Identifier(Id.ToString()) || Id.IsNone() || AllIds.Contains(Id))
@@ -874,12 +924,28 @@ bool FAkUGCRpgDocumentCodec::Validate(const FAkUGCRpgDocument& D, FString* Error
     }
     for (const auto& Doodad : D.Doodads)
     {
-        if (!Register(Doodad.Id, nullptr)) { return false; }
+        if (!Register(Doodad.Id, &DoodadIds)) { return false; }
         if (!Vector(Doodad.Location) || static_cast<uint8>(Doodad.Kind) >= UE_ARRAY_COUNT(DoodadKinds)
             || !FMath::IsFinite(Doodad.Yaw) || FMath::Abs(Doodad.Yaw) > 180.0
             || !FMath::IsFinite(Doodad.Scale) || Doodad.Scale < AkUGCRpgLimits::MinDoodadScale || Doodad.Scale > AkUGCRpgLimits::MaxDoodadScale)
         {
             return Fail(Error, TEXT("Invalid RPG doodad: yaw within ±180, scale 0.25..4, finite placement."));
+        }
+        if (Doodad.Health < 0 || Doodad.Health > AkUGCRpgLimits::MaxDoodadHealth)
+        {
+            return Fail(Error, TEXT("Invalid RPG doodad health: 0 (indestructible) or 1..5000."));
+        }
+        if (Doodad.Health == 0 && (!Doodad.YieldItem.IsNone() || Doodad.YieldCount != 1))
+        {
+            return Fail(Error, TEXT("RPG doodad yield requires destructible health."));
+        }
+        if (Doodad.YieldCount < 1 || Doodad.YieldCount > AkUGCRpgLimits::MaxDoodadYield)
+        {
+            return Fail(Error, TEXT("Invalid RPG doodad yieldCount: 1..999."));
+        }
+        if (!Doodad.YieldItem.IsNone() && !ItemIds.Contains(Doodad.YieldItem))
+        {
+            return Fail(Error, TEXT("RPG doodad yieldItem references a missing item."));
         }
     }
     // Heights are the source of truth: a present-but-broken grid must fail instead of silently vanishing.
@@ -1028,6 +1094,7 @@ bool FAkUGCRpgDocumentCodec::Validate(const FAkUGCRpgDocument& D, FString* Error
         case EAkUGCRpgOperandType::UnitFreeSlots: return bNoNumbers && UnitKey(O.Key, bHasTriggeringUnit);
         case EAkUGCRpgOperandType::QuestState: return bNoNumbers && QuestIds.Contains(O.Key);
         case EAkUGCRpgOperandType::QuestProgress: return bNoNumbers && ObjectiveIds.Contains(O.Key);
+        case EAkUGCRpgOperandType::DoodadHealth: return bNoNumbers && DoodadIds.Contains(O.Key);
         default: return false;
         }
     };
@@ -1058,7 +1125,8 @@ bool FAkUGCRpgDocumentCodec::Validate(const FAkUGCRpgDocument& D, FString* Error
             || (T.Event == EAkUGCRpgEventType::AbilityCast && AbilityIds.Contains(T.EventKey))
             || (T.Event == EAkUGCRpgEventType::ItemPickedUp && ItemIds.Contains(T.EventKey))
             || ((T.Event == EAkUGCRpgEventType::QuestAccepted || T.Event == EAkUGCRpgEventType::QuestCompleted)
-                && QuestIds.Contains(T.EventKey));
+                && QuestIds.Contains(T.EventKey))
+            || (T.Event == EAkUGCRpgEventType::DoodadDestroyed && DoodadIds.Contains(T.EventKey));
         if (!bValidKey) { return Fail(Error, TEXT("RPG trigger eventKey has a missing or wrong-kind reference.")); }
         if (T.Conditions.Num() > AkUGCRpgLimits::MaxConditionsPerTrigger || T.Actions.Num() > AkUGCRpgLimits::MaxActionsPerTrigger)
         {
@@ -1150,6 +1218,16 @@ bool FAkUGCRpgDocumentCodec::Validate(const FAkUGCRpgDocument& D, FString* Error
                     return Fail(Error, TEXT("CreateGroundItem requires an item, a target region and 1..16 copies."));
                 }
                 break;
+            case EAkUGCRpgActionType::DamageDoodad:
+            {
+                const FAkUGCRpgDoodadDefinition* Doodad = D.Doodads.FindByPredicate(
+                    [&A](const FAkUGCRpgDoodadDefinition& Dd) { return Dd.Id == A.Key; });
+                if (!Doodad || Doodad->Health == 0 || (!bExpression && (A.Amount < 1 || A.Amount > AkUGCRpgLimits::MaxDamage)))
+                {
+                    return Fail(Error, TEXT("DamageDoodad requires a destructible doodad and 1..100000 damage."));
+                }
+                break;
+            }
             case EAkUGCRpgActionType::DamageUnit:
             case EAkUGCRpgActionType::HealUnit:
                 if (A.Amount < 0 || A.Amount > AkUGCRpgLimits::MaxDamage || !UnitKey(A.Key, bUnit))
@@ -1305,7 +1383,8 @@ bool FAkUGCRpgDocumentCodec::HasTriggeringUnit(EAkUGCRpgEventType Event)
 {
     return Event == EAkUGCRpgEventType::Interact || Event == EAkUGCRpgEventType::UnitKilled
         || Event == EAkUGCRpgEventType::RegionEnter || Event == EAkUGCRpgEventType::Function
-        || Event == EAkUGCRpgEventType::AbilityCast || Event == EAkUGCRpgEventType::ItemPickedUp;
+        || Event == EAkUGCRpgEventType::AbilityCast || Event == EAkUGCRpgEventType::ItemPickedUp
+        || Event == EAkUGCRpgEventType::DoodadDestroyed;
 }
 
 bool FAkUGCRpgDocumentCodec::IsBlockOpener(EAkUGCRpgActionType Type)
@@ -1417,6 +1496,11 @@ FAkUGCRpgDocument FAkUGCRpgDocumentCodec::CreateExample()
     return D;
 }
 
+const FAkUGCRpgDoodadDefinition* AkUGCRpgFindDoodad(const FAkUGCRpgDocument& Document, FName DoodadId)
+{
+    return Document.Doodads.FindByPredicate([DoodadId](const FAkUGCRpgDoodadDefinition& D) { return D.Id == DoodadId; });
+}
+
 double AkUGCRpgDoodadBlockingRadius(EAkUGCRpgDoodadKind Kind)
 {
     // Fixed table: the底座 owns prop footprints so documents never carry asset or collider data.
@@ -1431,7 +1515,8 @@ double AkUGCRpgDoodadBlockingRadius(EAkUGCRpgDoodadKind Kind)
     }
 }
 
-bool AkUGCRpgIsBlockedAt(const FAkUGCRpgDocument& Document, FVector Location, FName* OutObstacle)
+bool AkUGCRpgIsBlockedAt(const FAkUGCRpgDocument& Document, FVector Location, FName* OutObstacle,
+    const TSet<FName>* BrokenDoodads)
 {
     for (const FAkUGCRpgTerrainPatch& Patch : Document.Terrain)
     {
@@ -1446,6 +1531,7 @@ bool AkUGCRpgIsBlockedAt(const FAkUGCRpgDocument& Document, FVector Location, FN
     for (const FAkUGCRpgDoodadDefinition& Doodad : Document.Doodads)
     {
         if (!Doodad.bBlocking) { continue; }
+        if (BrokenDoodads && BrokenDoodads->Contains(Doodad.Id)) { continue; }
         const double Radius = AkUGCRpgDoodadBlockingRadius(Doodad.Kind) * Doodad.Scale;
         if (Radius > 0.0 && FVector::DistSquared2D(Location, Doodad.Location) <= Radius * Radius)
         {
@@ -1470,7 +1556,10 @@ FVector2D AkUGCRpgHeightmapCellCenter(const FAkUGCRpgHeightmap& Map, int32 Colum
 
 bool AkUGCRpgHeightmapContains(const FAkUGCRpgHeightmap& Map, const FVector2D& XY)
 {
+    // An unauthored map is the struct default: 16x16 cells but no heights. It must report no coverage,
+    // otherwise every ground query samples an empty height array and the editor crashes.
     if (Map.Columns <= 0 || Map.Rows <= 0 || Map.CellSize <= 0.0) { return false; }
+    if (Map.Heights.Num() != Map.Columns * Map.Rows) { return false; }
     const double Half = Map.CellSize * 0.5;
     const double MinX = Map.Origin.X - Half;
     const double MinY = Map.Origin.Y - Half;
@@ -1481,7 +1570,8 @@ bool AkUGCRpgHeightmapContains(const FAkUGCRpgHeightmap& Map, const FVector2D& X
 double AkUGCRpgHeightmapHeightAt(const FAkUGCRpgHeightmap& Map, const FVector2D& XY, bool* bOutCovered)
 {
     if (bOutCovered) { *bOutCovered = false; }
-    if (!AkUGCRpgHeightmapContains(Map, XY)) { return 0.0; }
+    // Only a fully authored grid yields coverage; the bare struct default has cells but no heights.
+    if (Map.Heights.Num() != Map.Columns * Map.Rows || !AkUGCRpgHeightmapContains(Map, XY)) { return 0.0; }
     if (bOutCovered) { *bOutCovered = true; }
     // Cell centres sit on the Origin grid, so the sample is a plain bilinear blend of the four nearest heights.
     const double LocalX = FMath::Clamp((XY.X - Map.Origin.X) / Map.CellSize, 0.0, Map.Columns - 1.0);

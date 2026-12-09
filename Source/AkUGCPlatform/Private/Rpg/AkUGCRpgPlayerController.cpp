@@ -59,7 +59,9 @@ void AAkUGCRpgPlayerController::ClickWorld()
     const auto S = Rpg->GetSnapshot();
     const auto* Unit = S.Units.FindByPredicate([&](const auto& U) { return U.Id == Target; });
     const auto* Def = Unit ? Rpg->GetDocument().Units.FindByPredicate([&](const auto& U) { return U.Id == Unit->UnitId; }) : nullptr;
+    const auto* Prop = Def ? nullptr : Rpg->GetDocument().Doodads.FindByPredicate([&](const auto& D) { return D.Id == Target; });
     if (Def && Def->Faction == EAkUGCRpgFaction::Hostile) { Rpg->Attack(Rpg->GetPlayerEntityId(), Target, Error); }
+    else if (Prop) { Rpg->Attack(Rpg->GetPlayerEntityId(), Target, Error); }
     else { Rpg->Interact(Rpg->GetPlayerEntityId(), Target, Error); }
 }
 
@@ -113,6 +115,18 @@ void AAkUGCRpgPlayerController::AttackNearest()
         const auto* D=Rpg->GetDocument().Units.FindByPredicate([&](const auto& Def){return Def.Id==U.UnitId;});
         const double Dist=FVector::DistSquared2D(Hero->Location,U.Location);
         if(U.bAlive&&D&&D->Faction==EAkUGCRpgFaction::Hostile&&Dist<=Best){Best=Dist;Target=U.Id;}
+    }
+    // Nothing hostile in reach: chop the nearest destructible prop instead (wood/ore gathering).
+    if(Target.IsNone())
+    {
+        for(const auto& Prop:Rpg->GetDocument().Doodads)
+        {
+            const double Dist=FVector::DistSquared2D(Hero->Location,Prop.Location);
+            if(Prop.Health<=0||Dist>Best){continue;}
+            const auto* PropState=S.Doodads.FindByPredicate([&](const auto& D){return D.Id==Prop.Id;});
+            if(PropState&&PropState->bDestroyed){continue;}
+            Best=Dist;Target=Prop.Id;
+        }
     }
     if(!Target.IsNone()){RpgAttack(Target.ToString());}
 }
