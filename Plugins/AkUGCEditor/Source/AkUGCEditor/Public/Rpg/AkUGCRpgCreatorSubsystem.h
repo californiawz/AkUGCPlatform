@@ -6,7 +6,7 @@
 UENUM(BlueprintType)
 enum class EAkUGCRpgAuthorElement : uint8
 {
-    Unit, Item, Entity, Region, Variable, Trigger, Ability, Buff, Quest, Terrain, Doodad, Dialog
+    Unit, Item, Entity, Region, Variable, Trigger, Ability, Buff, Quest, Terrain, Doodad, Dialog, Player
 };
 
 /** Authoring state is separate from RPG runtime state. */
@@ -76,6 +76,16 @@ public:
     bool SetActionType(FName TriggerId,int32 Index,EAkUGCRpgActionType Type,FString& Error);
     UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
     bool SetEntityLocation(FName Id,const FVector& Location,FString& Error);
+    /** Adds a lobby slot (war3 player slot): next colour, next team, first slot human and the rest computer. */
+    UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
+    bool AddPlayer(FName& OutId,FString& Error);
+    UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
+    bool SetPlayerTeam(FName Id,int32 Team,FString& Error);
+    UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
+    bool SetPlayerControl(FName Id,EAkUGCRpgPlayerControl Control,FString& Error);
+    /** Sides one unit instance with a player slot; None returns it to its definition faction. */
+    UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
+    bool SetEntityOwner(FName EntityId,FName Owner,FString& Error);
     UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
     bool SetRegionBounds(FName Id,const FVector& Center,const FVector& Extent,FString& Error);
     /** Creates a unit instance or a region already positioned at WorldLocation, snapped to the 50cm map grid.

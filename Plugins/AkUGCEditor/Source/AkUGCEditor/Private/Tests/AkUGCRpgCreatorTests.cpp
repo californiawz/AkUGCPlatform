@@ -466,4 +466,44 @@ bool FAkUGCRpgMapPlacementTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("Payload keeps the template"),Op->TemplateId,Template);
     C->NewExample(E);return true;
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgAuthorPlayerTest,"AkUGC.Editor.RpgCreator.PlayerSlotsAndOwnership",EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgAuthorPlayerTest::RunTest(const FString& Parameters)
+{
+    auto* C=GEditor?GEditor->GetEditorSubsystem<UAkUGCRpgCreatorSubsystem>():nullptr;
+    if(!TestNotNull(TEXT("Creator"),C)){return false;}
+    FString E;FName Id;
+    C->NewExample(E);
+    const FString Before=C->ExportDocumentJson();
+    TestTrue(TEXT("Add slot"),C->AddElement(EAkUGCRpgAuthorElement::Player,Id,E));
+    TestEqual(TEXT("One slot authored"),C->GetDocument().Players.Num(),1);
+    TestEqual(TEXT("First slot is human"),static_cast<uint8>(C->GetDocument().Players[0].Control),static_cast<uint8>(EAkUGCRpgPlayerControl::Human));
+    TestTrue(TEXT("Undo add"),C->Undo());
+    TestEqual(TEXT("Add is exactly one undo step"),C->ExportDocumentJson(),Before);
+    TestTrue(TEXT("Redo add"),C->Redo());
+    TestEqual(TEXT("Redo restores slot"),C->GetDocument().Players.Num(),1);
+    TestTrue(TEXT("Set team"),C->SetPlayerTeam(Id,2,E));
+    TestEqual(TEXT("Team applied"),C->GetDocument().Players[0].Team,2);
+    TestTrue(TEXT("Undo team"),C->Undo());
+    TestEqual(TEXT("Team undo"),C->GetDocument().Players[0].Team,0);
+    TestTrue(TEXT("Redo team"),C->Redo());
+    TestFalse(TEXT("Team out of range rejected"),C->SetPlayerTeam(Id,AkUGCRpgLimits::MaxTeams,E));
+    TestFalse(TEXT("Negative team rejected"),C->SetPlayerTeam(Id,-1,E));
+    TestTrue(TEXT("Set control"),C->SetPlayerControl(Id,EAkUGCRpgPlayerControl::None,E));
+    TestEqual(TEXT("Control applied"),static_cast<uint8>(C->GetDocument().Players[0].Control),static_cast<uint8>(EAkUGCRpgPlayerControl::None));
+    TestTrue(TEXT("Set owner"),C->SetEntityOwner(TEXT("hero"),Id,E));
+    TestEqual(TEXT("Owner applied"),C->GetDocument().Entities[0].Owner,Id);
+    TestTrue(TEXT("Undo owner"),C->Undo());
+    TestTrue(TEXT("Owner cleared by undo"),C->GetDocument().Entities[0].Owner.IsNone());
+    TestFalse(TEXT("Unknown entity rejected"),C->SetEntityOwner(TEXT("no_such_entity"),Id,E));
+    TestTrue(TEXT("Set owner again"),C->SetEntityOwner(TEXT("hero"),Id,E));
+    TestTrue(TEXT("Rename slot"),C->RenameIdentifier(Id,TEXT("slot_a"),E));
+    TestEqual(TEXT("Owner follows slot rename"),C->GetDocument().Entities[0].Owner,FName(TEXT("slot_a")));
+    TestTrue(TEXT("Delete slot"),C->DeleteElement(EAkUGCRpgAuthorElement::Player,TEXT("slot_a"),E));
+    TestTrue(TEXT("Owner cleared on delete"),C->GetDocument().Entities[0].Owner.IsNone());
+    TestEqual(TEXT("Slots empty after delete"),C->GetDocument().Players.Num(),0);
+    TestTrue(TEXT("Document still validates"),C->ApplyDocument(C->GetDocument(),E));
+    C->NewExample(E);
+    return true;
+}
 #endif

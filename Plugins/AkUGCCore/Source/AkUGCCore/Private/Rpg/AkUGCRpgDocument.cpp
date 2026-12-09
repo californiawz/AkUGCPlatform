@@ -53,6 +53,9 @@ namespace AkUGCRpgDocumentPrivate
     const TCHAR* const Events[] = { TEXT("GameStart"), TEXT("Interact"), TEXT("UnitKilled"), TEXT("RegionEnter"), TEXT("Timer"), TEXT("Function"), TEXT("AbilityCast"), TEXT("ItemPickedUp"),
         TEXT("QuestAccepted"), TEXT("QuestCompleted"), TEXT("DoodadDestroyed"), TEXT("DialogButtonClicked") };
     const TCHAR* const ItemKinds[] = { TEXT("Stash"), TEXT("Equipment"), TEXT("Consumable") };
+    const TCHAR* const PlayerColors[] = { TEXT("Red"), TEXT("Blue"), TEXT("Teal"), TEXT("Purple"), TEXT("Yellow"), TEXT("Orange"),
+        TEXT("Green"), TEXT("Pink"), TEXT("Gray"), TEXT("LightBlue"), TEXT("DarkGreen"), TEXT("Brown") };
+    const TCHAR* const PlayerControls[] = { TEXT("Human"), TEXT("Computer"), TEXT("None") };
     const TCHAR* const AbilityTargets[] = { TEXT("Enemy"), TEXT("Ally"), TEXT("Self"), TEXT("NoTarget") };
     const TCHAR* const Operators[] = { TEXT("Equal"), TEXT("NotEqual"), TEXT("Less"), TEXT("GreaterOrEqual"), TEXT("Greater"), TEXT("LessOrEqual") };
     const TCHAR* const Actions[] = { TEXT("SetVariable"), TEXT("AddVariable"), TEXT("GiveItem"), TEXT("Message"),
@@ -529,7 +532,7 @@ namespace AkUGCRpgDocumentPrivate
     {
         if (!Fields(O, { TEXT("schemaVersion"), TEXT("displayName"), TEXT("units"), TEXT("items"),
             TEXT("entities"), TEXT("regions"), TEXT("variables"), TEXT("triggers") }, E, { TEXT("abilities"), TEXT("buffs"), TEXT("quests"),
-            TEXT("dialogs"), TEXT("terrain"), TEXT("doodads"), TEXT("heightmap") })
+            TEXT("dialogs"), TEXT("terrain"), TEXT("doodads"), TEXT("heightmap"), TEXT("players") })
             || !Integer(O, TEXT("schemaVersion"), D.SchemaVersion, E)
             || !String(O, TEXT("displayName"), D.DisplayName, AkUGCRpgLimits::MaxDisplayNameLength, E)) { return false; }
         return Array(O, TEXT("units"), D.Units, AkUGCRpgLimits::MaxUnits,
@@ -580,9 +583,10 @@ namespace AkUGCRpgDocumentPrivate
             && Array(O, TEXT("entities"), D.Entities, AkUGCRpgLimits::MaxEntities,
             [E](const FObject& I, FAkUGCRpgEntityDefinition& V)
             {
-                return Fields(I, { TEXT("id"), TEXT("unitId"), TEXT("location") }, E)
+                return Fields(I, { TEXT("id"), TEXT("unitId"), TEXT("location") }, E, { TEXT("owner") })
                     && Name(I, TEXT("id"), V.Id, E) && Name(I, TEXT("unitId"), V.UnitId, E)
-                    && ReadVector(I, TEXT("location"), V.Location, E);
+                    && ReadVector(I, TEXT("location"), V.Location, E)
+                    && OptionalName(I, TEXT("owner"), V.Owner, E);
             }, E)
             && Array(O, TEXT("regions"), D.Regions, AkUGCRpgLimits::MaxRegions,
             [E](const FObject& I, FAkUGCRpgRegionDefinition& V)
@@ -709,6 +713,26 @@ namespace AkUGCRpgDocumentPrivate
                             Out.bEnabled = Enabled->AsBool();
                             return true;
                         }, E);
+            }, E)
+            && OptionalArray(O, TEXT("players"), D.Players, AkUGCRpgLimits::MaxPlayers,
+            [E](const FObject& I, FAkUGCRpgPlayerDefinition& V)
+            {
+                if (!Fields(I, { TEXT("id"), TEXT("displayName"), TEXT("color"), TEXT("team") }, E,
+                        { TEXT("control"), TEXT("active"), TEXT("handicap"), TEXT("startLocation") })
+                    || !Name(I, TEXT("id"), V.Id, E)
+                    || !String(I, TEXT("displayName"), V.DisplayName, AkUGCRpgLimits::MaxDisplayNameLength, E)
+                    || !Enum(I, TEXT("color"), V.Color, PlayerColors, E)
+                    || !Integer(I, TEXT("team"), V.Team, E)
+                    || (Has(I, TEXT("control")) && !Enum(I, TEXT("control"), V.Control, PlayerControls, E))
+                    || !OptionalNumber(I, TEXT("handicap"), 1.0, V.Handicap, E)
+                    || (Has(I, TEXT("startLocation")) && !ReadVector(I, TEXT("startLocation"), V.StartLocation, E))) { return false; }
+                if (Has(I, TEXT("active")))
+                {
+                    const FValue Active = Field(I, TEXT("active"), EJson::Boolean);
+                    if (!Active.IsValid()) { return Fail(E, TEXT("active must be a boolean.")); }
+                    V.bActive = Active->AsBool();
+                }
+                return true;
             }, E)
             && OptionalArray(O, TEXT("terrain"), D.Terrain, AkUGCRpgLimits::MaxTerrainPatches,
             [E](const FObject& I, FAkUGCRpgTerrainPatch& V)
@@ -871,7 +895,9 @@ namespace AkUGCRpgDocumentPrivate
         WriteArray(O, TEXT("entities"), D.Entities, [](const FAkUGCRpgEntityDefinition& V)
         {
             FObject I = MakeShared<FJsonObject>(); WriteName(I, TEXT("id"), V.Id); WriteName(I, TEXT("unitId"), V.UnitId);
-            I->SetObjectField(TEXT("location"), WriteVector(V.Location)); return I;
+            I->SetObjectField(TEXT("location"), WriteVector(V.Location));
+            if (!V.Owner.IsNone()) { WriteName(I, TEXT("owner"), V.Owner); }
+            return I;
         });
         WriteArray(O, TEXT("regions"), D.Regions, [](const FAkUGCRpgRegionDefinition& V)
         {
@@ -995,6 +1021,21 @@ namespace AkUGCRpgDocumentPrivate
                 return I;
             });
         }
+        if (!D.Players.IsEmpty())
+        {
+            WriteArray(O, TEXT("players"), D.Players, [](const FAkUGCRpgPlayerDefinition& V)
+            {
+                FObject I = MakeShared<FJsonObject>(); WriteName(I, TEXT("id"), V.Id);
+                I->SetStringField(TEXT("displayName"), V.DisplayName);
+                I->SetStringField(TEXT("color"), PlayerColors[static_cast<uint8>(V.Color)]);
+                I->SetNumberField(TEXT("team"), V.Team);
+                if (V.Control != EAkUGCRpgPlayerControl::Human) { I->SetStringField(TEXT("control"), PlayerControls[static_cast<uint8>(V.Control)]); }
+                if (!V.bActive) { I->SetBoolField(TEXT("active"), false); }
+                if (V.Handicap != 1.0) { I->SetNumberField(TEXT("handicap"), V.Handicap); }
+                if (!V.StartLocation.IsZero()) { I->SetObjectField(TEXT("startLocation"), WriteVector(V.StartLocation)); }
+                return I;
+            });
+        }
         if (!D.Terrain.IsEmpty())
         {
             WriteArray(O, TEXT("terrain"), D.Terrain, [](const FAkUGCRpgTerrainPatch& V)
@@ -1085,11 +1126,12 @@ bool FAkUGCRpgDocumentCodec::Validate(const FAkUGCRpgDocument& D, FString* Error
     if (!Text(D.DisplayName, AkUGCRpgLimits::MaxDisplayNameLength, true)) { return Fail(Error, TEXT("Invalid RPG display name.")); }
     if (D.Units.Num() > AkUGCRpgLimits::MaxUnits || D.Items.Num() > AkUGCRpgLimits::MaxItems
         || D.Entities.Num() > AkUGCRpgLimits::MaxEntities || D.Regions.Num() > AkUGCRpgLimits::MaxRegions
-        || D.Variables.Num() > AkUGCRpgLimits::MaxVariables || D.Triggers.Num() > AkUGCRpgLimits::MaxTriggers)
+        || D.Variables.Num() > AkUGCRpgLimits::MaxVariables || D.Triggers.Num() > AkUGCRpgLimits::MaxTriggers
+        || D.Players.Num() > AkUGCRpgLimits::MaxPlayers)
     {
         return Fail(Error, TEXT("RPG document exceeds its array budget."));
     }
-    TSet<FName> AllIds, UnitIds, ItemIds, EntityIds, RegionIds, VariableIds, StashItemIds, CarriedItemIds, DoodadIds;
+    TSet<FName> AllIds, UnitIds, ItemIds, EntityIds, RegionIds, VariableIds, StashItemIds, CarriedItemIds, DoodadIds, PlayerIds;
     /** Element count of every declared array variable; LocalIds/ActiveArraySizes are rebuilt per trigger. */
     TMap<FName, int32> GlobalArraySizes, ActiveArraySizes;
     TSet<FName> LocalIds;
@@ -1132,10 +1174,21 @@ bool FAkUGCRpgDocumentCodec::Validate(const FAkUGCRpgDocument& D, FString* Error
         }
         (bStash ? StashItemIds : CarriedItemIds).Add(I.Id);
     }
+    for (const auto& P : D.Players)
+    {
+        if (!Register(P.Id, &PlayerIds)) { return false; }
+        if (!Text(P.DisplayName, AkUGCRpgLimits::MaxDisplayNameLength, true)
+            || P.Team < 0 || P.Team >= AkUGCRpgLimits::MaxTeams
+            || static_cast<uint8>(P.Color) >= UE_ARRAY_COUNT(PlayerColors)
+            || static_cast<uint8>(P.Control) >= UE_ARRAY_COUNT(PlayerControls)
+            || !FMath::IsFinite(P.Handicap) || P.Handicap < AkUGCRpgLimits::MinHandicap || P.Handicap > AkUGCRpgLimits::MaxHandicap
+            || !Vector(P.StartLocation)) { return Fail(Error, TEXT("Invalid RPG player slot.")); }
+    }
     for (const auto& E : D.Entities)
     {
         if (!Register(E.Id, &EntityIds)) { return false; }
         if (!UnitIds.Contains(E.UnitId) || !Vector(E.Location)) { return Fail(Error, TEXT("RPG entity has invalid unit reference or location.")); }
+        if (!E.Owner.IsNone() && !PlayerIds.Contains(E.Owner)) { return Fail(Error, TEXT("RPG entity owner is not a player slot.")); }
     }
     for (const auto& R : D.Regions)
     {
@@ -1959,6 +2012,23 @@ FAkUGCRpgDocument FAkUGCRpgDocumentCodec::CreateExample()
           Action(EAkUGCRpgActionType::SetVariable, TEXT("quest_state"), 3),
           Action(EAkUGCRpgActionType::Message, nullptr, 0, TEXT("获得守望者信物和一百金币。")) });
     return D;
+}
+
+const FAkUGCRpgPlayerDefinition* AkUGCRpgFindPlayer(const FAkUGCRpgDocument& Document, FName PlayerId)
+{
+    return Document.Players.FindByPredicate([PlayerId](const FAkUGCRpgPlayerDefinition& P) { return P.Id == PlayerId; });
+}
+
+FLinearColor AkUGCRpgPlayerColorValue(EAkUGCRpgPlayerColor Color)
+{
+    // war3 lobby swatches; the底座 owns the palette so documents never carry colours.
+    static const FLinearColor Colors[] = {
+        FLinearColor(0.78f, 0.10f, 0.10f), FLinearColor(0.10f, 0.20f, 0.85f), FLinearColor(0.10f, 0.70f, 0.70f),
+        FLinearColor(0.45f, 0.15f, 0.75f), FLinearColor(0.95f, 0.85f, 0.20f), FLinearColor(0.95f, 0.50f, 0.10f),
+        FLinearColor(0.20f, 0.70f, 0.25f), FLinearColor(0.90f, 0.45f, 0.75f), FLinearColor(0.55f, 0.55f, 0.55f),
+        FLinearColor(0.35f, 0.70f, 0.95f), FLinearColor(0.10f, 0.40f, 0.20f), FLinearColor(0.55f, 0.35f, 0.20f) };
+    const uint8 Index = static_cast<uint8>(Color);
+    return Index < UE_ARRAY_COUNT(Colors) ? Colors[Index] : FLinearColor::White;
 }
 
 const FAkUGCRpgDoodadDefinition* AkUGCRpgFindDoodad(const FAkUGCRpgDocument& Document, FName DoodadId)

@@ -38,6 +38,32 @@ struct AKUGCCORE_API FAkUGCRpgGroundItem
     FVector Location = FVector::ZeroVector;
 };
 
+/** How two units stand to each other: decided by player slots first, then by the definition faction. */
+UENUM(BlueprintType)
+enum class EAkUGCRpgRelation : uint8
+{
+    Allied,
+    Hostile,
+    Neutral
+};
+
+/** Runtime view of one authored player slot; Team and bActive never change during a run. */
+USTRUCT(BlueprintType)
+struct AKUGCCORE_API FAkUGCRpgPlayerState
+{
+    GENERATED_BODY()
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    FName Id;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    int32 Team = 0;
+    /** Closed slots take no part in play: their units fall back to the definition faction. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    bool bActive = true;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    double Handicap = 1.0;
+};
+
 USTRUCT(BlueprintType)
 struct AKUGCCORE_API FAkUGCRpgUnitState
 {
@@ -47,6 +73,9 @@ struct AKUGCCORE_API FAkUGCRpgUnitState
     FName Id;
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
     FName UnitId;
+    /** Owning player slot, or None when the definition faction decides the unit's side. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    FName Owner;
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
     FVector Location = FVector::ZeroVector;
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
@@ -236,6 +265,12 @@ struct AKUGCCORE_API FAkUGCRpgSnapshot
     TMap<FName, int32> Inventory;
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
     TArray<FAkUGCRpgUnitState> Units;
+    /** Lobby slots copied from the document at Load; empty for documents without players. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    TArray<FAkUGCRpgPlayerState> Players;
+    /** Slot the local player drives (first active human), or None when the document has no players. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    FName LocalPlayer;
     /** Oldest to newest, retaining the last MaxMessages messages. */
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
     TArray<FString> Messages;
@@ -347,6 +382,23 @@ public:
      * Presentation-only helper: it never changes state.
      */
     FString DialogMessage(FName DialogId) const;
+    /** Player slot with this ID, or nullptr. */
+    const FAkUGCRpgPlayerState* PlayerState(FName PlayerId) const;
+    /** Slot the local player drives, or None for documents without player slots. */
+    FName GetLocalPlayer() const { return Snapshot.LocalPlayer; }
+    /** Owner of a live or dead unit; None for unknown units and unowned units. */
+    FName GetUnitOwner(FName UnitId) const;
+    /** Re-sides one unit (war3 "change ownership"): the owner must be an authored slot or None. */
+    bool SetUnitOwner(FName UnitId, FName Owner, FString* Error = nullptr);
+    /** True when A treats B as an enemy. Slots decide first; unowned units use their definition faction.
+     * A closed slot (bActive false) behaves like an unowned unit, so disabled slots never ally anyone.
+     */
+    EAkUGCRpgRelation RelationBetween(const FAkUGCRpgUnitState& A, const FAkUGCRpgUnitState& B) const;
+    /** True when A and B are on hostile terms; the usual guard for damage and targeting. */
+    bool IsHostile(const FAkUGCRpgUnitState& A, const FAkUGCRpgUnitState& B) const
+    {
+        return RelationBetween(A, B) == EAkUGCRpgRelation::Hostile;
+    }
 
 private:
     /** Appends one traced action (bounded ring) when tracing is on; never fails and never changes outcomes. */
@@ -390,6 +442,10 @@ private:
     /** Friendly units collect nearby ground items; raises ItemPickedUp per item. */
     bool PickUp(FAkUGCRpgSnapshot& State, FName UnitId, int32& Budget, FString* Error) const;
     EAkUGCRpgFaction FactionOf(const FAkUGCRpgUnitState& Unit) const;
+    /** Health/damage multiplier of the unit's owning active slot, 1.0 for unowned units. */
+    double HandicapOf(const FAkUGCRpgUnitState& Unit) const;
+    /** Effective slot of a unit: its owner when that slot exists and is active, else None. */
+    FName ActiveOwnerOf(const FAkUGCRpgUnitState& Unit) const;
     double SpeedMultiplier(const FAkUGCRpgUnitState& Unit) const;
     double AttackBonus(const FAkUGCRpgUnitState& Unit) const;
     bool IsStunned(const FAkUGCRpgUnitState& Unit) const;

@@ -439,6 +439,26 @@ void SAkUGCRpgCreatorPanel::BuildWorld()
         [SNew(SHorizontalBox)
             +SHorizontalBox::Slot().AutoWidth().Padding(0,0,4,0)[SNew(SBox).WidthOverride(190)[SNew(SAkUGCRpgMapPalette,Subsystem.Get())]]
             +SHorizontalBox::Slot().FillWidth(1.0f)[SNew(SAkUGCRpgMapCanvas,Subsystem.Get())]]];
+    // Lobby slots: teams decide alliances, so the section sits right under the map instead of in a tab.
+    WorldBox->AddSlot().AutoHeight()[AddButton(EAkUGCRpgAuthorElement::Player,TEXT("新增玩家槽位"))];
+    const TCHAR* const ControlNames[]={TEXT("人类"),TEXT("电脑"),TEXT("关闭")};
+    for(const auto& P:D.Players)
+    {
+        const FName Id=P.Id;
+        WorldBox->AddSlot().AutoHeight().Padding(3)[SNew(SBorder)[SNew(SVerticalBox)
+            +SVerticalBox::Slot().AutoHeight()[Identity(EAkUGCRpgAuthorElement::Player,Id)]
+            +SVerticalBox::Slot().AutoHeight()[SNew(SBorder).BorderBackgroundColor(AkUGCRpgPlayerColorValue(P.Color))
+                [SNew(STextBlock).Text(FText::FromString(FString::Printf(TEXT("槽位 · %s · 队伍 %d · %s · 强度 ×%.2f"),
+                    *P.DisplayName,P.Team+1,ControlNames[static_cast<uint8>(P.Control)],P.Handicap)))]]
+            +SVerticalBox::Slot().AutoHeight()[SNew(SHorizontalBox)
+                +SHorizontalBox::Slot().AutoWidth().Padding(2)[SNew(SButton).Text(FText::FromString(TEXT("下一队伍")))
+                    .OnClicked_Lambda([this,Id,P](){FString E;Status=Subsystem->SetPlayerTeam(Id,(P.Team+1)%AkUGCRpgLimits::MaxTeams,E)?TEXT("队伍已更新。"):E;return FReply::Handled();})]
+                +SHorizontalBox::Slot().AutoWidth().Padding(2)[SNew(SButton).Text(FText::FromString(TEXT("切换控制")))
+                    .OnClicked_Lambda([this,Id,P](){FString E;const EAkUGCRpgPlayerControl Next=static_cast<EAkUGCRpgPlayerControl>((static_cast<uint8>(P.Control)+1)%3);
+                        Status=Subsystem->SetPlayerControl(Id,Next,E)?TEXT("控制方已更新；关闭的槽位不参与阵营判定。"):E;return FReply::Handled();})]
+                +SHorizontalBox::Slot().AutoWidth().Padding(2)[SNew(SButton).Text(FText::FromString(TEXT("删除")))
+                    .OnClicked_Lambda([this,Id](){FString E;Status=Subsystem->DeleteElement(EAkUGCRpgAuthorElement::Player,Id,E)?TEXT("已删除玩家槽位，可撤销。"):E;return FReply::Handled();})]]]];
+    }
     WorldBox->AddSlot().AutoHeight()[AddButton(EAkUGCRpgAuthorElement::Entity,TEXT("新增单位实例"))];
     for(const auto& E:D.Entities)
     {
@@ -449,6 +469,14 @@ void SAkUGCRpgCreatorPanel::BuildWorld()
             .BodyContent()[SAssignNew(B,SVerticalBox)]];
         B->AddSlot().AutoHeight()[Identity(EAkUGCRpgAuthorElement::Entity,Id)];
         B->AddSlot().AutoHeight()[Reference(E.UnitId,Ids(D.Units),[this,Id](FName V){Mutate([&](auto& X){for(auto& U:X.Entities){if(U.Id==Id){U.UnitId=V;}}});})];
+        // Ownership decides the unit's side; clearing it falls back to the unit definition's faction.
+        TArray<FName> Owners;Owners.Add(NAME_None);for(const auto& P:D.Players){Owners.Add(P.Id);}
+        TArray<FString> OwnerLabels{TEXT("无归属（按单位阵营）")};for(const auto& P:D.Players){OwnerLabels.Add(P.Id.ToString());}
+        B->AddSlot().AutoHeight()[SNew(SHorizontalBox)
+            +SHorizontalBox::Slot().FillWidth(0.45f)[SNew(STextBlock).Text(FText::FromString(TEXT("归属槽位")))]
+            +SHorizontalBox::Slot().FillWidth(0.55f)[Choice(E.Owner.IsNone()?OwnerLabels[0]:E.Owner.ToString(),OwnerLabels,
+                [this,Id,Owners](int32 Index){if(!Owners.IsValidIndex(Index)){return;}FString E2;
+                    Status=Subsystem->SetEntityOwner(Id,Owners[Index],E2)?TEXT("归属已更新：同队互为友方。"):E2;})]];
         for(int32 Axis=0;Axis<3;++Axis)
         { B->AddSlot().AutoHeight()[NumberField(FString::Printf(TEXT("位置 %c（厘米）"),TEXT('X')+Axis),E.Location[Axis],-100000,100000,[this,Id,Axis](double V){Mutate([&](auto& X){for(auto& U:X.Entities){if(U.Id==Id){U.Location[Axis]=V;}}});})]; }
     }

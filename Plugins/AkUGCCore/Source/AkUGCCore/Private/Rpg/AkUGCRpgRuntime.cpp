@@ -74,6 +74,21 @@ namespace AkUGCRpgRuntimePrivate
         return (A == EAkUGCRpgFaction::Friendly && B == EAkUGCRpgFaction::Hostile) || (A == EAkUGCRpgFaction::Hostile && B == EAkUGCRpgFaction::Friendly);
     }
 
+    /** Slot of an owner, or nullptr when the slot does not exist or is closed. */
+    const FAkUGCRpgPlayerState* ActiveSlot(const TArray<FAkUGCRpgPlayerState>& Players, FName Owner)
+    {
+        if (Owner.IsNone()) { return nullptr; }
+        const auto* Slot = Players.FindByPredicate([Owner](const FAkUGCRpgPlayerState& S) { return S.Id == Owner; });
+        return (Slot && Slot->bActive) ? Slot : nullptr;
+    }
+
+    /** Handicap of an owner's active slot; closed and unknown owners keep 1.0. */
+    double HandicapOfSlot(const TArray<FAkUGCRpgPlayerState>& Players, FName Owner)
+    {
+        const auto* Slot = ActiveSlot(Players, Owner);
+        return Slot ? Slot->Handicap : 1.0;
+    }
+
     TSet<FName> RegionsAt(const FAkUGCRpgDocument& Document, FVector Location)
     {
         TSet<FName> Result;
@@ -173,12 +188,30 @@ bool FAkUGCRpgRuntime::Load(const FAkUGCRpgDocument& InDocument, FString* Error)
         else { Candidate.Variables.Add(V.Id, V.InitialValue); }
     }
     for (const auto& I : InDocument.Items) { Candidate.Inventory.Add(I.Id, 0); }
+    for (const auto& P : InDocument.Players)
+    {
+        FAkUGCRpgPlayerState Slot; Slot.Id = P.Id; Slot.Team = P.Team; Slot.Handicap = P.Handicap;
+        // A closed slot (author closed it, or nobody controls it) never takes part in play.
+        Slot.bActive = P.bActive && P.Control != EAkUGCRpgPlayerControl::None;
+        Candidate.Players.Add(Slot);
+    }
+    for (const auto& P : InDocument.Players)
+    {
+        if (P.Control == EAkUGCRpgPlayerControl::Human && AkUGCRpgRuntimePrivate::ActiveSlot(Candidate.Players, P.Id))
+        { Candidate.LocalPlayer = P.Id; break; }
+    }
+    if (Candidate.LocalPlayer.IsNone())
+    {
+        for (const auto& Slot : Candidate.Players) { if (Slot.bActive) { Candidate.LocalPlayer = Slot.Id; break; } }
+    }
     for (const auto& E : InDocument.Entities)
     {
         const auto* Definition = InDocument.Units.FindByPredicate(
             [&E](const FAkUGCRpgUnitDefinition& U) { return U.Id == E.UnitId; });
-        FAkUGCRpgUnitState U; U.Id = E.Id; U.UnitId = E.UnitId; U.Location = E.Location; U.HomeLocation = E.Location;
-        U.CurrentHealth = Definition->MaxHealth; U.MaximumHealth = Definition->MaxHealth; U.bAlive = true;
+        FAkUGCRpgUnitState U; U.Id = E.Id; U.UnitId = E.UnitId; U.Location = E.Location; U.HomeLocation = E.Location; U.Owner = E.Owner;
+        // Handicap scales authored units' health, so a strong slot literally starts tougher.
+        U.MaximumHealth = Definition->MaxHealth * AkUGCRpgRuntimePrivate::HandicapOfSlot(Candidate.Players, U.Owner);
+        U.CurrentHealth = U.MaximumHealth; U.bAlive = true;
         U.Mana = U.MaximumMana = Definition->MaxMana;
         Candidate.Units.Add(U);
         Candidate.RegionMembership.Add(E.Id, AkUGCRpgRuntimePrivate::RegionsAt(InDocument, E.Location));
@@ -247,6 +280,63 @@ EAkUGCRpgFaction FAkUGCRpgRuntime::FactionOf(const FAkUGCRpgUnitState& U) const
     return Def ? Def->Faction : EAkUGCRpgFaction::Neutral;
 }
 
+const FAkUGCRpgPlayerState* FAkUGCRpgRuntime::PlayerState(FName PlayerId) const
+{
+    if (PlayerId.IsNone()) { return nullptr; }
+    return Snapshot.Players.FindByPredicate([PlayerId](const FAkUGCRpgPlayerState& S) { return S.Id == PlayerId; });
+}
+
+FName FAkUGCRpgRuntime::ActiveOwnerOf(const FAkUGCRpgUnitState& U) const
+{
+    return AkUGCRpgRuntimePrivate::ActiveSlot(Snapshot.Players, U.Owner) ? U.Owner : NAME_None;
+}
+
+double FAkUGCRpgRuntime::HandicapOf(const FAkUGCRpgUnitState& U) const
+{
+    return AkUGCRpgRuntimePrivate::HandicapOfSlot(Snapshot.Players, U.Owner);
+}
+
+FName FAkUGCRpgRuntime::GetUnitOwner(FName UnitId) const
+{
+    const auto* U = Snapshot.Units.FindByPredicate([UnitId](const FAkUGCRpgUnitState& S) { return S.Id == UnitId; });
+    return U ? U->Owner : NAME_None;
+}
+
+bool FAkUGCRpgRuntime::SetUnitOwner(FName UnitId, FName Owner, FString* Error)
+{
+    using namespace AkUGCRpgRuntimePrivate;
+    auto* U = Snapshot.Units.FindByPredicate([UnitId](const FAkUGCRpgUnitState& S) { return S.Id == UnitId; });
+    if (!U) { return Fail(Error, TEXT("RPG ownership change references an unknown unit.")); }
+    if (!Owner.IsNone() && !PlayerState(Owner)) { return Fail(Error, TEXT("RPG ownership must name an authored player slot.")); }
+    U->Owner = Owner;
+    return Succeed(Error);
+}
+
+EAkUGCRpgRelation FAkUGCRpgRuntime::RelationBetween(const FAkUGCRpgUnitState& A, const FAkUGCRpgUnitState& B) const
+{
+    const FName OwnerA = ActiveOwnerOf(A), OwnerB = ActiveOwnerOf(B);
+    const auto* SlotA = PlayerState(OwnerA);
+    const auto* SlotB = PlayerState(OwnerB);
+    if (SlotA && SlotB)
+    {
+        // Two live slots: the team decides, so teammates never fight and other teams always do.
+        return SlotA->Team == SlotB->Team ? EAkUGCRpgRelation::Allied : EAkUGCRpgRelation::Hostile;
+    }
+    if (SlotA || SlotB)
+    {
+        // One owned unit against an authored unowned one: the definition faction still says who it fights.
+        switch (FactionOf(SlotA ? B : A))
+        {
+        case EAkUGCRpgFaction::Hostile: return EAkUGCRpgRelation::Hostile;
+        case EAkUGCRpgFaction::Friendly: return EAkUGCRpgRelation::Allied;
+        default: return EAkUGCRpgRelation::Neutral;
+        }
+    }
+    const EAkUGCRpgFaction SideA = FactionOf(A), SideB = FactionOf(B);
+    if (AkUGCRpgRuntimePrivate::Enemies(SideA, SideB)) { return EAkUGCRpgRelation::Hostile; }
+    return SideA == SideB ? EAkUGCRpgRelation::Allied : EAkUGCRpgRelation::Neutral;
+}
+
 double FAkUGCRpgRuntime::SpeedMultiplier(const FAkUGCRpgUnitState& U) const
 {
     double Result = 1.0;
@@ -277,7 +367,7 @@ void FAkUGCRpgRuntime::RecomputeStats(FAkUGCRpgUnitState& U) const
 {
     const auto* Def = Definition(U.UnitId);
     if (!Def) { return; }
-    double Health = Def->MaxHealth, Mana = Def->MaxMana;
+    double Health = Def->MaxHealth * HandicapOf(U), Mana = Def->MaxMana;
     for (const FName Item : U.Items)
     {
         if (const auto* ItemInfo = ItemDef(Item)) { Health += ItemInfo->HealthBonus; Mana += ItemInfo->ManaBonus; }
@@ -375,7 +465,8 @@ double FAkUGCRpgRuntime::EffectiveAttackDamage(FName UnitId) const
 {
     const auto* U = Snapshot.Units.FindByPredicate([UnitId](const FAkUGCRpgUnitState& S) { return S.Id == UnitId; });
     const auto* Def = U ? Definition(U->UnitId) : nullptr;
-    return Def ? FMath::Max(0.0, Def->AttackDamage + AttackBonus(*U)) : 0.0;
+    // Handicap scales outgoing damage as well as health, so it is a fair strength dial.
+    return Def ? FMath::Max(0.0, (Def->AttackDamage + AttackBonus(*U)) * HandicapOf(*U)) : 0.0;
 }
 
 bool FAkUGCRpgRuntime::IsStunned(const FAkUGCRpgUnitState& U) const
@@ -430,13 +521,13 @@ bool FAkUGCRpgRuntime::TryCast(FAkUGCRpgSnapshot& State, FName CasterId, FName A
     if (Caster->AbilityCooldowns.FindRef(AbilityId) > 0.0) { Reason = TEXT("The ability is on cooldown."); return true; }
     const double ManaCost = bFromItem ? 0.0 : Ability->ManaCost;
     if (Caster->Mana < ManaCost) { Reason = TEXT("Not enough mana."); return true; }
-    const EAkUGCRpgFaction Mine = CasterDef->Faction;
     const double Range2 = Ability->Range * Ability->Range;
     const auto Ratio = [](const FAkUGCRpgUnitState& U) { return U.MaximumHealth > 0.0 ? U.CurrentHealth / U.MaximumHealth : 1.0; };
     const auto HasBuff = [](const FAkUGCRpgUnitState& U, FName Buff) { return U.Buffs.ContainsByPredicate([Buff](const FAkUGCRpgBuffState& B) { return B.BuffId == Buff; }); };
     const auto Suits = [&](const FAkUGCRpgUnitState& U)
     {
-        const bool bRelation = Ability->Target == EAkUGCRpgAbilityTarget::Enemy ? Enemies(Mine, FactionOf(U)) : FactionOf(U) == Mine;
+        const bool bRelation = Ability->Target == EAkUGCRpgAbilityTarget::Enemy
+            ? IsHostile(*Caster, U) : RelationBetween(*Caster, U) == EAkUGCRpgRelation::Allied;
         return U.bAlive && bRelation && FVector::DistSquared2D(Caster->Location, U.Location) <= Range2;
     };
     FName TargetId;
@@ -482,7 +573,8 @@ bool FAkUGCRpgRuntime::TryCast(FAkUGCRpgSnapshot& State, FName CasterId, FName A
     {
         for (const auto& U : State.Units)
         {
-            const bool bRelation = bHostileEffect ? Enemies(Mine, FactionOf(U)) : FactionOf(U) == Mine;
+            const bool bRelation = bHostileEffect
+                ? IsHostile(*Caster, U) : RelationBetween(*Caster, U) == EAkUGCRpgRelation::Allied;
             if (U.bAlive && bRelation && FVector::DistSquared2D(Center, U.Location) <= Ability->Radius * Ability->Radius) { Affected.Add(U.Id); }
         }
     }
@@ -493,7 +585,7 @@ bool FAkUGCRpgRuntime::TryCast(FAkUGCRpgSnapshot& State, FName CasterId, FName A
         const bool bSelfWorth = (Ability->Heal > 0.0 && Ratio(*Caster) < 0.5)
             || (!Ability->Buff.IsNone() && !HasBuff(*Caster, Ability->Buff)
                 && State.Units.ContainsByPredicate([&](const FAkUGCRpgUnitState& U)
-                    { return U.bAlive && Enemies(Mine, FactionOf(U)) && FVector::DistSquared2D(Caster->Location, U.Location) <= CasterDef->AcquireRange * CasterDef->AcquireRange; }));
+                    { return U.bAlive && IsHostile(*Caster, U) && FVector::DistSquared2D(Caster->Location, U.Location) <= CasterDef->AcquireRange * CasterDef->AcquireRange; }));
         if ((Ability->Target == EAkUGCRpgAbilityTarget::NoTarget && Affected.IsEmpty())
             || (Ability->Target == EAkUGCRpgAbilityTarget::Self && !bSelfWorth && !(Ability->Radius > 0.0 && bHostileEffect && !Affected.IsEmpty())))
         {
@@ -534,9 +626,14 @@ bool FAkUGCRpgRuntime::CastAbility(FName Caster, FName Ability, FName Target, FS
 
 bool FAkUGCRpgRuntime::IsFriendly(const FAkUGCRpgUnitState& Unit) const
 {
+    if (!Unit.bAlive) { return false; }
+    // Owned units follow the local player's team; unowned ones keep the authored definition faction.
+    const auto* Local = PlayerState(Snapshot.LocalPlayer);
+    const auto* Slot = AkUGCRpgRuntimePrivate::ActiveSlot(Snapshot.Players, Unit.Owner);
+    if (Local && Slot) { return Slot->Team == Local->Team; }
     const auto* Definition = Document.Units.FindByPredicate(
         [&Unit](const FAkUGCRpgUnitDefinition& U) { return U.Id == Unit.UnitId; });
-    return Unit.bAlive && Definition && Definition->Faction == EAkUGCRpgFaction::Friendly;
+    return Definition && Definition->Faction == EAkUGCRpgFaction::Friendly;
 }
 
 bool FAkUGCRpgRuntime::ResolveOperand(FAkUGCRpgSnapshot& State, const FAkUGCRpgOperand& O, FName Triggering, int64& Out, FString* Error) const
@@ -895,7 +992,9 @@ bool FAkUGCRpgRuntime::RunAction(FAkUGCRpgSnapshot& State, const FAkUGCRpgAction
             U.Location = Region->Center + FVector(State.Random.FRandRange(-Region->Extent.X, Region->Extent.X),
                 State.Random.FRandRange(-Region->Extent.Y, Region->Extent.Y), 0.0);
             U.HomeLocation = U.Location;
-            U.CurrentHealth = U.MaximumHealth = Def->MaxHealth;
+            // Spawned units inherit the triggering unit's slot, so a slot summons its own troops.
+            if (const auto* Summoner = Unit(State, Triggering)) { U.Owner = Summoner->Owner; }
+            U.CurrentHealth = U.MaximumHealth = Def->MaxHealth * AkUGCRpgRuntimePrivate::HandicapOfSlot(State.Players, U.Owner);
             U.Mana = U.MaximumMana = Def->MaxMana;
             U.bAlive = true;
             U.bSpawned = true;
@@ -1652,14 +1751,13 @@ bool FAkUGCRpgRuntime::Simulate(FAkUGCRpgSnapshot& State, double DeltaSeconds, i
         const bool bAttackMoving = U.Order == EAkUGCRpgUnitOrder::Move && U.bAttackMove;
         if ((U.Order == EAkUGCRpgUnitOrder::None || bAttackMoving) && Def->AcquireRange > 0.0)
         {
-            const EAkUGCRpgFaction Mine = Def->Faction;
             double Best = Def->AcquireRange * Def->AcquireRange;
             FName Chosen;
             for (const auto& Other : State.Units)
             {
                 const double D2 = FVector::DistSquared2D(U.Location, Other.Location);
                 // Strict comparison keeps unit order on ties, so acquisition is deterministic.
-                if (Other.bAlive && Enemies(Mine, FactionOf(Other)) && (D2 < Best || (Chosen.IsNone() && D2 == Best))) { Best = D2; Chosen = Other.Id; }
+                if (Other.bAlive && IsHostile(U, Other) && (D2 < Best || (Chosen.IsNone() && D2 == Best))) { Best = D2; Chosen = Other.Id; }
             }
             if (!Chosen.IsNone())
             {
@@ -1710,7 +1808,7 @@ bool FAkUGCRpgRuntime::Simulate(FAkUGCRpgSnapshot& State, double DeltaSeconds, i
             }
             else if (FVector::DistSquared2D(U.Location, Target->Location) <= Def->AttackRange * Def->AttackRange)
             {
-                const double Damage = FMath::Max(0.0, Def->AttackDamage + AttackBonus(U));
+                const double Damage = FMath::Max(0.0, (Def->AttackDamage + AttackBonus(U)) * HandicapOf(U));
                 if (U.AttackCooldownRemaining > 0.0 || Damage <= 0.0) { continue; }
                 U.AttackCooldownRemaining = Def->AttackCooldown;
                 // Kill may create units; U and Target must not be used afterwards.

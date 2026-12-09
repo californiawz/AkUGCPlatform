@@ -8,7 +8,7 @@ namespace AkUGCRpgAuthoringPrivate
         const auto Contains=[Id](const auto& List){return List.ContainsByPredicate([Id](const auto& E){return E.Id==Id;});};
         if(Contains(D.Units)||Contains(D.Items)||Contains(D.Entities)||Contains(D.Regions)||Contains(D.Variables)||Contains(D.Triggers)
             ||Contains(D.Abilities)||Contains(D.Buffs)||Contains(D.Quests)||Contains(D.Terrain)||Contains(D.Doodads)
-            ||Contains(D.Dialogs)){return true;}
+            ||Contains(D.Dialogs)||Contains(D.Players)){return true;}
         for(const auto& Quest:D.Quests)
         {for(const auto& Objective:Quest.Objectives){if(Objective.Id==Id){return true;}}}
         // Dialog button ids share the same global namespace as every other element.
@@ -198,6 +198,15 @@ bool UAkUGCRpgCreatorSubsystem::AddElement(EAkUGCRpgAuthorElement Kind,FName& Ou
         FAkUGCRpgDialogButtonDefinition Button;Button.Id=NewId(D,TEXT("button"));Button.Text=TEXT("确定");
         if(Button.Id.IsNone()){return Fail(Error,TEXT("无法创建对话按钮的标识。"));}
         D.Dialogs.Last().Buttons.Add(Button);break;}
+    case EAkUGCRpgAuthorElement::Player:{
+        // A fresh slot takes the next war3 colour and team, so a new map is playable without more authoring.
+        FAkUGCRpgPlayerDefinition E;Id=NewId(D,TEXT("player"));E.Id=Id;
+        const int32 Index=D.Players.Num();
+        E.DisplayName=FString::Printf(TEXT("玩家 %d"),Index+1);
+        E.Color=static_cast<EAkUGCRpgPlayerColor>(Index%AkUGCRpgLimits::MaxPlayers);
+        E.Team=Index%AkUGCRpgLimits::MaxTeams;
+        E.Control=Index==0?EAkUGCRpgPlayerControl::Human:EAkUGCRpgPlayerControl::Computer;
+        D.Players.Add(E);break;}
     default:return Fail(Error,TEXT("不支持的元素类型。"));
     }
     if(!ApplyDocument(D,Error)){return false;}OutId=Id;return true;
@@ -286,6 +295,11 @@ bool UAkUGCRpgCreatorSubsystem::DeleteElement(EAkUGCRpgAuthorElement Kind,FName 
     case EAkUGCRpgAuthorElement::Terrain:Found=Remove(D.Terrain);break;
     case EAkUGCRpgAuthorElement::Doodad:Found=Remove(D.Doodads);break;
     case EAkUGCRpgAuthorElement::Dialog:Found=Remove(D.Dialogs);break;
+    case EAkUGCRpgAuthorElement::Player:{
+        Found=Remove(D.Players);
+        // Removing a slot only unsides its units; their definition faction takes over again.
+        if(Found){for(auto& E:D.Entities){if(E.Owner==Id){E.Owner=NAME_None;}}}
+        break;}
     default:break;
     }
     if(!Found){return Fail(Error,TEXT("找不到要删除的元素。"));}
@@ -303,7 +317,7 @@ bool UAkUGCRpgCreatorSubsystem::RenameIdentifier(FName Id,FName NewId,FString& E
     auto D=Document;
     const auto Rename=[Id,NewId](auto& List){for(auto& E:List){if(E.Id==Id){E.Id=NewId;}}};
     Rename(D.Units);Rename(D.Items);Rename(D.Entities);Rename(D.Regions);Rename(D.Variables);Rename(D.Triggers);
-    Rename(D.Abilities);Rename(D.Buffs);Rename(D.Quests);Rename(D.Terrain);Rename(D.Doodads);Rename(D.Dialogs);
+    Rename(D.Abilities);Rename(D.Buffs);Rename(D.Quests);Rename(D.Terrain);Rename(D.Doodads);Rename(D.Dialogs);Rename(D.Players);
     for(auto& Dialog:D.Dialogs)
     {
         // Button ids are referenced by SetDialogButtonEnabled and DialogButtonClicked, not by name.
@@ -319,7 +333,7 @@ bool UAkUGCRpgCreatorSubsystem::RenameIdentifier(FName Id,FName NewId,FString& E
             if(Objective.Target==Id){Objective.Target=NewId;}
         }
     }
-    for(auto& E:D.Entities){if(E.UnitId==Id){E.UnitId=NewId;}}
+    for(auto& E:D.Entities){if(E.UnitId==Id){E.UnitId=NewId;}if(E.Owner==Id){E.Owner=NewId;}}
     for(auto& U:D.Units){for(FName& Ability:U.Abilities){if(Ability==Id){Ability=NewId;}}}
     for(auto& A:D.Abilities){if(A.Buff==Id){A.Buff=NewId;}}
     for(auto& U:D.Units){for(auto& Drop:U.Drops){if(Drop.Item==Id){Drop.Item=NewId;}}}
@@ -430,6 +444,47 @@ bool UAkUGCRpgCreatorSubsystem::MoveAction(FName Id,int32 Index,int32 Offset,FSt
     {return AkUGCRpgAuthoringPrivate::Fail(Error,TEXT("动作不能移动到该位置。"));}
     T->Actions.Swap(Index,Index+Offset);return ApplyDocument(D,Error);
 }
+bool UAkUGCRpgCreatorSubsystem::AddPlayer(FName& OutId,FString& Error)
+{
+    return AddElement(EAkUGCRpgAuthorElement::Player,OutId,Error);
+}
+
+bool UAkUGCRpgCreatorSubsystem::SetPlayerTeam(FName Id,int32 Team,FString& Error)
+{
+    using namespace AkUGCRpgAuthoringPrivate;
+    if(!bOpen){return Fail(Error,TEXT("请先加载项目。"));}
+    if(Team<0||Team>=AkUGCRpgLimits::MaxTeams){return Fail(Error,TEXT("队伍编号必须小于最大队伍数。"));}
+    auto D=Document;
+    auto* Slot=D.Players.FindByPredicate([Id](const FAkUGCRpgPlayerDefinition& V){return V.Id==Id;});
+    if(!Slot){return Fail(Error,TEXT("找不到玩家槽位。"));}
+    Slot->Team=Team;
+    if(!ApplyDocument(D,Error)){return false;}return true;
+}
+
+bool UAkUGCRpgCreatorSubsystem::SetPlayerControl(FName Id,EAkUGCRpgPlayerControl Control,FString& Error)
+{
+    using namespace AkUGCRpgAuthoringPrivate;
+    if(!bOpen){return Fail(Error,TEXT("请先加载项目。"));}
+    auto D=Document;
+    auto* Slot=D.Players.FindByPredicate([Id](const FAkUGCRpgPlayerDefinition& V){return V.Id==Id;});
+    if(!Slot){return Fail(Error,TEXT("找不到玩家槽位。"));}
+    Slot->Control=Control;
+    if(!ApplyDocument(D,Error)){return false;}return true;
+}
+
+bool UAkUGCRpgCreatorSubsystem::SetEntityOwner(FName EntityId,FName Owner,FString& Error)
+{
+    using namespace AkUGCRpgAuthoringPrivate;
+    if(!bOpen){return Fail(Error,TEXT("请先加载项目。"));}
+    auto D=Document;
+    auto* Entity=D.Entities.FindByPredicate([EntityId](const FAkUGCRpgEntityDefinition& V){return V.Id==EntityId;});
+    if(!Entity){return Fail(Error,TEXT("找不到单位实例。"));}
+    if(!Owner.IsNone()&&!D.Players.ContainsByPredicate([Owner](const FAkUGCRpgPlayerDefinition& V){return V.Id==Owner;}))
+    {return Fail(Error,TEXT("归属必须是已存在的玩家槽位。"));}
+    Entity->Owner=Owner;
+    if(!ApplyDocument(D,Error)){return false;}return true;
+}
+
 bool UAkUGCRpgCreatorSubsystem::SetEntityLocation(FName Id,const FVector& Location,FString& Error)
 {
     auto D=Document;auto* E=D.Entities.FindByPredicate([Id](const auto& V){return V.Id==Id;});

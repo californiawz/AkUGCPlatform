@@ -61,6 +61,11 @@ namespace AkUGCRpgLimits
     /** Authored modal dialogs (war3 dialogs) and their buttons. */
     inline constexpr int32 MaxDialogs = 16;
     inline constexpr int32 MaxDialogButtons = 8;
+    /** Lobby slots (war3 player slots) and the teams they may sit on. */
+    inline constexpr int32 MaxPlayers = 12;
+    inline constexpr int32 MaxTeams = 4;
+    inline constexpr double MinHandicap = 0.25;
+    inline constexpr double MaxHandicap = 4.0;
     /** Array variables (war3 variable arrays): element count per variable, and per-trigger locals. */
     inline constexpr int32 MaxArraySize = 64;
     inline constexpr int32 MaxLocalsPerTrigger = 8;
@@ -151,6 +156,33 @@ enum class EAkUGCRpgFaction : uint8
     Friendly,
     Hostile,
     Neutral
+};
+
+/** Lobby colour of a player slot; matches war3's twelve colours. Presentation only, never gameplay. */
+UENUM(BlueprintType)
+enum class EAkUGCRpgPlayerColor : uint8
+{
+    Red,
+    Blue,
+    Teal,
+    Purple,
+    Yellow,
+    Orange,
+    Green,
+    Pink,
+    Gray,
+    LightBlue,
+    DarkGreen,
+    Brown
+};
+
+/** Who drives a slot: a human, the computer, or nobody (a closed slot that keeps its colour and team). */
+UENUM(BlueprintType)
+enum class EAkUGCRpgPlayerControl : uint8
+{
+    Human,
+    Computer,
+    None
 };
 
 /** Surface preset of a terrain patch; the底座 picks the material, authors never name assets. */
@@ -591,6 +623,34 @@ struct AKUGCCORE_API FAkUGCRpgDialogDefinition
     TArray<FAkUGCRpgDialogButtonDefinition> Buttons;
 };
 
+/** One lobby slot (war3 player slot). Units are sided by their owner's team, so a slot decides alliances. */
+USTRUCT(BlueprintType)
+struct AKUGCCORE_API FAkUGCRpgPlayerDefinition
+{
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FName Id;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FString DisplayName;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    EAkUGCRpgPlayerColor Color = EAkUGCRpgPlayerColor::Red;
+    /** 0..MaxTeams-1. Slots on the same team are allied; different teams are hostile. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    int32 Team = 0;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    EAkUGCRpgPlayerControl Control = EAkUGCRpgPlayerControl::Human;
+    /** A closed slot keeps its colour and team but takes no part in play, like an empty war3 slot. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    bool bActive = true;
+    /** Health and damage multiplier for owned units, MinHandicap..MaxHandicap. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    double Handicap = 1.0;
+    /** Where the slot starts; authored start-town triggers read it, the runtime itself never moves units here. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FVector StartLocation = FVector::ZeroVector;
+};
+
 USTRUCT(BlueprintType)
 struct AKUGCCORE_API FAkUGCRpgEntityDefinition
 {
@@ -600,6 +660,9 @@ struct AKUGCCORE_API FAkUGCRpgEntityDefinition
     FName Id;
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
     FName UnitId;
+    /** Owning player slot, or None for an unowned unit whose definition faction decides its side. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FName Owner;
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
     FVector Location = FVector::ZeroVector;
 };
@@ -851,6 +914,9 @@ struct AKUGCCORE_API FAkUGCRpgDocument
     /** Optional, written only when non-empty: modal dialogs shown by ShowDialog and answered by the player. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
     TArray<FAkUGCRpgDialogDefinition> Dialogs;
+    /** Optional, written only when non-empty: lobby slots. Entities name one of these in their Owner. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    TArray<FAkUGCRpgPlayerDefinition> Players;
     /** Optional, written only when non-empty: authored height platforms. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
     TArray<FAkUGCRpgTerrainPatch> Terrain;
@@ -871,6 +937,12 @@ AKUGCCORE_API double AkUGCRpgDoodadBlockingRadius(EAkUGCRpgDoodadKind Kind);
  */
 AKUGCCORE_API bool AkUGCRpgIsBlockedAt(const FAkUGCRpgDocument& Document, FVector Location,
     FName* OutObstacle = nullptr, const TSet<FName>* BrokenDoodads = nullptr);
+
+/** Authored player slot with this ID, or nullptr. */
+AKUGCCORE_API const FAkUGCRpgPlayerDefinition* AkUGCRpgFindPlayer(const FAkUGCRpgDocument& Document, FName PlayerId);
+
+/** Presentation colour of a slot colour (team-agnostic, like the war3 lobby swatch). */
+AKUGCCORE_API FLinearColor AkUGCRpgPlayerColorValue(EAkUGCRpgPlayerColor Color);
 
 /** Authored doodad with this ID, or nullptr. */
 AKUGCCORE_API const FAkUGCRpgDoodadDefinition* AkUGCRpgFindDoodad(const FAkUGCRpgDocument& Document, FName DoodadId);
