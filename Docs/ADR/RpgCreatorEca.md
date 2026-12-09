@@ -378,3 +378,29 @@
 - 验证：新增 `AkUGC.Core.Rpg.LobbyMapChoices`（候选表构造、0 座位视为不限、非法项整表拒绝）、`LobbyRoster`（取最小空闲座、关位不再分配、房主座不可移动/不可关闭、房主离开关房、换座换队清 ready）、`LobbyStart`（校验顺序、未 ready 点名、`bForce` 跳过 ready、选小图挤人时整次拒绝、`Launch.Players` 顺序等于座位顺序）、`LobbyCodec`（往返、外来 format/版本/重复 slot/host 未入座/重名被拒）。回归：Build.bat `Result: Succeeded`；Automation RunTests AkUGC **245** 项全部通过（0 失败，基线 241 + 4）；Tools/Tests/verify_rpg_boundary.py 通过。
 - 已知限制：**没有 UMG 界面**——大厅的一切都是 exec 命令 + `UE_LOG`，玩家列表与地图下拉要靠手打 `RpgLobby show`/`RpgLobby maps`；**没有真实多客户端 PIE 端到端验证**（Core 层逐条可断言、UE 侧编译通过，但两客户端进同一个大厅并开局没跑过脚本）；大厅状态不落盘，进程结束即丢（快照只用于网络同步）；地图候选的座位数依赖逐包 `ReadFile`，装了坏包只是不出现在列表里，没有“重新扫描”按钮；`join <名字>` 允许造出文档 `Players` 里不存在的名字，会漏到 `Relay.Configure` 的槽位表（本轮未拦截，靠作者别乱填）；无身份认证与防冒名（座位名是自报的），`close`/`reopen` 之外也没有权限分级；`StartMatchFromLobby` 固定 `bForce=true`，所以“等所有 ready”这条规则在当前 UE 入口里没被真正用上（Core 已经能校验）；没有观战位、没有密码房、没有按地图/延迟筛选的房间列表。
 - 仍未实现（对照 War3 编辑器）：大厅的 UMG 界面（地图列表、玩家列表、槽位/队伍拖拽、开始按钮）；服务器端权威校验与防作弊；观战与回放播放器 UI；动态帧长与远端插值。
+
+## 第二十七轮：大厅面板（地图列表 / 玩家列表 / 槽位与队伍 / 开始按钮）
+
+- 目标：把第二十六轮只有 exec 文本的房间大厅做成**能点的大厅面板**——左边地图列表、右边座位表（槽位/队伍/准备/关位）、底部聊天与开始按钮。规则一条都不重写，仍旧全部来自 Core。
+- 为什么是 Slate 而不是 UMG/WBP：本工程的界面一直是 `DrawHUD` 即时模式的 Canvas 绘制（`AkUGCRpgHUD`），WBP 需要编辑器里生成资产、再在运行时做动态列表绑定与编译产物同步，链路长且无法在自动化测试里验证；`SCompoundWidget` 用代码构建，能随模块一起编译、随 `TSharedPtr` 生命周期释放，最贴近“UE 侧只做接线”的要求。代价是没有设计师可视化编辑，改版式要改 C++（这一点在限制里写明）。
+- 三层分工：
+  1. **Core 规则**（`FAkUGCRpgLobby`，第二十六轮）：不知道界面的存在。
+  2. **Core 视图模型**（本轮新增 `FAkUGCRpgLobbyView` / `FAkUGCRpgLobbyView.h`）：把一份大厅状态翻译成“有哪几行、每行能点哪些动作”，纯逻辑、无 JSON key、无 Slate 依赖，因此可以写断言测试。`FAkUGCRpgLobbyAction{Kind, Op, Arg, bEnabled}` **只带 `Op`/`Arg` 文本，不带中文文案**——文案属于表现层，放进来会让 Core 变成 UI 字符串仓库。
+  3. **UE 面板**（`SAkUGCRpgLobbyPanel`）：只按 `Kind` 映射中文标签、把点击变成 `SubmitLobbyOp(Op, Arg)`。
+- 视图模型的规则要点：
+  - `bFrozen = bStarted || bClosed` 时所有动作 `bEnabled=false`，`Actions` 直接为空——冻结的大厅不该出现任何可按的按钮。
+  - 本人座位才有 `ready 1|0`（按 `bReady` 给 `Ready` 或 `Unready`）、`team T-1`（`T > MinTeams` 才给）、`team T+1`（`T < TeamCount` 才给）。
+  - 未入座的查看者只有在座位空且未关闭时才拿到 `Sit{slot, <n>}`。
+  - 房主对**别人**的行才有 `moveteam "<名字> <T±1>"` 与 `close <slot>`/`reopen <slot>`（对应第二十六轮“客户端只能以自己的身份操作”）。
+  - `StartActions` 固定一条 `Start{start, enabled = bViewerIsHost && bCanStart && !bFrozen}`；`bCanStart` 从 `CanStart()` 直接取，所以“为什么不能开始”与 exec 路径用的是同一句话（`StartHint`）。
+  - `Toolbar`：恒有 `Refresh(show)`；房主有 `Shuffle(!frozen)`；入座者有 `Leave(!started)`；恒有 `Say("say", ...)`（关房后禁用）。
+- 快照加地图列表：第二十六轮刻意把候选表留在本机，结果 guest 的地图列表是空的、面板左侧什么也画不出来。本轮把 `maps[]`（`mapId/mapTitle/mapAuthor/mapVersion/mapSeats/mapHash`）写进快照，`FormatVersion` 升到 **2**，同时新增 `MinReadableFormatVersion = 1`，`Deserialize` 改为 `Version < MinReadableFormatVersion || Version > FormatVersion` 才拒——**v1 快照仍然可读**（`maps` 缺失即空数组），这样旧回放/旧日志里的快照不会变成废纸。`MaxSnapshotBytes` 由 16384 提到 **65536**：128 个候选包 × 每条约 300~400 字节再加座位表，16384 会直接顶到上限。guest 侧仍然只是**只读**（`SelectMap` 对非房主 `bEnabled=false`）。
+- 顺带补的两个 Core/子系统入口：`FAkUGCRpgLobby::GetClosedReason()`（视图模型要显示关房原因）、`UAkUGCRpgNetSubsystem::GetActiveLobby()`（把 `DescribeLobby()` 里“guest 有快照就用 guest 的”那段判断抽成一处，host 与 guest 建同一个视图模型）。
+- guest 怎么知道自己是谁：host 在 `HostAccept` 里给空名 guest 现场发明 `player_%d`，guest 无从得知。本轮加 `GetLocalLobbyName()`：host 返回 `Lobby.GetHost()`，guest 返回 `GuestSeatName`，而 `GuestSeatName` 由新增的 `ClientRpgLobbySeat(Name)` RPC 在入座时由 host 告知。没有这条，guest 面板会把自己那一行显示成“别人的座位”，也拿不到 ready/team 按钮。
+- PC 接线（`AAkUGCRpgPlayerController`）：新增 `RpgLobbyUI [1|0]` exec、`ShowLobbyPanel(bool)`、`HideLobbyPanel()`、`ToggleLobbyPanel()`、`IsLobbyPanelVisible()`、`SubmitLobbyOp(Op, Arg)`。`RpgLobby` 的 open/show/其余动词全部收敛到这几个入口，`SubmitLobbyOp` 复用原来的路由分支（无 Net → 什么都不做；`!HasAuthority()` → `ServerRpgLobbyIntent`；否则要求 `IsHosting()` 再 `HostLobbyIntent`，座位名取 `GetLocalLobbyName()`）。面板自己**不解析 op 语义**，点哪个按钮就提交哪个 `Op/Arg`，所以界面和 exec 命令永远不会各说一套。
+- 显示时机：`RpgLobby open` 成功后自动弹出；guest 收到第一份 `ClientRpgLobbyState` 后自动弹出（第一份快照就是邀请）；`start` 成功后面板自动关闭（帧 0 取代房间）；**F8** 手动开关。显示时 `FInputModeGameAndUI` + `bShowMouseCursor=true`，世界继续跑（War3 大厅也是这样）；关闭时恢复 `FInputModeGameOnly`。`EndPlay` 先摘面板再 `Super::EndPlay`，避免 widget 比喂它的 controller 活得久。
+- 刷新策略：`Tick` 里比较 `Net->GetLobbySnapshot() + 本机座位名` 与上次渲染的 key，变了才重建行**并整树重设文案**——快照是唯一输入，所以 host 和 guest “换帧”的原因完全一样，不需要定时器，也不会因为本地点击而“乐观更新”（点击后立刻按新快照重画，被拒的操作会原样退回）。聊天框、底部按钮在 `Construct` 里只建一次，重建的只有地图行、座位行、聊天行，所以打字不会被刷新打断；聊天草稿存在成员里，发送后清空。
+- 一处工程细节：`AddViewportWidgetContent` 与 `RemoveViewportWidgetContent` 必须拿**同一个 `TSharedRef`**，所以成员里多存一个 `TSharedPtr<SWidget> LobbyWidget`（等于 `LobbyPanel`，但类型是 viewport 认识的那个）；`GEngine/GameViewport` 在 dedicated server 与 `-nullrhi` 自动化下为空，`ShowLobbyPanel(true)` 只记一条 warning 就返回——这也是全量回归能在 headless 下跑完的原因。
+- 验证：新增 5 个 Core 测试——`LobbyViewSeats`（本人座位的 ready/team 上下限、想看别人的 Unready 拿不到、关位不给 Sit）、`LobbyViewMaps`（选中标记、非房主不可选、冻结后全部禁用）、`LobbyViewStart`（`bCanStart=false` 时 hint 带名字序列、房主可开始/guest 不可、开始后无动作）、`LobbyViewChat`（聊天行带上发言人与 `say` 的冻结）、`LobbySnapshotMaps`（`maps[]` 往返、v1 快照仍可读且候选为空、`maps:[7]` 被拒且错误文本含 `not an object`）。回归：Build.bat `Result: Succeeded`（`Saved/Logs/RpgBuild27d.log`），`Automation RunTests AkUGC.Core.Rpg.Lobby` 9/9 通过，`Automation RunTests AkUGC` **250** 项全部通过（0 失败，基线 245 + 5，`Saved/Logs/RpgFull6.log`），`Tools/Tests/verify_rpg_boundary.py` 通过。
+- 已知限制：**没有真实双客户端 PIE 的视觉验收**——面板在 nullrhi 下不会被创建，Core 逐条可断言、UE 侧编译通过，但“两个客户端点同一个按钮看到同一行变化”没有端到端脚本；座位表不支持**拖拽**重排（只能点“队伍±”与房主的“关闭位/打开位”）；没有观战位、密码房、踢人与封禁；地图列表对 guest 只读（guest 不能“申请换图”）；`StartMatchFromLobby` 仍固定 `bForce=true`，所以“全员 ready 才能开始”在 UE 入口里依旧没有真正拦截（Core 已能校验）；`join <名字>` 仍能造出文档里不存在的座位名；聊天没有敏感词过滤、没有历史持久化（只在内存环里）；面板是 C++ 版式，改配色/中文文案要改 `AkUGCRpgLobbyPanel.cpp`。
+- 仍未实现（对照 War3 编辑器）：真实 UMG 大厅（可设计师编辑的版式）；服务器权威校验与防作弊；观战与回放播放器 UI；动态帧长与远端插值。

@@ -124,6 +124,18 @@ public:
     /** Seat table plus map list, in the same words on host and guest, so a bug report reads the same both ways. */
     FString DescribeLobby() const;
     const FAkUGCRpgLobby& GetLobby() const { return Lobby; }
+    /**
+     * The lobby this machine is actually looking at: its own while it hosts, otherwise the last snapshot the host
+     * sent. The panel builds its view model from this one, so host and guest render the same rules.
+     */
+    const FAkUGCRpgLobby& GetActiveLobby() const;
+    /**
+     * The seat name this machine holds in that lobby, None while it holds none. A host knows its own name; a guest
+     * is told its name by the host, because the host is the one that invents it when the guest asks for none.
+     */
+    FName GetLocalLobbyName() const;
+    /** Guest: the seat name the host assigned to this connection. */
+    void GuestLobbySeat(FName Name) { GuestSeatName = Name; }
 
 private:
     UAkUGCRpgWorldSubsystem* Rpg() const;
@@ -162,6 +174,8 @@ private:
     /** Which player name each connected guest occupies in the lobby (before the relay exists). */
     TMap<TWeakObjectPtr<AAkUGCRpgPlayerController>, FName> LobbyPlayers;
     int32 NextLobbyGuestId = 1;
+    /** Guest side: the name the host gave this connection, so a guest can find its own row in the snapshot. */
+    FName GuestSeatName;
     /** Host-side command log of the running match; archived when the room stops. */
     FAkUGCRpgReplayRecorder Recorder;
     FString MapHash;

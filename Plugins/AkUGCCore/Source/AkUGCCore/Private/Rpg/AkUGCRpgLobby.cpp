@@ -25,6 +25,10 @@ namespace
     const TCHAR* const AkUGCRpgLobbyReadyKey = TEXT("ready");
     const TCHAR* const AkUGCRpgLobbySeatClosedKey = TEXT("closed");
     const TCHAR* const AkUGCRpgLobbySeatHostKey = TEXT("host");
+    const TCHAR* const AkUGCRpgLobbyMapsKey = TEXT("maps");
+    const TCHAR* const AkUGCRpgLobbyMapAuthorKey = TEXT("mapAuthor");
+    const TCHAR* const AkUGCRpgLobbyMapVersionKey = TEXT("mapVersion");
+    const TCHAR* const AkUGCRpgLobbyMapSeatsKey = TEXT("mapSeats");
 
     inline bool AkUGCRpgLobbyFail(FString* Error, const FString& Message)
     {
@@ -684,6 +688,21 @@ bool FAkUGCRpgLobby::Serialize(FString& OutJson, FString* Error) const
         SeatValues.Add(MakeShared<FJsonValueObject>(Entry));
     }
     Root->SetArrayField(AkUGCRpgLobbySeatsKey, SeatValues);
+    // The map list travels with the snapshot: a guest renders the host's list, so both machines show the same
+    // titles and seat counts. It is a read-only mirror - only the host ever selects out of it.
+    TArray<TSharedPtr<FJsonValue>> MapValues;
+    for (const FAkUGCRpgMapChoice& Choice : MapChoices)
+    {
+        const TSharedRef<FJsonObject> Entry = MakeShared<FJsonObject>();
+        Entry->SetStringField(AkUGCRpgLobbyMapIdKey, Choice.PackageId.ToString());
+        Entry->SetStringField(AkUGCRpgLobbyMapTitleKey, Choice.Title);
+        Entry->SetStringField(AkUGCRpgLobbyMapAuthorKey, Choice.Author);
+        Entry->SetNumberField(AkUGCRpgLobbyMapVersionKey, Choice.Version);
+        Entry->SetNumberField(AkUGCRpgLobbyMapSeatsKey, Choice.Seats);
+        Entry->SetStringField(AkUGCRpgLobbyMapHashKey, Choice.ContentHash);
+        MapValues.Add(MakeShared<FJsonValueObject>(Entry));
+    }
+    Root->SetArrayField(AkUGCRpgLobbyMapsKey, MapValues);
     OutJson = AkUGCRpgLobbySerializeObject(Root);
     if (OutJson.Len() > AkUGCRpgLobbyLimits::MaxSnapshotBytes)
     {
@@ -713,7 +732,9 @@ bool FAkUGCRpgLobby::Deserialize(const FString& Json, FAkUGCRpgLobby& Out, FStri
         return AkUGCRpgLobbyFail(Error, TEXT("lobby snapshot has an unknown format"));
     }
     int32 Version = 0;
-    if (!Root->TryGetNumberField(AkUGCRpgLobbyVersionKey, Version) || Version != AkUGCRpgLobbyLimits::FormatVersion)
+    if (!Root->TryGetNumberField(AkUGCRpgLobbyVersionKey, Version)
+        || Version < AkUGCRpgLobbyLimits::MinReadableFormatVersion
+        || Version > AkUGCRpgLobbyLimits::FormatVersion)
     {
         return AkUGCRpgLobbyFail(Error, FString::Printf(TEXT("lobby snapshot version %d is not supported"),
             Version));
@@ -817,6 +838,43 @@ bool FAkUGCRpgLobby::Deserialize(const FString& Json, FAkUGCRpgLobby& Out, FStri
     Root->TryGetBoolField(AkUGCRpgLobbyStartedKey, Lobby.bStarted);
     Root->TryGetBoolField(AkUGCRpgLobbyClosedKey, Lobby.bClosed);
     Root->TryGetStringField(AkUGCRpgLobbyClosedReasonKey, Lobby.ClosedReason);
+    // Version 1 snapshots predate the map list, so a missing array is a valid (empty) list, not an error.
+    const TArray<TSharedPtr<FJsonValue>>* MapValues = nullptr;
+    if (Root->TryGetArrayField(AkUGCRpgLobbyMapsKey, MapValues) && MapValues)
+    {
+        if (MapValues->Num() > AkUGCRpgLobbyLimits::MaxMapChoices)
+        {
+            return AkUGCRpgLobbyFail(Error, FString::Printf(TEXT("lobby snapshot lists %d maps, cap is %d"),
+                MapValues->Num(), AkUGCRpgLobbyLimits::MaxMapChoices));
+        }
+        for (const TSharedPtr<FJsonValue>& Value : *MapValues)
+        {
+            // Type-check before touching AsObject(): the engine's AsObject() only logs on a mismatch and hands back
+            // an empty object, which would let a corrupt map list through as "a map with no id".
+            if (!Value.IsValid() || Value->Type != EJson::Object)
+            {
+                return AkUGCRpgLobbyFail(Error, TEXT("lobby snapshot holds a map that is not an object"));
+            }
+            const TSharedPtr<FJsonObject> Entry = Value->AsObject();
+            if (!Entry.IsValid())
+            {
+                return AkUGCRpgLobbyFail(Error, TEXT("lobby snapshot holds a map that is not an object"));
+            }
+            FString MapIdText;
+            FAkUGCRpgMapChoice Choice;
+            if (!Entry->TryGetStringField(AkUGCRpgLobbyMapIdKey, MapIdText) || !FGuid::Parse(MapIdText, Choice.PackageId))
+            {
+                return AkUGCRpgLobbyFail(Error, FString::Printf(TEXT("lobby snapshot map id '%s' is not a guid"),
+                    *MapIdText));
+            }
+            Entry->TryGetStringField(AkUGCRpgLobbyMapTitleKey, Choice.Title);
+            Entry->TryGetStringField(AkUGCRpgLobbyMapAuthorKey, Choice.Author);
+            Entry->TryGetNumberField(AkUGCRpgLobbyMapVersionKey, Choice.Version);
+            Entry->TryGetNumberField(AkUGCRpgLobbyMapSeatsKey, Choice.Seats);
+            Entry->TryGetStringField(AkUGCRpgLobbyMapHashKey, Choice.ContentHash);
+            Lobby.MapChoices.Add(Choice);
+        }
+    }
     Lobby.bOpen = !Lobby.bClosed;
     Out = MoveTemp(Lobby);
     return true;

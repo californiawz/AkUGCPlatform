@@ -4,6 +4,7 @@
 #include "AkUGCRpgPlayerController.generated.h"
 
 class UAkUGCRpgNetSubsystem;
+class SWidget;
 
 UCLASS()
 class AKUGCPLATFORM_API AAkUGCRpgPlayerController : public AAkUGCPlayerController
@@ -46,6 +47,17 @@ public:
      */
     UFUNCTION(Exec)
     void RpgLobby(const FString& Args);
+    /** Exec: RpgLobbyUI [1|0] shows or hides the lobby panel; no argument toggles it. */
+    UFUNCTION(Exec)
+    void RpgLobbyUI(const FString& Args);
+    /** Opens or closes the room panel. Clicks inside it come back through SubmitLobbyOp. */
+    void ShowLobbyPanel(bool bShow);
+    bool IsLobbyPanelVisible() const { return LobbyWidget.IsValid(); }
+    /** Same as ShowLobbyPanel(false), bound to the panel's own close button. */
+    void HideLobbyPanel() { ShowLobbyPanel(false); }
+    void ToggleLobbyPanel() { ShowLobbyPanel(!IsLobbyPanelVisible()); }
+    /** One lobby verb from the panel, routed exactly like the exec form: host applies, guest asks. */
+    void SubmitLobbyOp(const FString& Op, const FString& Arg);
 
     // --- Lockstep transport. The protocol itself lives in AkUGCCore; these calls only carry it over the wire.
     /**
@@ -77,10 +89,17 @@ public:
     /** Guest -> host: one lobby verb, forwarded verbatim; the host decides whether it is allowed. */
     UFUNCTION(Server, Reliable)
     void ServerRpgLobbyIntent(const FString& Op, const FString& Arg);
+    /** Host -> guest: the seat name this connection holds, so the guest can find its own row in the snapshot. */
+    UFUNCTION(Client, Reliable)
+    void ClientRpgLobbySeat(const FString& Name);
     /** Host -> guest: the whole lobby, roster and map list included, so a guest renders the host's truth. */
     UFUNCTION(Client, Reliable)
     void ClientRpgLobbyState(const FString& LobbyJson);
 private:
+    /** The Slate room panel, created on first show and dropped when it closes. */
+    TSharedPtr<class SAkUGCRpgLobbyPanel> LobbyPanel;
+    /** Exactly the widget that was handed to the viewport, so removal is guaranteed to match the add. */
+    TSharedPtr<SWidget> LobbyWidget;
     void UseSlot1() { RpgUseItem(1); }
     void UseSlot2() { RpgUseItem(2); }
     void UseSlot3() { RpgUseItem(3); }

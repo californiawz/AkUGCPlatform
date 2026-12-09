@@ -21,7 +21,12 @@ namespace AkUGCRpgLobbyLimits
 {
     /** Wire marker for a lobby snapshot; a peer that gets anything else stops instead of guessing. */
     inline constexpr const TCHAR* Format = TEXT("akugc.rpg.lobby");
-    inline constexpr int32 FormatVersion = 1;
+    /**
+     * Version 2 adds the host's map list to the snapshot so a guest can render the same list the host sees.
+     * Version 1 snapshots stay readable (they simply carry no map list), which is why the codec checks a range.
+     */
+    inline constexpr int32 FormatVersion = 2;
+    inline constexpr int32 MinReadableFormatVersion = 1;
     /** war3 maps top out at 12 seats; the relay and the session use the same ceiling. */
     inline constexpr int32 MinSeats = 1;
     inline constexpr int32 MaxSeats = AkUGCRpgNetLimits::MaxPlayers;
@@ -31,8 +36,8 @@ namespace AkUGCRpgLobbyLimits
     inline constexpr int32 MaxMapChoices = 128;
     inline constexpr int32 MaxChatCharacters = 200;
     inline constexpr int32 MaxChatLines = 64;
-    /** A snapshot is the seat table plus the chosen map, never the map list, so this bound is generous. */
-    inline constexpr int32 MaxSnapshotBytes = 16384;
+    /** A snapshot is the seat table plus the map list, and a full list of 128 packages is the worst case. */
+    inline constexpr int32 MaxSnapshotBytes = 65536;
 }
 
 /** One row of the host's map list, built from the installed packages and ordered deterministically. */
@@ -107,6 +112,8 @@ public:
     bool IsOpen() const { return bOpen; }
     bool IsClosed() const { return bClosed; }
     bool IsStarted() const { return bStarted; }
+    /** Why the lobby closed, as the panel shows it; empty while the lobby is open. */
+    const FString& GetClosedReason() const { return ClosedReason; }
     void Close(const FString& Reason);
 
     // --- map list (host side). A lobby without a map cannot start, which is war3's rule.
@@ -159,7 +166,7 @@ public:
     /** Host only. `bForce` skips the ready flags, never the map or the host requirement. */
     bool Start(FName Actor, bool bForce, FAkUGCRpgLobbyLaunch& OutLaunch, FString* Error = nullptr);
 
-    // --- wire (host -> guest snapshot; guests render this and never mutate it)
+    // --- wire (host -> guest snapshot: seats, chosen map and the host's map list; guests never mutate it)
     bool Serialize(FString& OutJson, FString* Error = nullptr) const;
     static bool Deserialize(const FString& Json, FAkUGCRpgLobby& Out, FString* Error = nullptr);
 

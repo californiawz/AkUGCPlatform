@@ -16,6 +16,13 @@ public class AkUGCPlatform : ModuleRules
             "AkUGCCore",
             "AkUGCAssetRuntime"
         });
-        PrivateDependencyModuleNames.Add("Json");
+        PrivateDependencyModuleNames.AddRange(new[]
+        {
+            "Json",
+            // The lobby panel is real Slate: the war3 room is a control tree that can be clicked in PIE, not
+            // another immediate-mode block on the HUD canvas.
+            "Slate",
+            "SlateCore"
+        });
     }
 }

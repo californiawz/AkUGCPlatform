@@ -479,6 +479,8 @@ bool UAkUGCRpgNetSubsystem::HostAccept(AAkUGCRpgPlayerController* PC, const FStr
             }
         }
         LobbyPlayers.Add(PC, Name);
+        // The guest has to be able to find its own row: the host invented the name, so the host says it out loud.
+        PC->ClientRpgLobbySeat(Name.ToString());
         UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobby] '%s' joined the lobby"), *Name.ToString());
         BroadcastLobbyState();
         return true;
@@ -885,8 +887,25 @@ void UAkUGCRpgNetSubsystem::BroadcastLobbyState()
 FString UAkUGCRpgNetSubsystem::DescribeLobby() const
 {
     // A guest never owns a lobby: whatever it last received is the whole truth it is allowed to read.
-    const FAkUGCRpgLobby& Source = (!GuestLobby.IsOpen() && !GuestLobby.IsClosed()) ? Lobby : GuestLobby;
+    const FAkUGCRpgLobby& Source = GetActiveLobby();
     return AkUGCRpgNetLobbyText::Describe(Source);
+}
+
+const FAkUGCRpgLobby& UAkUGCRpgNetSubsystem::GetActiveLobby() const
+{
+    // A fresh GuestLobby is neither open nor closed, which is exactly what "I have not received a snapshot yet"
+    // looks like; anything else means the host has answered at least once.
+    const bool bHasGuestSnapshot = GuestLobby.IsOpen() || GuestLobby.IsClosed();
+    return bHasGuestSnapshot ? GuestLobby : Lobby;
+}
+
+FName UAkUGCRpgNetSubsystem::GetLocalLobbyName() const
+{
+    if (Role == EAkUGCRpgRoomRole::Host)
+    {
+        return Lobby.GetHost();
+    }
+    return GuestSeatName;
 }
 
 bool UAkUGCRpgNetSubsystem::ResolveMapChoice(const FString& Arg, FGuid& OutId, FString& OutError) const

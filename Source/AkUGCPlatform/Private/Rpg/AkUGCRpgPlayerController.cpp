@@ -1,7 +1,9 @@
 #include "Rpg/AkUGCRpgPlayerController.h"
 #include "Rpg/AkUGCRpgHUD.h"
+#include "Rpg/AkUGCRpgLobbyPanel.h"
 #include "Rpg/AkUGCRpgNetSubsystem.h"
 #include "Rpg/AkUGCRpgWorldSubsystem.h"
+#include "Engine/GameViewportClient.h"
 #include "Engine/World.h"
 #include "InputCoreTypes.h"
 #include "Misc/CommandLine.h"
@@ -28,6 +30,8 @@ void AAkUGCRpgPlayerController::SetupInputComponent()
     InputComponent->BindKey(EKeys::Zero, IE_Pressed, this, &AAkUGCRpgPlayerController::UseSlot6);
     InputComponent->BindKey(EKeys::F9, IE_Pressed, this, &AAkUGCRpgPlayerController::ToggleQuestLog);
     InputComponent->BindKey(EKeys::F10, IE_Pressed, this, &AAkUGCRpgPlayerController::ToggleDebugView);
+    // F8 is the room key: war3 opened its lobby with a hotkey, not with a console command.
+    InputComponent->BindKey(EKeys::F8, IE_Pressed, this, &AAkUGCRpgPlayerController::ToggleLobbyPanel);
 }
 
 UAkUGCRpgNetSubsystem* AAkUGCRpgPlayerController::Room() const
@@ -52,14 +56,116 @@ void AAkUGCRpgPlayerController::BeginPlay()
     ServerRpgJoin(RequestedSlotName());
 }
 
+namespace
+{
+    /** Console spelling of the panel switch: `1`/`on` shows, `0`/`off` hides, anything else toggles. */
+    bool ParsePanelSwitch(const FString& Value, bool bCurrent)
+    {
+        if (Value.Equals(TEXT("1"), ESearchCase::IgnoreCase) || Value.Equals(TEXT("on"), ESearchCase::IgnoreCase)
+            || Value.Equals(TEXT("show"), ESearchCase::IgnoreCase))
+        {
+            return true;
+        }
+        if (Value.Equals(TEXT("0"), ESearchCase::IgnoreCase) || Value.Equals(TEXT("off"), ESearchCase::IgnoreCase)
+            || Value.Equals(TEXT("hide"), ESearchCase::IgnoreCase))
+        {
+            return false;
+        }
+        return !bCurrent;
+    }
+}
+
 void AAkUGCRpgPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+    // The panel is a widget on the viewport, so it has to go before the controller that feeds it does.
+    ShowLobbyPanel(false);
     // Leaving frees the seat: the relay turns a departed peer into an idling slot instead of a frozen match.
     if (auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr)
     {
         Net->HostDrop(this);
     }
     Super::EndPlay(EndPlayReason);
+}
+
+void AAkUGCRpgPlayerController::ShowLobbyPanel(bool bShow)
+{
+    if (!IsLocalController()) { return; }
+    UWorld* World = GetWorld();
+    UGameViewportClient* Viewport = World ? World->GetGameViewport() : nullptr;
+    if (!Viewport)
+    {
+        // A dedicated server, a headless test run or a closed viewport: no panel exists to show, and saying so
+        // once per request is enough.
+        if (bShow)
+        {
+            UE_LOG(LogTemp, Warning, TEXT("[AkUGCRpgLobby] no game viewport: the lobby panel stays closed"));
+        }
+        return;
+    }
+    if (bShow)
+    {
+        if (!LobbyWidget.IsValid())
+        {
+            if (!LobbyPanel.IsValid())
+            {
+                LobbyPanel = SNew(SAkUGCRpgLobbyPanel)
+                    .Owner(this)
+                    .OnCloseRequested(FSimpleDelegate::CreateUObject(this, &AAkUGCRpgPlayerController::HideLobbyPanel));
+            }
+            LobbyWidget = LobbyPanel;
+            Viewport->AddViewportWidgetContent(LobbyWidget.ToSharedRef(), 20);
+        }
+        // The room is clicked with the mouse but the world keeps ticking underneath it, exactly like war3's lobby.
+        bShowMouseCursor = true;
+        FInputModeGameAndUI Mode;
+        Mode.SetWidgetToFocus(LobbyWidget);
+        Mode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
+        SetInputMode(Mode);
+        return;
+    }
+    if (LobbyWidget.IsValid())
+    {
+        Viewport->RemoveViewportWidgetContent(LobbyWidget.ToSharedRef());
+        LobbyWidget.Reset();
+    }
+    LobbyPanel.Reset();
+    bShowMouseCursor = false;
+    SetInputMode(FInputModeGameOnly());
+}
+
+void AAkUGCRpgPlayerController::RpgLobbyUI(const FString& Args)
+{
+    ShowLobbyPanel(ParsePanelSwitch(Args.TrimStartAndEnd(), IsLobbyPanelVisible()));
+}
+
+void AAkUGCRpgPlayerController::SubmitLobbyOp(const FString& Op, const FString& Arg)
+{
+    if (Op.IsEmpty()) { return; }
+    auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr;
+    if (!Net || !Net->IsActive())
+    {
+        UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobby] %s: no room on this machine"), *Op);
+        return;
+    }
+    if (!HasAuthority())
+    {
+        // A guest owns no lobby: it can only ask, and the answer comes back as a fresh snapshot.
+        ServerRpgLobbyIntent(Op, Arg);
+        return;
+    }
+    if (!Net->IsHosting())
+    {
+        UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobby] %s: this machine is not hosting (RpgLobby open first)"), *Op);
+        return;
+    }
+    FString Message;
+    const bool bApplied = Net->HostLobbyIntent(Op, Arg, Net->GetLocalLobbyName(), Message);
+    UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobby] %s: %s"), *Op, bApplied ? *Message : *FString::Printf(TEXT("refused: %s"), *Message));
+    if (bApplied && Op.Equals(TEXT("start"), ESearchCase::IgnoreCase))
+    {
+        // Frame 0 replaces the room: the host keeps the snapshot in the log, not on the screen.
+        ShowLobbyPanel(false);
+    }
 }
 
 void AAkUGCRpgPlayerController::RpgNet(const FString& Mode)
@@ -103,22 +209,19 @@ void AAkUGCRpgPlayerController::RpgLobby(const FString& Args)
         FString Error;
         const bool bOpened = Net->OpenLobby(Error);
         UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobby] open: %s"), bOpened ? *Net->DescribeLobby() : *Error);
+        if (bOpened)
+        {
+            // Opening a room and then having to type another command to see it would be a step war3 never had.
+            ShowLobbyPanel(true);
+        }
         return;
     }
-    if (!HasAuthority())
+    if (Op.Equals(TEXT("show"), ESearchCase::IgnoreCase))
     {
-        // A guest owns no lobby: it can only ask, and the answer comes back as a fresh snapshot.
-        ServerRpgLobbyIntent(Op, Arg);
+        ShowLobbyPanel(true);
         return;
     }
-    if (!Net->IsHosting())
-    {
-        UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobby] %s: this machine is not hosting (RpgLobby open first)"), *Op);
-        return;
-    }
-    FString Message;
-    const bool bApplied = Net->HostLobbyIntent(Op, Arg, Net->GetLobby().GetHost(), Message);
-    UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobby] %s: %s"), *Op, bApplied ? *Message : *FString::Printf(TEXT("refused: %s"), *Message));
+    SubmitLobbyOp(Op, Arg);
 }
 
 FString AAkUGCRpgPlayerController::RequestedSlotName()
@@ -184,6 +287,16 @@ void AAkUGCRpgPlayerController::ClientRpgLobbyState_Implementation(const FString
     if (auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr)
     {
         Net->GuestLobbyState(LobbyJson);
+    }
+    // The first snapshot is the guest's invitation: from then on it watches the host's room like a native one.
+    ShowLobbyPanel(true);
+}
+
+void AAkUGCRpgPlayerController::ClientRpgLobbySeat_Implementation(const FString& Name)
+{
+    if (auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr)
+    {
+        Net->GuestLobbySeat(FName(*Name));
     }
 }
 
