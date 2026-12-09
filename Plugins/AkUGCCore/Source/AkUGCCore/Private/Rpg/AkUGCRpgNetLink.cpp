@@ -134,3 +134,40 @@ bool FAkUGCRpgRejoinBuffer::AddFrame(const FAkUGCRpgRoomFrame& Frame, FString* O
     Frames.Add(Frame);
     return true;
 }
+
+bool AkUGCRpgBuildRejoinPlan(const FAkUGCRpgReplay& Recorded, int32 UpToFrame, FAkUGCRpgRejoinBuffer& OutPlan,
+    FString* Error)
+{
+    OutPlan.Begin(0);
+    if (Recorded.Frames.Num() == 0)
+    {
+        if (Error)
+        {
+            *Error = TEXT("nothing has been recorded yet");
+        }
+        return false;
+    }
+    const int32 LastAvailable = Recorded.Frames.Last().Frame;
+    const int32 Target = UpToFrame < 0 ? LastAvailable : FMath::Min(UpToFrame, LastAvailable);
+    if (Target + 1 > AkUGCRpgLinkLimits::MaxRejoinFrames)
+    {
+        if (Error)
+        {
+            *Error = FString::Printf(TEXT("rejoin needs %d frames, the limit is %d (use a state snapshot)"),
+                Target + 1, AkUGCRpgLinkLimits::MaxRejoinFrames);
+        }
+        return false;
+    }
+    for (const FAkUGCRpgRoomFrame& Frame : Recorded.Frames)
+    {
+        if (Frame.Frame > Target)
+        {
+            break;
+        }
+        if (!OutPlan.AddFrame(Frame, Error))
+        {
+            return false;
+        }
+    }
+    return true;
+}

@@ -134,6 +134,15 @@ public:
      * Answering is bounded (MaxPerResend) because a peer that is far behind needs a timeout, not a history lesson.
      */
     bool HostResendFrames(AAkUGCRpgPlayerController* PC, int32 From, int32 To, FString& OutMessage);
+    /**
+     * Host: puts a connection back in the seat it lost and sends it the recorded replay, so the guest replays the
+     * match from frame 0 and ends up exactly where the room is. Deterministic lockstep makes that a command log
+     * instead of a state snapshot.
+     */
+    bool HostRejoin(AAkUGCRpgPlayerController* PC, FName Player, FString& OutMessage);
+    /** Guest: replay the host's recording, then continue live from the frontier. */
+    void GuestRejoin(int32 Slot, FName PlayerId, const TArray<FName>& RoomPlayers, const FString& DocumentJson,
+        const FString& MapHash, const TArray<FString>& Frames);
     /** Frames the host still holds for resending; 0 on a guest. */
     UFUNCTION(BlueprintPure, Category = "UGC|RPG|Net")
     int32 GetHistoricFrames() const { return History.Num(); }
@@ -203,6 +212,7 @@ private:
     bool bLobbyProbeStarted = false;
     bool bLobbyProbeFrameLogged = false;
     bool bLobbyProbeInterpLogged = false;
+    bool bLobbyProbeRejoinSent = false;
     /** Last interpolation state the probe reported, so only real transitions are logged. */
     int32 LastProbeInterpState = -1;
     FAkUGCRpgNetFaultInjector FaultInjector;
@@ -219,6 +229,8 @@ private:
     FRandomStream TransportRandom;
     /** Deterministic every-Nth-frame loss for acceptance runs; 0 disables it. */
     int32 TransportDropEvery = 0;
+    /** Stop dropping after this many frames; 0 means "never stop". */
+    int32 TransportDropLimit = 0;
     int32 TransportSeen = 0;
     int32 TransportDropped = 0;
     int32 ResentFrames = 0;

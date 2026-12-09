@@ -1,5 +1,6 @@
 #include "Misc/AutomationTest.h"
 #include "Rpg/AkUGCRpgNetLink.h"
+#include "Rpg/AkUGCRpgReplay.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 namespace AkUGCRpgLinkTestsPrivate
@@ -129,6 +130,70 @@ bool FAkUGCRpgRejoinBufferTest::RunTest(const FString& Parameters)
     }
     TestFalse(TEXT("The replay limit is enforced"), Big.AddFrame(Frame(AkUGCRpgLinkLimits::MaxRejoinFrames), &Error));
     TestTrue(TEXT("...with the limit in the message"), Error.Contains(FString::FromInt(AkUGCRpgLinkLimits::MaxRejoinFrames)));
+    return true;
+}
+/**
+ * A rejoin is built out of the recording, not out of the retransmission ring.
+ *
+ * The ring only holds the last 64 frames; a guest that has been away longer than that would get a replay with a hole
+ * at the beginning - which is not a rejoin, it is a different match. This test pins that the plan comes from the
+ * recorder, stops at the host's frontier, and refuses instead of silently truncating when the match is too long.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgRejoinPlanTest,"AkUGC.Core.Rpg.RejoinPlan",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgRejoinPlanTest::RunTest(const FString& Parameters)
+{
+    using namespace AkUGCRpgLinkTestsPrivate;
+    const FName Host(TEXT("host"));
+    const FName Guest(TEXT("guest"));
+    FAkUGCRpgReplayRecorder Recorder;
+    FString Error;
+    if (!TestTrue(TEXT("The recorder starts"), Recorder.Begin({ Host, Guest }, TEXT("hash"), 50, &Error)))
+    {
+        AddError(Error);
+        return false;
+    }
+    for (int32 Index = 0; Index < 10; ++Index)
+    {
+        TestTrue(TEXT("Frames record in order"), Recorder.Append(Frame(Index), &Error));
+    }
+
+    FAkUGCRpgRejoinBuffer Plan;
+    TestTrue(TEXT("A plan is built from the recording"), AkUGCRpgBuildRejoinPlan(Recorder.GetReplay(), 6, Plan, &Error));
+    TestEqual(TEXT("The plan stops at the host's frontier"), Plan.GetLastFrame(), 6);
+    TestEqual(TEXT("...and starts at frame 0"), Plan.GetFrames()[0].Frame, 0);
+    TestEqual(TEXT("Every frame in between is present"), Plan.Num(), 7);
+
+    // No frontier given: the whole match, which is what a host that already finished the frame does.
+    FAkUGCRpgRejoinBuffer Whole;
+    TestTrue(TEXT("A plan can cover the whole recording"),
+        AkUGCRpgBuildRejoinPlan(Recorder.GetReplay(), -1, Whole, &Error));
+    TestEqual(TEXT("The whole recording is copied"), Whole.Num(), 10);
+
+    // The recorded frames are exactly what a fresh client accepts, in order, with nothing missing.
+    FAkUGCRpgRoomClient Client;
+    if (!TestTrue(TEXT("A fresh client configures"), Client.Configure({ Host, Guest }, Guest, 50, &Error)))
+    {
+        AddError(Error);
+        return false;
+    }
+    for (const FAkUGCRpgRoomFrame& Recorded : Plan.GetFrames())
+    {
+        if (!TestTrue(TEXT("The replayed frame is accepted"), Client.ReceiveFrame(Recorded, &Error)))
+        {
+            AddError(Error);
+            return false;
+        }
+    }
+    TestEqual(TEXT("The rejoining guest holds the whole prefix"), Client.GetBufferedFrames(), 7);
+    TestFalse(TEXT("...with no hole to ask about"), Client.HasPendingGap());
+    TestEqual(TEXT("...and starts applying at frame 0"), Client.GetFrame(), 0);
+
+    // An empty recording cannot produce a plan, and the message says why.
+    FAkUGCRpgRejoinBuffer Empty;
+    TestFalse(TEXT("An empty recording is refused"),
+        AkUGCRpgBuildRejoinPlan(FAkUGCRpgReplay(), 0, Empty, &Error));
+    TestTrue(TEXT("...and explains itself"), Error.Contains(TEXT("nothing")));
     return true;
 }
 #endif

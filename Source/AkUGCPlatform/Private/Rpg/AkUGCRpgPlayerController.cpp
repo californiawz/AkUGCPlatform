@@ -287,6 +287,46 @@ void AAkUGCRpgPlayerController::ServerRpgFrameRequest_Implementation(int32 From,
     }
 }
 
+void AAkUGCRpgPlayerController::ServerRpgRejoin_Implementation(const FString& RequestedSlot)
+{
+    auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr;
+    if (!Net)
+    {
+        return;
+    }
+    // In the lobby the answer is the ordinary join; a rejoin only means something once frames are running.
+    if (Net->IsLobbyPhase())
+    {
+        ServerRpgJoin(RequestedSlot);
+        return;
+    }
+    FName SeatName = Net->GetLobbyPlayerName(this);
+    if (SeatName.IsNone() && !RequestedSlot.IsEmpty())
+    {
+        SeatName = FName(*RequestedSlot);
+    }
+    FString Message;
+    const bool bOk = Net->HostRejoin(this, SeatName, Message);
+    UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobby] rejoin '%s': %s"), *SeatName.ToString(),
+        bOk ? *Message : *FString::Printf(TEXT("refused: %s"), *Message));
+}
+
+void AAkUGCRpgPlayerController::ClientRpgRejoin_Implementation(int32 Slot, const FString& PlayerId,
+    const TArray<FString>& RoomPlayers, const FString& DocumentJson, const FString& MapHash,
+    const TArray<FString>& Frames)
+{
+    if (auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr)
+    {
+        TArray<FName> Players;
+        Players.Reserve(RoomPlayers.Num());
+        for (const FString& RoomPlayer : RoomPlayers)
+        {
+            Players.Add(FName(*RoomPlayer));
+        }
+        Net->GuestRejoin(Slot, FName(*PlayerId), Players, DocumentJson, MapHash, Frames);
+    }
+}
+
 void AAkUGCRpgPlayerController::ClientRpgFrame_Implementation(const FString& FrameJson)
 {
     if (auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr) { Net->GuestReceiveFrame(FrameJson); }

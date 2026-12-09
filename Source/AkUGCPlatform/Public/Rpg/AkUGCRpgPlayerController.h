@@ -83,6 +83,13 @@ public:
     /** Guest -> host: "I am missing frames From..To, please send them again" (the hole is the guest's knowledge). */
     UFUNCTION(Server, Reliable)
     void ServerRpgFrameRequest(int32 From, int32 To);
+    /** Guest -> host: "put me back in the seat I was kicked from" (the host answers with the recorded replay). */
+    UFUNCTION(Server, Reliable)
+    void ServerRpgRejoin(const FString& RequestedSlot);
+    /** Host -> guest: the recorded frames from 0 to the host's frontier, so the guest can catch up by replaying. */
+    UFUNCTION(Client, Reliable)
+    void ClientRpgRejoin(int32 Slot, const FString& PlayerId, const TArray<FString>& RoomPlayers,
+        const FString& DocumentJson, const FString& MapHash, const TArray<FString>& Frames);
     /** Host -> guest: the match has already diverged; stop pretending the two worlds still agree. */
     UFUNCTION(Client, Reliable)
     void ClientRpgDesync(const FString& Detail);

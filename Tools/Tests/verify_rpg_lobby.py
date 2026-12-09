@@ -158,9 +158,13 @@ def verify(args):
         fault_args = []
         if args.transport_drop:
             fault_args += [f"-RpgNetFrameDrop={args.framerop}", f"-RpgNetFrameDropEvery={args.frame_drop_every}"]
-        if args.waiting:
+        if args.waiting or args.rejoin:
             # Every frame is lost: the guest can never apply one, so it must say so and the host must time it out.
             fault_args += ["-RpgNetFrameDropEvery=1"]
+        if args.rejoin:
+            # ...but only for a burst: once the guest is kicked the wire recovers, so the rejoin has something to
+            # rejoin into. In the waiting run the loss never stops, because that run is about the kick itself.
+            fault_args += [f"-RpgNetFrameDropLimit={args.drop_limit}"]
         if args.fault:
             fault_args += [f"-RpgNetDrop={args.drop}", f"-RpgNetStall={args.stall}",
                            f"-RpgNetStallAt={args.stall_at}"]
@@ -175,7 +179,7 @@ def verify(args):
         host.wait_for(f"{PROBE} role=host frame=", 180)
         # The guest now simulates too: it loads the host's document, applies the host's frames and reports a hash
         # per frame, so its own frame counter has to move.
-        if not args.waiting:
+        if not (args.waiting or args.rejoin):
             # In the waiting scenario the guest is *supposed* to never apply a frame; asking for one would just
             # burn the timeout and hide the state the run is about.
             guest.wait_for(f"{PROBE} role=guest frame=", 240)
@@ -183,6 +187,11 @@ def verify(args):
             # Loss plus retransmission is a sequence, not a snapshot: wait for the hole, then for the room to close it.
             guest.wait_for("frame dropped in transit", 120)
             guest.wait_for("RECOVERED frame", 120)
+            time.sleep(1.0)
+        if args.rejoin:
+            # Kicked, then re-admitted from the recording: both halves are evidence, in that order.
+            guest.wait_for("role=guest link=3", 180)
+            guest.wait_for("[AkUGCRpgNet] REJOINED frame=", 180)
             time.sleep(1.0)
         if args.waiting:
             # Waiting is a state, not an event: wait for the guest to admit it, then for the host to close it.
@@ -214,7 +223,7 @@ def verify(args):
             checks.append({"check": name, "passed": bool(ok), "detail": detail})
 
         # A waiting/kicked guest has no frames to talk about, so the healthy-guest checks are not applicable there.
-        healthy = not args.waiting
+        healthy = not args.waiting and not args.rejoin
         check("host_sees_itself", host_self == "host", f"self={host_self}")
         check("guest_knows_its_seat_name", guest_self == "guest", f"self={guest_self}")
         both_opened = (re.search(r"\[AkUGCRpgLobbyProbe\] role=host panel=1", host_text) is not None
@@ -309,6 +318,16 @@ def verify(args):
                   f"gaps={last_gaps} stalls={last_stalls}")
             check("fault_run_logged_the_armed_switch", f"faultdrop={args.drop:.1f}%" in guest_text,
                   f"faultdrop={args.drop:.1f}%")
+        if args.rejoin:
+            rejoin_frame = re.search(r"\[AkUGCRpgNet\] REJOINED frame=(\d+) replayed=(\d+) of (\d+)", guest_text)
+            check("guest_was_kicked_first", "KICKED:" in guest_text, tail(guest_text, 3))
+            check("guest_rejoined_from_the_recording", rejoin_frame is not None,
+                  rejoin_frame.group(0) if rejoin_frame else "no REJOINED line")
+            check("rejoined_guest_replayed_a_real_prefix",
+                  rejoin_frame is not None and int(rejoin_frame.group(2)) > 0,
+                  f"replayed={rejoin_frame.group(2)}" if rejoin_frame else "")
+            check("rejoined_guest_is_live_again", "role=guest link=2" in guest_text,
+                  tail(guest_text, 3))
         if args.waiting:
             links = [int(value) for value in re.findall(r"role=guest link=(\d)", guest_text)]
             waiting_reason = re.search(r"role=guest link=2 reason=(.*?) waiting=", guest_text)
@@ -344,6 +363,7 @@ def verify(args):
             "frame_drop": args.framerop if args.transport_drop else 0.0,
             "transport_drop": bool(args.transport_drop),
             "waiting": bool(args.waiting),
+            "rejoin": bool(args.rejoin),
             "duration_seconds": round(time.monotonic() - started, 1),
             "host_snapshot": host_sig,
             "guest_snapshot": guest_sig,
@@ -386,6 +406,10 @@ def main():
                         help="random percent of frame loss for --transport-drop")
     parser.add_argument("--frame-drop-every", type=int, default=5,
                         help="also drop every Nth committed frame, so the hole is guaranteed")
+    parser.add_argument("--rejoin", action="store_true",
+                        help="kick the guest by losing frames, then re-admit it from the recorded replay")
+    parser.add_argument("--drop-limit", type=int, default=6,
+                        help="how many frames the every-Nth loss affects before it stops")
     parser.add_argument("--waiting", action="store_true",
                         help="lose every frame so the guest must report Waiting and the host must kick it")
     args = parser.parse_args()

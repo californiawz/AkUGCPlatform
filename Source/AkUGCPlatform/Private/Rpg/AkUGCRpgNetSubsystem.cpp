@@ -729,6 +729,12 @@ void UAkUGCRpgNetSubsystem::GuestReceiveFrame(const FString& FrameJson)
             TransportDropPercent = FMath::Clamp(FCString::Atod(*Value), 0.0, 100.0);
             TransportRandom.Initialize(20260134);
         }
+        FString LimitValue;
+        if (FParse::Value(FCommandLine::Get(), TEXT("RpgNetFrameDropLimit="), LimitValue))
+        {
+            // A finite burst: the guest gets kicked, then the wire recovers and a rejoin has something to rejoin into.
+            TransportDropLimit = FMath::Max(0, FCString::Atoi(*LimitValue));
+        }
         if (FParse::Value(FCommandLine::Get(), TEXT("RpgNetFrameDropEvery="), EveryValue))
         {
             // Deterministic loss: every Nth frame, so an acceptance run knows exactly when the hole appears instead
@@ -749,6 +755,14 @@ void UAkUGCRpgNetSubsystem::GuestReceiveFrame(const FString& FrameJson)
         // The wire really lost it: nothing is buffered, and the room will notice the hole on its own.
         ++TransportDropped;
         NoteStatus(FString::Printf(TEXT("frame dropped in transit (%d so far)"), TransportDropped));
+        if (TransportDropLimit > 0 && TransportDropped >= TransportDropLimit)
+        {
+            // The burst is over: stop dropping so the room (and any rejoin) can run normally again.
+            TransportDropPercent = 0.0;
+            TransportDropEvery = 0;
+            UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNetFault] transport drop limit reached after %d frames"),
+                TransportDropped);
+        }
         return;
     }
     FString Error;
@@ -756,6 +770,118 @@ void UAkUGCRpgNetSubsystem::GuestReceiveFrame(const FString& FrameJson)
     {
         NoteStatus(FString::Printf(TEXT("frame rejected: %s"), *Error));
     }
+}
+
+bool UAkUGCRpgNetSubsystem::HostRejoin(AAkUGCRpgPlayerController* PC, FName Player, FString& OutMessage)
+{
+    if (Role != EAkUGCRpgRoomRole::Host || !PC || Player.IsNone())
+    {
+        OutMessage = TEXT("only the host re-admits a player");
+        return false;
+    }
+    FAkUGCRpgRoomSlot Slot;
+    FString Error;
+    const int32 ConnectionId = ConnectionIdFor(PC);
+    // A kicked peer is still known to the relay under the same connection id (it was dropped from pacing, not
+    // disconnected), and Reconnect is written for a *fresh* connection reclaiming a seat. Release the old entry
+    // first so the seat can be reclaimed under the connection that is actually talking to us.
+    FAkUGCRpgRoomSlot Holding;
+    if (Relay.FindSlot(ConnectionId, Holding))
+    {
+        Relay.Leave(ConnectionId, &Error);
+    }
+    if (!Relay.Reconnect(ConnectionId, Player, Slot, &Error))
+    {
+        OutMessage = Error;
+        return false;
+    }
+    // The replay comes from the recorder, not from the 64-frame retransmission ring: a guest that has been away
+    // longer than that would otherwise get a replay with a hole at the start, which is a different match.
+    FAkUGCRpgRejoinBuffer Plan;
+    if (!AkUGCRpgBuildRejoinPlan(Recorder.GetReplay(), Recorder.GetFrameCount() - 1, Plan, &Error))
+    {
+        OutMessage = Error;
+        return false;
+    }
+    TArray<FString> FrameJsons;
+    FrameJsons.Reserve(Plan.Num());
+    for (const FAkUGCRpgRoomFrame& Frame : Plan.GetFrames())
+    {
+        FString Json;
+        if (FAkUGCRpgRoomFrame::Serialize(Frame, Json, &Error))
+        {
+            FrameJsons.Add(Json);
+        }
+    }
+    FString DocumentJson;
+    auto* RpgSubsystem = Rpg();
+    if (RpgSubsystem)
+    {
+        FAkUGCRpgDocumentCodec::ToJson(RpgSubsystem->GetDocument(), DocumentJson, &Error);
+    }
+    TArray<FString> RoomPlayers;
+    for (const FName& RoomPlayer : Relay.GetSession().GetPlayers())
+    {
+        RoomPlayers.Add(RoomPlayer.ToString());
+    }
+    PC->ClientRpgRejoin(Slot.Slot, Slot.Player.ToString(), RoomPlayers, DocumentJson, MapHash, FrameJsons);
+    OutMessage = FString::Printf(TEXT("re-admitted at frame %d with %d recorded frame(s)"), Plan.GetLastFrame() + 1,
+        FrameJsons.Num());
+    UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] %s"), *OutMessage);
+    return true;
+}
+
+void UAkUGCRpgNetSubsystem::GuestRejoin(int32 Slot, FName PlayerId, const TArray<FName>& RoomPlayers,
+    const FString& DocumentJson, const FString& MapHash0, const TArray<FString>& Frames)
+{
+    auto* RpgSubsystem = Rpg();
+    if (!RpgSubsystem)
+    {
+        return;
+    }
+    RpgSubsystem->SetClientSimulation(true);
+    RpgSubsystem->SetExternalClock(true);
+    FString Error;
+    if (!DocumentJson.IsEmpty()
+        && !(RpgSubsystem->LoadProjectJson(DocumentJson, Error) && RpgSubsystem->StartProject(Error)))
+    {
+        NoteStatus(FString::Printf(TEXT("rejoin refused by the local document: %s"), *Error));
+        return;
+    }
+    FString LocalMapHash;
+    if (!DocumentJson.IsEmpty())
+    {
+        ComputeMapHash(DocumentJson, LocalMapHash);
+    }
+    if (!StartGuest(PlayerId, RoomPlayers, LocalMapHash, MapHash0, Error))
+    {
+        NoteStatus(FString::Printf(TEXT("cannot rejoin: %s"), *Error));
+        return;
+    }
+    // Replay the recording: every committed frame from 0, applied in order, exactly like a guest that had been there.
+    TArray<FAkUGCRpgRoomApplyReport> Reports;
+    int32 Applied = 0;
+    for (const FString& FrameJson : Frames)
+    {
+        if (!Client.ReceiveFrameJson(FrameJson, &Error))
+        {
+            NoteStatus(FString::Printf(TEXT("rejoin replay stopped at %d: %s"), Applied, *Error));
+            break;
+        }
+        if (!Client.ApplyReady(RpgSubsystem->GetRuntimeMutable(), Reports, &Error))
+        {
+            NoteStatus(FString::Printf(TEXT("rejoin replay failed at %d: %s"), Applied, *Error));
+            break;
+        }
+        ++Applied;
+    }
+    RpgSubsystem->RefreshPresentation();
+    // The replayed frames are already history: the next command this guest owes is the host's frontier, not frame 0.
+    LastSentFrame = Client.GetFrame() - 1;
+    Link.Begin(GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0);
+    UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] REJOINED frame=%d replayed=%d of %d applied=%d"), Client.GetFrame(),
+        Applied, Frames.Num(), Client.GetAppliedFrames());
+    NoteStatus(FString::Printf(TEXT("rejoined at frame %d"), Client.GetFrame()));
 }
 
 bool UAkUGCRpgNetSubsystem::HostResendFrames(AAkUGCRpgPlayerController* PC, int32 From, int32 To,
@@ -1697,6 +1823,14 @@ void UAkUGCRpgNetSubsystem::LobbyProbeTick(float DeltaTime)
         bLobbyProbeFrameLogged = true;
         UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=guest frame=%d buffered=%d"),
             Client.GetFrame(), Client.GetBufferedFrames());
+    }
+    // A probe run that got kicked puts itself back in: rejoin is a player action, and the probe is the player.
+    if (PC && Link.NeedsRejoin() && !bLobbyProbeRejoinSent)
+    {
+        bLobbyProbeRejoinSent = true;
+        PC->ServerRpgRejoin(GetLocalLobbyName().ToString());
+        UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=guest rejoin requested as '%s'"),
+            *GetLocalLobbyName().ToString());
     }
     // The player-facing link verdict, logged on every change so an acceptance run can see Waiting and Kicked.
     if (Role == EAkUGCRpgRoomRole::Guest || Link.GetPhase() != EAkUGCRpgLinkPhase::Idle)

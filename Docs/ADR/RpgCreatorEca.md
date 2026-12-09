@@ -551,3 +551,19 @@
 - 验证（真实数字）：Build.bat `Result: Succeeded`；定向 `RunTests AkUGC.Core.Rpg.Link` / `AkUGC.Core.Rpg.Rejoin` 各 **1/1**（`LinkPhases`：首帧才 Live、静默转 Waiting 且理由含 "no frame"、帧回来才 Live 且计数、放弃缺口立刻 Waiting 并保留原因、Kicked 终态不被迟到帧或新缺口降级、`Begin` 后从未收到帧也会 Waiting；`RejoinBuffer`：连续帧接受、跳帧/重复帧拒绝且报出期望帧号、从非 0 帧开始拒绝并说明、1800 帧上限被强制执行）；全量 `Automation RunTests AkUGC` **271** 项全部通过、0 失败（上一轮 269 + 本轮 2，`Saved/Logs/RpgFull14.log`）；`python Tools/Tests/verify_rpg_lobby.py --waiting`（丢光所有帧）**35/35 通过、46.8 秒**：客机链路 `[1(Live), 2(Waiting), 3(Kicked)]`，等待原因 `no frame for 1.0s`，踢人原因 `主机判定你超时（'guest' dropped after 3 timeouts）`；健康链路仍 **31/31**；画面故障链路 36/36、传输丢帧链路 36/36 未受影响；`Tools/Tests/verify_rpg_boundary.py` 通过。
 - 已知限制：**UE 侧重连通道未接**——`FAkUGCRpgRejoinBuffer` 只有 Core 与测试，`ClientRpgRejoin` RPC、主机侧调用 `Recorder` 导出帧、客机重放后接管席位都还没写，所以"重连后从快照恢复"这一句目前只兑现了"可行性 + 规则"，没有兑现"点一下就能回局"；HUD 提示没有走像素验收（`-nullrhi`，只验证了驱动它的 `Link` 状态与原因文本）；Waiting 的判定是"静默 1 秒"，网络抖一下（0.9 秒无帧）不会提示，抖久一点会提示但可能马上恢复；踢人后不做自动重连，需要玩家重新加入；`Kicked` 之后继续收到 RPC 帧不会清状态（设计如此，但意味着客户端不会自我修复）。
 - 仍未实现（对照 War3 编辑器）：UE 侧重连通道与席位接管；用状态快照支持超过 90 秒的长局重连；不可靠通道 + 序号/确认的完整传输层；服务器权威校验与防作弊；观战与回放播放器 UI；跨设备/跨网络的多端验收。
+
+## 第三十六轮：重连接通（按录制重放回局）
+
+- 目标：上一轮把重连的**规则**写好了（`FAkUGCRpgRejoinBuffer` 校验），但 UE 侧没有通道，玩家被踢就只能重开。本轮把它接通：客机发一个重连请求，主机从**录制日志**里取帧发回去，客机从 0 号帧重放到主机的前沿，然后接着跑。
+- 为什么重放来自 `Recorder` 而不是重传环：重传环只有最近 **64 帧**（约 3 秒），一个被踢了 3 秒以上的客机会拿到"开头有洞"的重放——那不是重连，那是另一局。录制器有整局命令，`AkUGCRpgBuildRejoinPlan(Recorded, UpToFrame, OutPlan)` 从 0 拷到主机前沿（`UpToFrame<0` 表示拷到末尾），超过 `MaxRejoinFrames=1800`（90 秒）就明确拒绝并说"需要状态快照"。
+- UE 通道（三处）：
+  - `ServerRpgRejoin(RequestedSlot)`（客机→主机）：大厅阶段退化成普通加入；房间里则走 `HostRejoin`。
+  - `HostRejoin(PC, Player)`：先把这条连接从 relay 里释放（被踢的对端其实还在 relay 表里，只是不再参与节拍），再 `Relay.Reconnect` 认领原座位，然后 `AkUGCRpgBuildRejoinPlan` 取帧、逐帧序列化、连同文档/哈希/座位顺序一起发给客机。日志 `re-admitted at frame N with M recorded frame(s)`。
+  - `ClientRpgRejoin(...)` → `GuestRejoin`：打开客户端模拟、加载主机文档、`StartGuest` 配置好座位、**逐帧 `ReceiveFrameJson` + `ApplyReady`** 把整段重放跑完，最后 `LastSentFrame = Client.GetFrame() - 1`（重放过的帧是历史，下一份该发的命令在主机前沿）、`Link.Begin()` 复位玩家可见状态。日志 `REJOINED frame=N replayed=M of K applied=A`。
+- **真跑抓到的两个问题**：
+  1. `Relay.Reconnect` 拒绝 `connection 1 already joined`——被踢的连接并没有从 relay 表里消失（relay 只把它标记为 dropped 并继续给全房间节拍）。修法：重连前先 `Relay.Leave(ConnectionId)` 释放旧条目，再 `Reconnect` 认领座位。
+  2. 验收脚本给 `--waiting` 也加了"丢 6 帧就停"的开关，于是那个场景永远踢不掉人（丢完 6 帧链路就恢复）。修法：`--waiting` 保持无限丢（测的是踢人），`--rejoin` 才用有限丢（测的是踢完能回来）。
+- 验收新增 `--rejoin`：客机 `-RpgNetFrameDropEvery=1 -RpgNetFrameDropLimit=6`（先丢到被踢，然后线路恢复），脚本按顺序等 `link=3`（被踢）→ `REJOINED frame=`，再断言四件事：先被踢过、真的重连上、重放了一个非空前缀、重连后回到 Live。
+- 验证（真实数字）：Build.bat `Result: Succeeded`；定向 `RunTests AkUGC.Core.Rpg.Rejoin` **2/2**（`RejoinBuffer`：连续帧接受、跳帧/重复拒绝并报期望帧号、非 0 起点拒绝、1800 上限；`RejoinPlan`：从录制拷到前沿、`-1` 拷整局、帧被新客户端按序接受且无洞、空录制拒绝并说明）；全量 `Automation RunTests AkUGC` **272** 项全部通过、0 失败（上一轮 271 + 本轮 1，`Saved/Logs/RpgFull15.log`）；`python Tools/Tests/verify_rpg_lobby.py --rejoin` **35/35 通过、37.3 秒**：客机 `KICKED` → `rejoin requested as 'guest'` → 主机 `re-admitted at frame 6 with 6 recorded frame(s)` → 客机 `REJOINED frame=6 replayed=6 of 6 applied=6` → 链路回到 `1(Live)`，随后客机继续推进到 `frame 64`（`Saved/Acceptance/RpgLobby/20261209_210107/lobby_result.json`）；健康链路 31/31、`--waiting` 35/35 复跑仍绿；`Tools/Tests/verify_rpg_boundary.py` 通过。
+- 已知限制：重放的是**整局**命令，因此重连代价随对局长度线性增长，90 秒（1800 帧）以上直接拒绝——真正的长局重连需要状态快照（序列化 runtime 状态），本轮没做；重连期间主机仍在推进，客机追上后是"从当前帧继续"，中间那段画面不会补播；`Relay.Leave` + `Reconnect` 的组合会把座位短暂释放，理论上有个窗口能让别人抢座（本地两人房不会发生，多人房间需要再看）；重连请求只有 `-RpgLobbyProbe` 会自动发一次，玩家侧没有按键/按钮入口，HUD 只显示"已断开"，不提供"重新加入"交互；重连不做身份校验（座位名是自报的），谁都能用别人的名字抢回座位。
+- 仍未实现（对照 War3 编辑器）：状态快照式重连（长局）；玩家侧重连按钮与观战；不可靠通道 + 序号/确认的完整传输层；服务器权威校验与防作弊；回放播放器 UI；跨设备/跨网络的多端验收。

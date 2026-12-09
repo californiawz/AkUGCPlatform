@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Rpg/AkUGCRpgNetRoom.h"
+#include "Rpg/AkUGCRpgReplay.h"
 
 namespace AkUGCRpgLinkLimits
 {
@@ -105,3 +106,13 @@ private:
     int32 ExpectedStart = 0;
     bool bRefused = false;
 };
+
+/**
+ * Turns a recorded match into the replay a rejoining guest needs.
+ *
+ * The frames come from the recorder, not from the room: the room only keeps the last 64 frames for retransmission,
+ * while the recorder has the whole match - which is exactly what a rejoin from frame 0 needs. `UpToFrame` is the
+ * host's current frontier, so the guest stops where the host is and then continues live.
+ */
+AKUGCCORE_API bool AkUGCRpgBuildRejoinPlan(const FAkUGCRpgReplay& Recorded, int32 UpToFrame,
+    FAkUGCRpgRejoinBuffer& OutPlan, FString* Error = nullptr);
