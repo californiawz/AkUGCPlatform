@@ -1,5 +1,6 @@
 #include "Rpg/AkUGCRpgHUD.h"
 #include "Rpg/AkUGCRpgWorldSubsystem.h"
+#include "Rpg/AkUGCRpgRuntime.h"
 #include "Engine/Canvas.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
@@ -80,6 +81,67 @@ void AAkUGCRpgHUD::DrawHUD()
         const auto* Found = List.FindByPredicate([Id](const auto& E) { return E.Id == Id; });
         return Found ? Found->DisplayName : Id.ToString();
     };
+    // Authored dialogs are the only modal UI: the last visible one owns the panel, the shade and the clicks.
+    const auto PaintDialogs = [&]()
+    {
+        DialogHits.Reset();
+        DrawnDialogId = NAME_None;
+        const FAkUGCRpgDialogState* Visible = nullptr;
+        for (const auto& Candidate : S.Dialogs)
+        {
+            const bool bKnown = Doc.Dialogs.ContainsByPredicate([&Candidate](const auto& D) { return D.Id == Candidate.DialogId; });
+            if (Candidate.bVisible && bKnown) { Visible = &Candidate; }
+        }
+        if (!Visible) { return; }
+        const auto* DialogDef = Doc.Dialogs.FindByPredicate([Visible](const auto& D) { return D.Id == Visible->DialogId; });
+        DrawnDialogId = Visible->DialogId;
+        // Wrap before measuring so long author text never widens the panel past the screen.
+        const float MaxWidth = FMath::Max(240.0f, FMath::Min(W * 0.55f, 660.0f));
+        TArray<TPair<FString, FLinearColor>> Content;
+        if (!DialogDef->DisplayName.IsEmpty()) { Content.Emplace(DialogDef->DisplayName, Title); }
+        WrapLine(Rpg->DialogMessage(Visible->DialogId), Body, MaxWidth - 36.0f, Content);
+        if (Content.IsEmpty()) { Content.Emplace(FString(TEXT(" ")), Body); }
+        float ContentWidth = 0.0f;
+        for (const auto& Line : Content) { ContentWidth = FMath::Max(ContentWidth, TextWidth(Line.Key, 1.05f)); }
+        // A greyed button keeps its slot and size: only its colour changes and its click is rejected.
+        TArray<TPair<FString, bool>> Buttons;
+        float ButtonsWidth = 0.0f;
+        for (const auto& ButtonState : Visible->Buttons)
+        {
+            const auto* ButtonDef = DialogDef->Buttons.FindByPredicate([&ButtonState](const auto& B) { return B.Id == ButtonState.ButtonId; });
+            Buttons.Emplace(ButtonDef ? ButtonDef->Text : ButtonState.ButtonId.ToString(), ButtonState.bEnabled);
+            ButtonsWidth += TextWidth(Buttons.Last().Key, 1.05f) + 34.0f;
+        }
+        if (Buttons.Num() > 1) { ButtonsWidth += (Buttons.Num() - 1) * 14.0f; }
+        const float PanelW = FMath::Min(W - 40.0f, FMath::Max(ContentWidth, ButtonsWidth) + 40.0f);
+        const float PanelH = Content.Num() * LineHeight + 22.0f + 44.0f;
+        const float PanelX = (W - PanelW) * 0.5f, PanelY = FMath::Max(40.0f, (H - PanelH) * 0.5f);
+        DrawRect(FLinearColor(0.0f, 0.0f, 0.0f, 0.55f), 0, 0, W, H);
+        DrawRect(FLinearColor(0.03f, 0.05f, 0.08f, 0.94f), PanelX, PanelY, PanelW, PanelH);
+        DrawRect(FLinearColor(0.35f, 0.75f, 0.95f, 0.85f), PanelX, PanelY, PanelW, 2.0f);
+        float LineY = PanelY + 12.0f;
+        for (const auto& Line : Content)
+        {
+            DrawText(Line.Key, Line.Value, PanelX + 18.0f, LineY, Font, 1.05f);
+            LineY += LineHeight;
+        }
+        float ButtonX = PanelX + (PanelW - ButtonsWidth) * 0.5f;
+        const float ButtonY = PanelY + PanelH - 34.0f;
+        for (int32 Index = 0; Index < Visible->Buttons.Num() && Index < Buttons.Num(); ++Index)
+        {
+            const float ButtonW = TextWidth(Buttons[Index].Key, 1.05f) + 34.0f;
+            const bool bEnabled = Buttons[Index].Value;
+            DrawRect(FLinearColor(bEnabled ? 0.16f : 0.08f, bEnabled ? 0.32f : 0.1f, bEnabled ? 0.45f : 0.12f, 0.95f), ButtonX, ButtonY, ButtonW, 26.0f);
+            Centered(Buttons[Index].Key, ButtonX + ButtonW * 0.5f, ButtonY + 5.0f, bEnabled ? FLinearColor(0.92f, 0.96f, 1.0f) : FLinearColor(0.45f, 0.48f, 0.5f), 1.05f);
+            FAkUGCRpgDialogHit Hit;
+            Hit.DialogId = Visible->DialogId;
+            Hit.ButtonId = Visible->Buttons[Index].ButtonId;
+            Hit.Rect = FBox2D(FVector2D(ButtonX, ButtonY), FVector2D(ButtonX + ButtonW, ButtonY + 26.0f));
+            Hit.bEnabled = bEnabled;
+            DialogHits.Add(Hit);
+            ButtonX += ButtonW + 14.0f;
+        }
+    };
 
     // World labels are HUD text: the runtime font has CJK fallback and always faces the camera.
     if (APlayerController* PC = GetOwningPlayerController())
@@ -133,6 +195,7 @@ void AAkUGCRpgHUD::DrawHUD()
     Lines.Emplace(TEXT("左键：点地面移动 / 点 NPC 交互 / 点敌人攻击"), Body);
     Lines.Emplace(TEXT("I 交互附近 NPC   空格 攻击附近敌人   Enter 重新开始"), Body);
     Lines.Emplace(TEXT("1-4 施放技能   5-0 使用物品   WASD 平移   Q/E 旋转镜头"), Dim);
+    Lines.Emplace(TEXT("F9 任务簿   有对话时面板为模态，点按钮推进剧情"), Dim);
     TArray<FName> Keys;
     S.Variables.GetKeys(Keys);
     Keys.Sort([](FName A, FName B) { return A.ToString() < B.ToString(); });
@@ -167,8 +230,8 @@ void AAkUGCRpgHUD::DrawHUD()
         StoryY += LineHeight + 4;
     }
 
-    // Right side: the quest log, showing every accepted quest and its objective progress.
-    if (!Doc.Quests.IsEmpty())
+    // Right side: the quest log, showing every accepted quest and its objective progress (F9 hides it).
+    if (bShowQuestLog && !Doc.Quests.IsEmpty())
     {
         TArray<TPair<FString, FLinearColor>> QuestLines;
         for (const auto& QuestDef : Doc.Quests)
@@ -215,7 +278,7 @@ void AAkUGCRpgHUD::DrawHUD()
     const auto* Hero = S.Units.FindByPredicate([&](const auto& U) { return U.Id == PlayerId; });
     const auto* HeroDef = Hero ? Doc.Units.FindByPredicate([&](const auto& D) { return D.Id == Hero->UnitId; }) : nullptr;
     const float BarWidth = FMath::Min(720.0f, W - 40.0f), X0 = (W - BarWidth) * 0.5f, Y0 = H - 96.0f;    if (!Rpg->GetLastStatus().IsEmpty()) { Centered(Rpg->GetLastStatus(), W * 0.5f, Y0 - 26, Body, 1.05f); }
-    if (!Hero || !HeroDef) { return; }
+    if (!Hero || !HeroDef) { PaintDialogs(); return; }
     DrawRect(Panel, X0, Y0, BarWidth, 84);
     DrawText(HeroDef->DisplayName + (Hero->bAlive ? FString() : FString(TEXT("（已倒下）"))), FactionColor(HeroDef->Faction), X0 + 14, Y0 + 8, Font, 1.1f);
     const float StatX = X0 + 14 + FMath::Max(90.0f, TextWidth(HeroDef->DisplayName, 1.1f) + 16);
@@ -247,4 +310,14 @@ void AAkUGCRpgHUD::DrawHUD()
         Items += FString::Printf(TEXT("   [%d] %s"), (Slot + 5) % 10, *Name);
     }
     DrawText(Items, Gold, X0 + 14, Y0 + 58, Font);
+    PaintDialogs();
+}
+
+const FAkUGCRpgDialogHit* AAkUGCRpgHUD::HitDialogButton(const FVector2D& Screen) const
+{
+    for (const auto& Hit : DialogHits)
+    {
+        if (Hit.Rect.bIsValid && Hit.Rect.IsInside(Screen)) { return &Hit; }
+    }
+    return nullptr;
 }

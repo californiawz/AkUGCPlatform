@@ -150,6 +150,7 @@ bool UAkUGCRpgWorldSubsystem::Interact(FName SourceId, FName TargetId, FString& 
     if (!ValidateCommandPair(SourceId, TargetId, 600.0, Error)) { LastStatus = Error; return false; }
     const bool Ok = Runtime.Dispatch(EAkUGCRpgEventType::Interact, TargetId, SourceId, &Error);
     LastStatus = Ok ? TEXT("已交互。") : PlayerFacing(Error);
+    LogDialogState(Ok ? TEXT("interact") : TEXT("interact rejected"));
     return Ok;
 }
 
@@ -270,11 +271,40 @@ bool UAkUGCRpgWorldSubsystem::MovePlayerTo(const FVector& Location, FString& Err
     PlayerMoveTarget = FVector(Location.X, Location.Y, 0); bMoving = false; UpdateVisuals(); return true;
 }
 
+bool UAkUGCRpgWorldSubsystem::ClickDialogButton(FName DialogId, FName ButtonId, FString& Error)
+{
+    if (!RequirePlayable(Error)) { return false; }
+    // Visibility and enablement live in the runtime, so a rejected click leaves the panel exactly as it was.
+    if (!Runtime.ClickDialogButton(DialogId, ButtonId, &Error)) { LastStatus = PlayerFacing(Error); LogDialogState(TEXT("click rejected")); return false; }
+    LogDialogState(TEXT("click accepted"));
+    UpdateVisuals(); return true;
+}
+
+void UAkUGCRpgWorldSubsystem::LogDialogState(const TCHAR* Why) const
+{
+    // One line per call keeps PIE acceptance readable without a HUD screenshot.
+    const FAkUGCRpgSnapshot Snap = GetSnapshot();
+    FString Visible;
+    for (const FAkUGCRpgDialogState& Dialog : Snap.Dialogs)
+    {
+        if (!Dialog.bVisible) { continue; }
+        Visible += FString::Printf(TEXT("%s("), *Dialog.DialogId.ToString());
+        for (int32 Index = 0; Index < Dialog.Buttons.Num(); ++Index)
+        {
+            const FAkUGCRpgDialogButtonState& Button = Dialog.Buttons[Index];
+            Visible += FString::Printf(TEXT("%s%s%s#%d"), Index > 0 ? TEXT(",") : TEXT(""),
+                *Button.ButtonId.ToString(), Button.bEnabled ? TEXT("") : TEXT("/disabled"), Button.Clicks);
+        }
+        Visible += TEXT(") ");
+    }
+    UE_LOG(LogTemp, Log, TEXT("[AkUGCRpg] %s -> visible dialogs: %s status: %s"), Why,
+        Visible.IsEmpty() ? TEXT("<none>") : *Visible, *LastStatus);
+}
+
 void UAkUGCRpgWorldSubsystem::Tick(float DeltaTime)
 {
     if (!IsTickable()) { return; }
-    FString TimeError;
-    if (!Runtime.AdvanceTime(DeltaTime, &TimeError))
+    FString TimeError;    if (!Runtime.AdvanceTime(DeltaTime, &TimeError))
     {
         LastStatus = PlayerFacing(TimeError);
         bMoving = false;
@@ -637,6 +667,9 @@ FString UAkUGCRpgWorldSubsystem::PlayerFacing(const FString& RuntimeError)
         { TEXT("time advance"), TEXT("时间推进数值无效。") },
         { TEXT("loaded and started"), TEXT("试玩尚未开始。") },
         { TEXT("live registered"), TEXT("单位已经倒下或不存在。") },
+        { TEXT("dialog is not visible"), TEXT("这个对话当前没有显示。") },
+        { TEXT("button is disabled"), TEXT("这个按钮现在不可点击。") },
+        { TEXT("not registered on this dialog"), TEXT("对话里没有这个按钮。") },
         { TEXT("not registered"), TEXT("引用的对象不存在。") },
     };
     for (const FPhrase& Phrase : Phrases)

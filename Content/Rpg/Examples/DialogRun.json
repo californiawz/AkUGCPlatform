@@ -1,0 +1,138 @@
+{
+  "schemaVersion": 1,
+  "displayName": "门房对话：作者驱动的对话面板与按钮事件",
+  "units": [
+    {"id":"hero_unit","displayName":"旅人","maxHealth":300,"attackDamage":34,"attackRange":300,"faction":"Friendly","acquireRange":400},
+    {"id":"keeper_unit","displayName":"守门人洛恩","maxHealth":220,"attackDamage":0,"attackRange":200,"faction":"Neutral"},
+    {"id":"wolf","displayName":"下山野狼","maxHealth":80,"attackDamage":9,"attackRange":160,"faction":"Hostile","moveSpeed":230,"attackCooldown":1.3,"acquireRange":320}
+  ],
+  "items": [
+    {"id":"wolf_pelt","displayName":"狼皮"},
+    {"id":"coin","displayName":"银币"}
+  ],
+  "entities": [
+    {"id":"hero","unitId":"hero_unit","location":{"x":0,"y":0,"z":0}},
+    {"id":"keeper","unitId":"keeper_unit","location":{"x":-420,"y":120,"z":0}},
+    {"id":"wolf_1","unitId":"wolf","location":{"x":1400,"y":-320,"z":0}},
+    {"id":"wolf_2","unitId":"wolf","location":{"x":1650,"y":260,"z":0}},
+    {"id":"wolf_3","unitId":"wolf","location":{"x":1900,"y":-120,"z":0}}
+  ],
+  "regions": [
+    {"id":"village","center":{"x":0,"y":0,"z":0},"extent":{"x":800,"y":800,"z":300}},
+    {"id":"north_wood","center":{"x":1700,"y":0,"z":0},"extent":{"x":700,"y":700,"z":300}}
+  ],
+  "variables": [
+    {"id":"wolf_kills","initialValue":0},
+    {"id":"silver","initialValue":0}
+  ],
+  "quests": [
+    {
+      "id":"wolf_cull",
+      "displayName":"清剿下山野狼",
+      "description":"洛恩在守门人的对话里把活交给你：清掉 2 只野狼，再点对话框里的复命按钮。",
+      "objectives": [
+        {"id":"kill_wolf","text":"击杀下山野狼","kind":"Kill","target":"wolf","required":2},
+        {"id":"report_wolf","text":"在对话框里向洛恩复命"}
+      ]
+    }
+  ],
+  "dialogs": [
+    {
+      "id":"gate_dialog",
+      "displayName":"洛恩 · 守门人",
+      "message":"旅人，北面林子里的狼又下山了。帮我们清掉 2 只，赏钱少不了你的。（已击杀 {wolf_kills} 只）",
+      "buttons": [
+        {"id":"btn_accept","text":"接下这个活","enabled":true},
+        {"id":"btn_report","text":"我来复命","enabled":false},
+        {"id":"btn_later","text":"再说吧","enabled":true}
+      ]
+    },
+    {
+      "id":"done_dialog",
+      "displayName":"洛恩",
+      "message":"干得漂亮，狼皮归你，这些银币也拿着。（银币 {silver}）",
+      "buttons": [
+        {"id":"btn_thanks","text":"不必客气","enabled":true}
+      ]
+    }
+  ],
+  "triggers": [
+    {
+      "id":"intro","displayName":"开场提示","bEnabled":true,"event":"GameStart","eventKey":"",
+      "conditions":[],
+      "actions":[
+        {"type":"Message","key":"","amount":0,"text":"走到守门人洛恩身边按 I（或直接左键点他）打开对话，用鼠标点对话框里的按钮。"}
+      ]
+    },
+    {
+      "id":"open_gate","displayName":"打开门房对话","bEnabled":true,"event":"Interact","eventKey":"keeper",
+      "conditions":[
+        {"variable":"","operator":"Equal","value":0,
+         "leftExpression":{"left":{"type":"DialogVisible","value":0,"maxValue":0,"key":"gate_dialog"},"operator":"None","right":{"type":"Literal","value":0,"maxValue":0,"key":""}}}
+      ],
+      "actions":[
+        {"type":"ShowDialog","key":"gate_dialog","amount":0,"text":""},
+        {"type":"Message","key":"","amount":0,"text":"对话已打开：点按钮选择你的回答。"}
+      ]
+    },
+    {
+      "id":"accept_job","displayName":"接下任务","bEnabled":true,"event":"DialogButtonClicked","eventKey":"btn_accept",
+      "conditions":[],
+      "actions":[
+        {"type":"HideDialog","key":"gate_dialog","amount":0,"text":""},
+        {"type":"AcceptQuest","key":"wolf_cull","amount":0,"text":""},
+        {"type":"Message","key":"","amount":0,"text":"已接下任务：清剿下山野狼。击杀 2 只后回来点“我来复命”。"}
+      ]
+    },
+    {
+      "id":"decline","displayName":"暂时拒绝","bEnabled":true,"event":"DialogButtonClicked","eventKey":"btn_later",
+      "conditions":[],
+      "actions":[
+        {"type":"HideDialog","key":"gate_dialog","amount":0,"text":""},
+        {"type":"Message","key":"","amount":0,"text":"洛恩叹了口气：“想好了再来找我。”"}
+      ]
+    },
+    {
+      "id":"count_kill","displayName":"统计击杀","bEnabled":true,"event":"UnitKilled","eventKey":"wolf",
+      "conditions":[],
+      "actions":[
+        {"type":"AddVariable","key":"wolf_kills","amount":1,"text":""},
+        {"type":"Message","key":"","amount":0,"text":"野狼倒下，累计击杀 {wolf_kills} 只。"}
+      ]
+    },
+    {
+      "id":"enable_report","displayName":"击杀达标后启用复命按钮","bEnabled":true,"event":"UnitKilled","eventKey":"wolf",
+      "conditions":[
+        {"variable":"","operator":"GreaterOrEqual","value":2,
+         "leftExpression":{"left":{"type":"Variable","value":0,"maxValue":0,"key":"wolf_kills"},"operator":"None","right":{"type":"Literal","value":0,"maxValue":0,"key":""}}}
+      ],
+      "actions":[
+        {"type":"SetDialogButtonEnabled","key":"gate_dialog","target":"btn_report","amount":1,"text":""},
+        {"type":"Message","key":"","amount":0,"text":"回守门人身边按 I：对话里的“我来复命”按钮已经可以点了。"}
+      ]
+    },
+    {
+      "id":"report_job","displayName":"复命结算","bEnabled":true,"event":"DialogButtonClicked","eventKey":"btn_report",
+      "conditions":[
+        {"variable":"","operator":"GreaterOrEqual","value":2,
+         "leftExpression":{"left":{"type":"Variable","value":0,"maxValue":0,"key":"wolf_kills"},"operator":"None","right":{"type":"Literal","value":0,"maxValue":0,"key":""}}}
+      ],
+      "actions":[
+        {"type":"HideDialog","key":"gate_dialog","amount":0,"text":""},
+        {"type":"AdvanceObjective","key":"report_wolf","amount":1,"text":""},
+        {"type":"AddVariable","key":"silver","amount":25,"text":""},
+        {"type":"GiveItem","key":"coin","amount":25,"text":""},
+        {"type":"GiveItem","key":"wolf_pelt","amount":2,"text":""},
+        {"type":"ShowDialog","key":"done_dialog","amount":0,"text":""}
+      ]
+    },
+    {
+      "id":"close_thanks","displayName":"收下赏钱","bEnabled":true,"event":"DialogButtonClicked","eventKey":"btn_thanks",
+      "conditions":[],
+      "actions":[
+        {"type":"HideDialog","key":"done_dialog","amount":0,"text":""},
+        {"type":"Message","key":"","amount":0,"text":"结算完成：银币与狼皮已入仓。对话框按钮点击次数用 DialogButtonClicks 读。"}
+      ]
+    }
+  ]
+}

@@ -135,6 +135,35 @@ struct AKUGCCORE_API FAkUGCRpgQuestProgress
 };
 
 USTRUCT(BlueprintType)
+struct AKUGCCORE_API FAkUGCRpgDialogButtonState
+{
+    GENERATED_BODY()
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    FName ButtonId;
+    /** Greying a button never removes it: the panel keeps its layout, clicks are just rejected. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    bool bEnabled = true;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    int32 Clicks = 0;
+};
+
+USTRUCT(BlueprintType)
+struct AKUGCCORE_API FAkUGCRpgDialogState
+{
+    GENERATED_BODY()
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    FName DialogId;
+    /** Only ShowDialog/HideDialog change this; clicking a button never hides the panel by itself. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    bool bVisible = false;
+    /** Aligned with the dialog definition's Buttons, in document order. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    TArray<FAkUGCRpgDialogButtonState> Buttons;
+};
+
+USTRUCT(BlueprintType)
 struct AKUGCCORE_API FAkUGCRpgSnapshot
 {
     GENERATED_BODY()
@@ -177,6 +206,9 @@ struct AKUGCCORE_API FAkUGCRpgSnapshot
     /** One entry per document doodad, in document order; destroyed props stop blocking and rendering. */
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
     TArray<FAkUGCRpgDoodadState> Doodads;
+    /** One entry per document dialog, in document order; hidden until ShowDialog runs. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    TArray<FAkUGCRpgDialogState> Dialogs;
 
     FRandomStream Random;
     TMap<FName, TSet<FName>> RegionMembership;
@@ -197,6 +229,11 @@ public:
     bool SetRandomSeed(int32 Seed, FString* Error = nullptr);
     /** Emits GameStart once; initial region membership does not emit RegionEnter. */
     bool Start(FString* Error = nullptr);
+    /** Player clicked one button of a visible dialog: counts the click and emits DialogButtonClicked
+     * (EventKey = button id, no triggering unit). Hidden dialogs and disabled buttons reject the click,
+     * so the panel needs no runtime state of its own. Clicking never hides the dialog.
+     */
+    bool ClickDialogButton(FName DialogId, FName ButtonId, FString* Error = nullptr);
     /** Only live Friendly sources may Interact/RegionEnter. UnitKilled/GameStart are private.
      * Interact key must be a live registered target. RegionEnter also requires an actual
      * unconsumed authoritative outside-to-inside edge; Move normally consumes that edge.
@@ -233,6 +270,10 @@ public:
     bool AdvanceTime(double DeltaSeconds, FString* Error = nullptr);
     const FAkUGCRpgDocument& GetDocument() const { return Document; }
     FAkUGCRpgSnapshot GetSnapshot() const { return Snapshot; }
+    /** Dialog body with {variable} placeholders resolved against current state; empty for unknown dialogs.
+     * Presentation-only helper: it never changes state.
+     */
+    FString DialogMessage(FName DialogId) const;
 
 private:
     bool RequireStarted(FString* Error) const;
@@ -294,6 +335,8 @@ private:
     /** Drops the yield and raises DoodadDestroyed; shared by the action, the public command and actions. */
     bool BreakDoodad(FAkUGCRpgSnapshot& State, FName DoodadId, FName SourceEntity, int32& Budget, int32 EventDepth,
         FString* Error) const;
+    /** Runtime state for a registered dialog, or nullptr. */
+    FAkUGCRpgDialogState* DialogState(FAkUGCRpgSnapshot& State, FName DialogId) const;
     /** Applies damage to a doodad inside a command; returns false only on invalid references. */
     bool DealDoodadDamage(FAkUGCRpgSnapshot& State, FName DoodadId, double Amount, FName SourceEntity,
         int32& Budget, int32 EventDepth, FString* Error) const;

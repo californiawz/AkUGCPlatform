@@ -48,6 +48,12 @@ public:
     double GetEffectiveAttackDamage(FName UnitId) const { return Runtime.EffectiveAttackDamage(UnitId); }
     UFUNCTION(BlueprintCallable, Category="UGC|RPG")
     bool MovePlayerTo(const FVector& Location, FString& Error);
+    /** Player pressed one button of the visible authored dialog; clicks never move the hero. */
+    UFUNCTION(BlueprintCallable, Category="UGC|RPG")
+    bool ClickDialogButton(FName DialogId, FName ButtonId, FString& Error);
+    /** Dialog body with {variable} placeholders resolved for display; empty for unknown dialogs. */
+    UFUNCTION(BlueprintPure, Category="UGC|RPG")
+    FString DialogMessage(FName DialogId) const { return Runtime.DialogMessage(DialogId); }
     UFUNCTION(BlueprintPure, Category="UGC|RPG")
     FAkUGCRpgSnapshot GetSnapshot() const;
     UFUNCTION(BlueprintPure, Category="UGC|RPG")
@@ -79,6 +85,8 @@ private:
     void ClearVisuals();
     bool RequirePlayable(FString& Error) const;
     bool ValidateCommandPair(FName SourceId, FName TargetId, double Range, FString& Error) const;
+    /** Logs the visible dialogs and their button state; makes a PIE session readable from AkUGCPlatform.log. */
+    void LogDialogState(const TCHAR* Why) const;
     FAkUGCRpgRuntime Runtime;
     TMap<FName,TWeakObjectPtr<AActor>> Visuals;
     TMap<FName,TWeakObjectPtr<AActor>> GroundVisuals;

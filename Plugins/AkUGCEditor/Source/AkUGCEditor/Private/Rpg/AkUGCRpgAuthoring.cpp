@@ -7,9 +7,13 @@ namespace AkUGCRpgAuthoringPrivate
     {
         const auto Contains=[Id](const auto& List){return List.ContainsByPredicate([Id](const auto& E){return E.Id==Id;});};
         if(Contains(D.Units)||Contains(D.Items)||Contains(D.Entities)||Contains(D.Regions)||Contains(D.Variables)||Contains(D.Triggers)
-            ||Contains(D.Abilities)||Contains(D.Buffs)||Contains(D.Quests)||Contains(D.Terrain)||Contains(D.Doodads)){return true;}
+            ||Contains(D.Abilities)||Contains(D.Buffs)||Contains(D.Quests)||Contains(D.Terrain)||Contains(D.Doodads)
+            ||Contains(D.Dialogs)){return true;}
         for(const auto& Quest:D.Quests)
         {for(const auto& Objective:Quest.Objectives){if(Objective.Id==Id){return true;}}}
+        // Dialog button ids share the same global namespace as every other element.
+        for(const auto& Dialog:D.Dialogs)
+        {for(const auto& Button:Dialog.Buttons){if(Button.Id==Id){return true;}}}
         return false;
     }
     FName NewId(const FAkUGCRpgDocument& D,const TCHAR* Prefix)
@@ -106,6 +110,16 @@ namespace AkUGCRpgAuthoringPrivate
         case EAkUGCRpgActionType::AdvanceObjective:
             if(D.Quests.IsEmpty()||D.Quests[0].Objectives.IsEmpty()){return Fail(Error,TEXT("请先创建任务目标。"));}
             A.Key=D.Quests[0].Objectives[0].Id;A.Amount=1;return true;
+        case EAkUGCRpgActionType::ShowDialog:
+        case EAkUGCRpgActionType::HideDialog:
+            if(D.Dialogs.IsEmpty()){return Fail(Error,TEXT("请先创建对话。"));}
+            A.Key=D.Dialogs[0].Id;return true;
+        case EAkUGCRpgActionType::SetDialogButtonEnabled:
+        {
+            const auto* Target=D.Dialogs.FindByPredicate([](const auto& V){return !V.Buttons.IsEmpty();});
+            if(!Target){return Fail(Error,TEXT("请先创建至少有一个按钮的对话。"));}
+            A.Key=Target->Id;A.Target=Target->Buttons[0].Id;A.Amount=1;return true;
+        }
         default:return Fail(Error,TEXT("不支持的动作类型。"));
         }
     }
@@ -152,6 +166,12 @@ bool UAkUGCRpgCreatorSubsystem::AddElement(EAkUGCRpgAuthorElement Kind,FName& Ou
         FAkUGCRpgTerrainPatch E;Id=NewId(D,TEXT("terrain"));E.Id=Id;E.Center=FVector(0,0,50);E.Extent=FVector(500,500,50);D.Terrain.Add(E);break;}
     case EAkUGCRpgAuthorElement::Doodad:{
         FAkUGCRpgDoodadDefinition E;Id=NewId(D,TEXT("doodad"));E.Id=Id;D.Doodads.Add(E);break;}
+    case EAkUGCRpgAuthorElement::Dialog:{
+        // A dialog is invalid without a button, so creation seeds one enabled button.
+        FAkUGCRpgDialogDefinition E;Id=NewId(D,TEXT("dialog"));E.Id=Id;E.DisplayName=TEXT("新对话");E.Message=TEXT("说点什么。");D.Dialogs.Add(E);
+        FAkUGCRpgDialogButtonDefinition Button;Button.Id=NewId(D,TEXT("button"));Button.Text=TEXT("确定");
+        if(Button.Id.IsNone()){return Fail(Error,TEXT("无法创建对话按钮的标识。"));}
+        D.Dialogs.Last().Buttons.Add(Button);break;}
     default:return Fail(Error,TEXT("不支持的元素类型。"));
     }
     if(!ApplyDocument(D,Error)){return false;}OutId=Id;return true;
@@ -195,6 +215,24 @@ bool UAkUGCRpgCreatorSubsystem::DuplicateElement(EAkUGCRpgAuthorElement Kind,FNa
         break;}
     case EAkUGCRpgAuthorElement::Terrain:Found=Copy(D.Terrain);break;
     case EAkUGCRpgAuthorElement::Doodad:Found=Copy(D.Doodads);break;
+    case EAkUGCRpgAuthorElement::Dialog:{
+        const auto* Source=D.Dialogs.FindByPredicate([Id](const auto& V){return V.Id==Id;});
+        if(Source)
+        {
+            auto Clone=*Source;Clone.Id=New;
+            // Button ids are global too, so the copy mints fresh ones instead of sharing the source buttons.
+            TSet<FName> Used;
+            for(auto& Button:Clone.Buttons){Used.Add(Button.Id);}
+            for(auto& Button:Clone.Buttons)
+            {
+                FName Fresh=NAME_None;
+                for(int32 I=1;I<1000;++I){const FName Candidate(*FString::Printf(TEXT("button_%d"),I));if(!HasId(D,Candidate)&&!Used.Contains(Candidate)){Fresh=Candidate;break;}}
+                if(Fresh.IsNone()){return Fail(Error,TEXT("无法创建对话按钮的标识。"));}
+                Used.Add(Fresh);Button.Id=Fresh;
+            }
+            D.Dialogs.Add(Clone);Found=true;
+        }
+        break;}
     default:break;
     }
     if(!Found){return Fail(Error,TEXT("找不到要复制的元素。"));}
@@ -221,6 +259,7 @@ bool UAkUGCRpgCreatorSubsystem::DeleteElement(EAkUGCRpgAuthorElement Kind,FName 
     case EAkUGCRpgAuthorElement::Quest:Found=Remove(D.Quests);break;
     case EAkUGCRpgAuthorElement::Terrain:Found=Remove(D.Terrain);break;
     case EAkUGCRpgAuthorElement::Doodad:Found=Remove(D.Doodads);break;
+    case EAkUGCRpgAuthorElement::Dialog:Found=Remove(D.Dialogs);break;
     default:break;
     }
     if(!Found){return Fail(Error,TEXT("找不到要删除的元素。"));}
@@ -238,7 +277,13 @@ bool UAkUGCRpgCreatorSubsystem::RenameIdentifier(FName Id,FName NewId,FString& E
     auto D=Document;
     const auto Rename=[Id,NewId](auto& List){for(auto& E:List){if(E.Id==Id){E.Id=NewId;}}};
     Rename(D.Units);Rename(D.Items);Rename(D.Entities);Rename(D.Regions);Rename(D.Variables);Rename(D.Triggers);
-    Rename(D.Abilities);Rename(D.Buffs);Rename(D.Quests);Rename(D.Terrain);Rename(D.Doodads);
+    Rename(D.Abilities);Rename(D.Buffs);Rename(D.Quests);Rename(D.Terrain);Rename(D.Doodads);Rename(D.Dialogs);
+    for(auto& Dialog:D.Dialogs)
+    {
+        // Button ids are referenced by SetDialogButtonEnabled and DialogButtonClicked, not by name.
+        for(auto& Button:Dialog.Buttons){if(Button.Id==Id){Button.Id=NewId;}}
+        Dialog.Message=RenamePlaceholders(Dialog.Message,Id,NewId);
+    }
     for(auto& Quest:D.Quests)
     {
         for(auto& Objective:Quest.Objectives)

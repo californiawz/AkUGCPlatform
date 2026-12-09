@@ -120,6 +120,19 @@ bool FAkUGCRpgRuntime::Load(const FAkUGCRpgDocument& InDocument, FString* Error)
         Candidate.Quests.Add(MoveTemp(Progress));
     }
     Candidate.TimerDueTimes.Init(-1.0, InDocument.Triggers.Num());
+    for (const auto& Dialog : InDocument.Dialogs)
+    {
+        FAkUGCRpgDialogState State;
+        State.DialogId = Dialog.Id;
+        for (const auto& Button : Dialog.Buttons)
+        {
+            FAkUGCRpgDialogButtonState ButtonState;
+            ButtonState.ButtonId = Button.Id;
+            ButtonState.bEnabled = Button.bEnabled;
+            State.Buttons.Add(ButtonState);
+        }
+        Candidate.Dialogs.Add(MoveTemp(State));
+    }
     for (const auto& Doodad : InDocument.Doodads)
     {
         FAkUGCRpgDoodadState State;
@@ -539,6 +552,22 @@ bool FAkUGCRpgRuntime::ResolveOperand(FAkUGCRpgSnapshot& State, const FAkUGCRpgO
         }
         return Fail(Error, TEXT("RPG expression objective is not registered."));
     }
+    case EAkUGCRpgOperandType::DialogVisible:
+    {
+        const auto* Dialog = DialogState(State, O.Key);
+        if (!Dialog) { return Fail(Error, TEXT("RPG expression dialog is not registered.")); }
+        Out = Dialog->bVisible ? 1 : 0; return true;
+    }
+    case EAkUGCRpgOperandType::DialogButtonClicks:
+    {
+        for (const FAkUGCRpgDialogState& Dialog : State.Dialogs)
+        {
+            const auto* Button = Dialog.Buttons.FindByPredicate(
+                [&O](const FAkUGCRpgDialogButtonState& B) { return B.ButtonId == O.Key; });
+            if (Button) { Out = Button->Clicks; return true; }
+        }
+        return Fail(Error, TEXT("RPG expression dialog button is not registered."));
+    }
     default: return Fail(Error, TEXT("Unknown RPG operand type."));
     }
 }
@@ -570,6 +599,11 @@ bool FAkUGCRpgRuntime::Resolve(FAkUGCRpgSnapshot& State, const FAkUGCRpgExpressi
 FAkUGCRpgQuestProgress* FAkUGCRpgRuntime::QuestState(FAkUGCRpgSnapshot& State, FName QuestId) const
 {
     return State.Quests.FindByPredicate([QuestId](const FAkUGCRpgQuestProgress& Q) { return Q.QuestId == QuestId; });
+}
+
+FAkUGCRpgDialogState* FAkUGCRpgRuntime::DialogState(FAkUGCRpgSnapshot& State, FName DialogId) const
+{
+    return State.Dialogs.FindByPredicate([DialogId](const FAkUGCRpgDialogState& D) { return D.DialogId == DialogId; });
 }
 
 const FAkUGCRpgQuestProgress* FAkUGCRpgRuntime::QuestState(const FAkUGCRpgSnapshot& State, FName QuestId) const
@@ -875,6 +909,25 @@ bool FAkUGCRpgRuntime::RunAction(FAkUGCRpgSnapshot& State, const FAkUGCRpgAction
         bool bAdvanced = false;
         return AdvanceObjective(State, A.Key, Amount, Budget, Depth, bAdvanced, Error);
     }
+    case EAkUGCRpgActionType::ShowDialog:
+    case EAkUGCRpgActionType::HideDialog:
+    {
+        auto* Dialog = DialogState(State, A.Key);
+        if (!Dialog) { return Fail(Error, TEXT("RPG dialog is not registered.")); }
+        Dialog->bVisible = A.Type == EAkUGCRpgActionType::ShowDialog;
+        return true;
+    }
+    case EAkUGCRpgActionType::SetDialogButtonEnabled:
+    {
+        auto* Dialog = DialogState(State, A.Key);
+        if (!Dialog) { return Fail(Error, TEXT("RPG dialog is not registered.")); }
+        auto* Button = Dialog->Buttons.FindByPredicate(
+            [&A](const FAkUGCRpgDialogButtonState& B) { return B.ButtonId == A.Target; });
+        if (!Button) { return Fail(Error, TEXT("RPG dialog button is not registered on this dialog.")); }
+        // Amount has no expression form, so 0/1 is all a validated document can carry.
+        Button->bEnabled = A.Amount != 0;
+        return true;
+    }
     default: return Fail(Error, TEXT("Unknown RPG action type."));
     }
 }
@@ -1106,6 +1159,32 @@ bool FAkUGCRpgRuntime::Dispatch(EAkUGCRpgEventType Event, FName Key, FName Sourc
     const FName Triggering = Event == EAkUGCRpgEventType::Interact ? Key : SourceEntity;
     int32 Budget = 0;
     if (!Evaluate(Candidate, Event, Key, Triggering, Budget, 0, Error)) { return false; }
+    Snapshot = MoveTemp(Candidate);
+    return Succeed(Error);
+}
+
+FString FAkUGCRpgRuntime::DialogMessage(FName DialogId) const
+{
+    const auto* Dialog = Document.Dialogs.FindByPredicate(
+        [DialogId](const FAkUGCRpgDialogDefinition& D) { return D.Id == DialogId; });
+    return Dialog ? AkUGCRpgRuntimePrivate::Interpolate(Snapshot, Dialog->Message) : FString();
+}
+
+bool FAkUGCRpgRuntime::ClickDialogButton(FName DialogId, FName ButtonId, FString* Error)
+{
+    using namespace AkUGCRpgRuntimePrivate;
+    if (!RequireStarted(Error)) { return false; }
+    FAkUGCRpgSnapshot Candidate = Snapshot;
+    auto* Dialog = DialogState(Candidate, DialogId);
+    if (!Dialog) { return Fail(Error, TEXT("RPG dialog is not registered.")); }
+    if (!Dialog->bVisible) { return Fail(Error, TEXT("RPG dialog is not visible; clicks are rejected.")); }
+    auto* Button = Dialog->Buttons.FindByPredicate(
+        [ButtonId](const FAkUGCRpgDialogButtonState& B) { return B.ButtonId == ButtonId; });
+    if (!Button) { return Fail(Error, TEXT("RPG dialog button is not registered on this dialog.")); }
+    if (!Button->bEnabled) { return Fail(Error, TEXT("RPG dialog button is disabled; clicks are rejected.")); }
+    ++Button->Clicks;
+    int32 Budget = 0;
+    if (!Evaluate(Candidate, EAkUGCRpgEventType::DialogButtonClicked, ButtonId, NAME_None, Budget, 0, Error)) { return false; }
     Snapshot = MoveTemp(Candidate);
     return Succeed(Error);
 }

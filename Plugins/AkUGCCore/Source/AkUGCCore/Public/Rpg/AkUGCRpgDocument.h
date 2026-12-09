@@ -55,6 +55,9 @@ namespace AkUGCRpgLimits
     inline constexpr int32 MaxQuests = 32;
     inline constexpr int32 MaxObjectivesPerQuest = 8;
     inline constexpr int32 MaxObjectiveRequired = 999;
+    /** Authored modal dialogs (war3 dialogs) and their buttons. */
+    inline constexpr int32 MaxDialogs = 16;
+    inline constexpr int32 MaxDialogButtons = 8;
     /** Authored terrain patches (rectangular height platforms) and decorative doodads. */
     inline constexpr int32 MaxTerrainPatches = 64;
     inline constexpr int32 MaxDoodads = 128;
@@ -182,7 +185,9 @@ enum class EAkUGCRpgEventType : uint8
     /** EventKey is a quest; raised when its last objective filled or CompleteQuest ran. No triggering unit. */
     QuestCompleted,
     /** EventKey is a doodad that just lost its last health; the triggering unit is the attacker that broke it. */
-    DoodadDestroyed
+    DoodadDestroyed,
+    /** EventKey is a dialog button the player clicked; raised after the click was accepted. No triggering unit. */
+    DialogButtonClicked
 };
 
 UENUM(BlueprintType)
@@ -255,7 +260,13 @@ enum class EAkUGCRpgActionType : uint8
     /** Key is an objective of an Active quest; adds Amount (>=1) to its progress, clamped at Required. */
     AdvanceObjective,
     /** Key is a destructible doodad; subtracts Amount (>=1) health and destroys it at zero. */
-    DamageDoodad
+    DamageDoodad,
+    /** Key is a dialog; makes it visible to the player (author-driven modal panel). No amount. */
+    ShowDialog,
+    /** Key is a dialog; hides it again. */
+    HideDialog,
+    /** Key is a dialog, Target one of its buttons; Amount 1 enables the button, 0 disables (greyed) it. */
+    SetDialogButtonEnabled
 };
 
 UENUM(BlueprintType)
@@ -285,7 +296,11 @@ enum class EAkUGCRpgOperandType : uint8
     /** Key is an objective; its recorded progress. */
     QuestProgress,
     /** Key is a doodad; remaining health (0 once destroyed, and for indestructible props). */
-    DoodadHealth
+    DoodadHealth,
+    /** Key is a dialog; 1 while it is on screen, else 0. */
+    DialogVisible,
+    /** Key is a dialog button; how many times it has been clicked in this run. */
+    DialogButtonClicks
 };
 
 UENUM(BlueprintType)
@@ -517,6 +532,40 @@ struct AKUGCCORE_API FAkUGCRpgQuestDefinition
     /** 1..MaxObjectivesPerQuest objectives; the quest completes when all of them are filled. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
     TArray<FAkUGCRpgObjectiveDefinition> Objectives;
+};
+
+USTRUCT(BlueprintType)
+struct AKUGCCORE_API FAkUGCRpgDialogButtonDefinition
+{
+    GENERATED_BODY()
+
+    /** Globally unique like every other ID; SetDialogButtonEnabled and DialogButtonClicked name it directly. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FName Id;
+    /** Player-facing button caption. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FString Text;
+    /** False starts the run with this button greyed out (no runtime state is authored). */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    bool bEnabled = true;
+};
+
+USTRUCT(BlueprintType)
+struct AKUGCCORE_API FAkUGCRpgDialogDefinition
+{
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FName Id;
+    /** Panel title; empty means the panel has no title line. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FString DisplayName;
+    /** Panel body text; {variable_id} placeholders are replaced with current values when shown. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FString Message;
+    /** 1..MaxDialogButtons buttons, drawn in authored order. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    TArray<FAkUGCRpgDialogButtonDefinition> Buttons;
 };
 
 USTRUCT(BlueprintType)
@@ -757,6 +806,9 @@ struct AKUGCCORE_API FAkUGCRpgDocument
     /** Optional, written only when non-empty: the quest log offered to players. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
     TArray<FAkUGCRpgQuestDefinition> Quests;
+    /** Optional, written only when non-empty: modal dialogs shown by ShowDialog and answered by the player. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    TArray<FAkUGCRpgDialogDefinition> Dialogs;
     /** Optional, written only when non-empty: authored height platforms. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
     TArray<FAkUGCRpgTerrainPatch> Terrain;

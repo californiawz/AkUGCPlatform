@@ -1,4 +1,5 @@
 #include "Rpg/AkUGCRpgPlayerController.h"
+#include "Rpg/AkUGCRpgHUD.h"
 #include "Rpg/AkUGCRpgWorldSubsystem.h"
 #include "Engine/World.h"
 #include "InputCoreTypes.h"
@@ -22,6 +23,21 @@ void AAkUGCRpgPlayerController::SetupInputComponent()
     InputComponent->BindKey(EKeys::Eight, IE_Pressed, this, &AAkUGCRpgPlayerController::UseSlot4);
     InputComponent->BindKey(EKeys::Nine, IE_Pressed, this, &AAkUGCRpgPlayerController::UseSlot5);
     InputComponent->BindKey(EKeys::Zero, IE_Pressed, this, &AAkUGCRpgPlayerController::UseSlot6);
+    InputComponent->BindKey(EKeys::F9, IE_Pressed, this, &AAkUGCRpgPlayerController::ToggleQuestLog);
+}
+
+void AAkUGCRpgPlayerController::ToggleQuestLog()
+{
+    if (auto* Hud = Cast<AAkUGCRpgHUD>(GetHUD())) { Hud->ToggleQuestLog(); }
+}
+
+void AAkUGCRpgPlayerController::RpgClickDialog(const FString& DialogId, const FString& ButtonId)
+{
+    if (auto* Rpg = GetWorld()->GetSubsystem<UAkUGCRpgWorldSubsystem>())
+    {
+        FString Error;
+        Rpg->ClickDialogButton(FName(*DialogId), FName(*ButtonId), Error);
+    }
 }
 
 FName AAkUGCRpgPlayerController::UnitUnderCursor() const
@@ -51,8 +67,25 @@ void AAkUGCRpgPlayerController::RpgUseItem(int32 Slot)
 void AAkUGCRpgPlayerController::ClickWorld()
 {
     auto* Rpg = GetWorld()->GetSubsystem<UAkUGCRpgWorldSubsystem>();
+    if (!Rpg) { return; }
+    // A visible authored dialog is modal: the click either presses one of its buttons or is swallowed.
+    const auto* Hud = Cast<AAkUGCRpgHUD>(GetHUD());
+    if (Hud && !Hud->GetDrawnDialogId().IsNone())
+    {
+        float MouseX = 0.0f, MouseY = 0.0f;
+        if (GetMousePosition(MouseX, MouseY))
+        {
+            const FAkUGCRpgDialogHit* Button = Hud->HitDialogButton(FVector2D(MouseX, MouseY));
+            if (Button && Button->bEnabled)
+            {
+                FString Error;
+                Rpg->ClickDialogButton(Button->DialogId, Button->ButtonId, Error);
+            }
+        }
+        return;
+    }
     FHitResult Hit;
-    if (!Rpg || !GetHitResultUnderCursor(ECC_Visibility, true, Hit)) { return; }
+    if (!GetHitResultUnderCursor(ECC_Visibility, true, Hit)) { return; }
     FString Error;
     const FName Target = Rpg->GetEntityForActor(Hit.GetActor());
     if (Target.IsNone()) { Rpg->MovePlayerTo(Hit.Location, Error); return; }

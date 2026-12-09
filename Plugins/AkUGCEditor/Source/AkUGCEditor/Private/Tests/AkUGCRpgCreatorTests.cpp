@@ -305,4 +305,52 @@ bool FAkUGCRpgAuthorItemTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Item fields persisted"),C->GetDocument().Units[0].InventorySlots==6&&C->GetDocument().Units[2].Drops.Num()==1);
     C->NewExample(E);return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgAuthorDialogTest,"AkUGC.Editor.RpgCreator.DialogsAndButtons",EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgAuthorDialogTest::RunTest(const FString& Parameters)
+{
+    auto* C=GEditor?GEditor->GetEditorSubsystem<UAkUGCRpgCreatorSubsystem>():nullptr;
+    if(!TestNotNull(TEXT("Creator"),C)){return false;}
+    FString E;FName DialogId,ButtonId,TriggerId,Copy;C->NewExample(E);
+    const auto Dialog=[C,&DialogId](){return C->GetDocument().Dialogs.FindByPredicate([&DialogId](const auto& D){return D.Id==DialogId;});};
+    const auto Action=[C,&TriggerId](){return C->GetDocument().Triggers.FindByPredicate([&TriggerId](const auto& T){return T.Id==TriggerId;})->Actions[0];};
+    const auto Trigger=[C,&TriggerId](){return *C->GetDocument().Triggers.FindByPredicate([&TriggerId](const auto& T){return T.Id==TriggerId;});};
+    TestTrue(TEXT("Add dialog"),C->AddElement(EAkUGCRpgAuthorElement::Dialog,DialogId,E));
+    TestTrue(TEXT("Creation seeds one enabled button"),Dialog()&&Dialog()->Buttons.Num()==1&&Dialog()->Buttons[0].bEnabled);
+    ButtonId=Dialog()->Buttons[0].Id;
+    TestTrue(TEXT("Add trigger"),C->AddElement(EAkUGCRpgAuthorElement::Trigger,TriggerId,E));
+    TestTrue(TEXT("DialogButtonClicked runs on the authored button"),C->SetTriggerEvent(TriggerId,EAkUGCRpgEventType::DialogButtonClicked,ButtonId,E));
+    TestTrue(TEXT("Add ShowDialog"),C->AddAction(TriggerId,EAkUGCRpgActionType::ShowDialog,E));
+    TestEqual(TEXT("ShowDialog defaults to the only dialog"),Action().Key,DialogId);
+    TestTrue(TEXT("Add HideDialog"),C->AddAction(TriggerId,EAkUGCRpgActionType::HideDialog,E));
+    TestTrue(TEXT("Add SetDialogButtonEnabled"),C->AddAction(TriggerId,EAkUGCRpgActionType::SetDialogButtonEnabled,E));
+    TestEqual(TEXT("SetDialogButtonEnabled defaults to the first button"),Trigger().Actions[2].Target,ButtonId);
+    TestTrue(TEXT("Button click count is a condition operand"),[&](){
+        auto D=C->GetDocument();D.Triggers.Last().Conditions.Add(FAkUGCRpgCondition());
+        auto& Condition=D.Triggers.Last().Conditions.Last();
+        Condition.Operator=EAkUGCRpgConditionOperator::GreaterOrEqual;Condition.Value=1;
+        Condition.LeftExpression.Left.Type=EAkUGCRpgOperandType::DialogButtonClicks;Condition.LeftExpression.Left.Key=ButtonId;
+        return C->ApplyDocument(D,E);}());
+    TestTrue(TEXT("Rename button"),C->RenameIdentifier(ButtonId,TEXT("btn_ok"),E));
+    TestTrue(TEXT("Event key, action target and operand follow the button"),[&](){
+        const auto T=Trigger();return T.EventKey==TEXT("btn_ok")&&T.Actions[2].Target==TEXT("btn_ok")&&T.Conditions[0].LeftExpression.Left.Key==TEXT("btn_ok");}());
+    TestFalse(TEXT("Referenced dialog cannot be deleted"),C->DeleteElement(EAkUGCRpgAuthorElement::Dialog,DialogId,E));
+    TestTrue(TEXT("Rename dialog"),C->RenameIdentifier(DialogId,TEXT("gate_dialog"),E));
+    TestTrue(TEXT("ShowDialog, HideDialog and SetDialogButtonEnabled follow the dialog"),[&](){
+        const auto T=Trigger();return T.Actions[0].Key==TEXT("gate_dialog")&&T.Actions[1].Key==TEXT("gate_dialog")&&T.Actions[2].Key==TEXT("gate_dialog");}());
+    TestTrue(TEXT("Duplicate dialog"),C->DuplicateElement(EAkUGCRpgAuthorElement::Dialog,TEXT("gate_dialog"),Copy,E));
+    TestTrue(TEXT("Copy mints fresh button ids"),[&](){
+        const auto D=C->GetDocument();
+        const auto* Source=D.Dialogs.FindByPredicate([](const auto& V){return V.Id==TEXT("gate_dialog");});
+        const auto* Clone=D.Dialogs.FindByPredicate([&Copy](const auto& V){return V.Id==Copy;});
+        return Source&&Clone&&Clone->Buttons[0].Id!=Source->Buttons[0].Id;}());
+    TestTrue(TEXT("Delete unused copy"),C->DeleteElement(EAkUGCRpgAuthorElement::Dialog,Copy,E));
+    TestTrue(TEXT("Remove the trigger"),C->DeleteElement(EAkUGCRpgAuthorElement::Trigger,TriggerId,E));
+    TestTrue(TEXT("Now the dialog is unreferenced"),C->DeleteElement(EAkUGCRpgAuthorElement::Dialog,TEXT("gate_dialog"),E));
+    const FString File=FPaths::ProjectSavedDir()/TEXT("RpgCreatorTests/Dialogs.json");
+    C->NewExample(E);TestTrue(TEXT("Add dialog again"),C->AddElement(EAkUGCRpgAuthorElement::Dialog,DialogId,E));
+    TestTrue(TEXT("Save"),C->SaveProject(File,E));TestTrue(TEXT("Reload"),C->LoadProject(File,E));
+    TestEqual(TEXT("Dialogs persisted"),C->GetDocument().Dialogs.Num(),1);
+    TestEqual(TEXT("Button ids persisted"),C->GetDocument().Dialogs[0].Buttons.Num(),1);
+    C->NewExample(E);return true;
+}
 #endif

@@ -51,7 +51,7 @@ namespace AkUGCRpgDocumentPrivate
 
     const TCHAR* const Factions[] = { TEXT("Friendly"), TEXT("Hostile"), TEXT("Neutral") };
     const TCHAR* const Events[] = { TEXT("GameStart"), TEXT("Interact"), TEXT("UnitKilled"), TEXT("RegionEnter"), TEXT("Timer"), TEXT("Function"), TEXT("AbilityCast"), TEXT("ItemPickedUp"),
-        TEXT("QuestAccepted"), TEXT("QuestCompleted"), TEXT("DoodadDestroyed") };
+        TEXT("QuestAccepted"), TEXT("QuestCompleted"), TEXT("DoodadDestroyed"), TEXT("DialogButtonClicked") };
     const TCHAR* const ItemKinds[] = { TEXT("Stash"), TEXT("Equipment"), TEXT("Consumable") };
     const TCHAR* const AbilityTargets[] = { TEXT("Enemy"), TEXT("Ally"), TEXT("Self"), TEXT("NoTarget") };
     const TCHAR* const Operators[] = { TEXT("Equal"), TEXT("NotEqual"), TEXT("Less"), TEXT("GreaterOrEqual"), TEXT("Greater"), TEXT("LessOrEqual") };
@@ -61,10 +61,11 @@ namespace AkUGCRpgDocumentPrivate
         TEXT("ForEachUnitOfType"), TEXT("ForEachUnitInRegion"), TEXT("RunTrigger"),
         TEXT("CreateUnit"), TEXT("OrderMove"), TEXT("OrderAttack"), TEXT("OrderStop"),
         TEXT("CastAbility"), TEXT("ApplyBuff"), TEXT("RemoveBuff"), TEXT("GiveUnitItem"), TEXT("TakeUnitItem"), TEXT("CreateGroundItem"),
-        TEXT("AcceptQuest"), TEXT("CompleteQuest"), TEXT("FailQuest"), TEXT("AdvanceObjective"), TEXT("DamageDoodad") };
+        TEXT("AcceptQuest"), TEXT("CompleteQuest"), TEXT("FailQuest"), TEXT("AdvanceObjective"), TEXT("DamageDoodad"),
+        TEXT("ShowDialog"), TEXT("HideDialog"), TEXT("SetDialogButtonEnabled") };
     const TCHAR* const Operands[] = { TEXT("Literal"), TEXT("Variable"), TEXT("Random"), TEXT("ItemCount"),
         TEXT("UnitHealth"), TEXT("AliveUnits"), TEXT("ElapsedSeconds"), TEXT("KillCount"), TEXT("UnitMana"), TEXT("UnitHasBuff"), TEXT("UnitItemCount"), TEXT("UnitFreeSlots"),
-        TEXT("QuestState"), TEXT("QuestProgress"), TEXT("DoodadHealth") };
+        TEXT("QuestState"), TEXT("QuestProgress"), TEXT("DoodadHealth"), TEXT("DialogVisible"), TEXT("DialogButtonClicks") };
     const TCHAR* const ObjectiveKinds[] = { TEXT("Manual"), TEXT("Kill") };
     const TCHAR* const TerrainKinds[] = { TEXT("Grass"), TEXT("Dirt"), TEXT("Water"), TEXT("Stone") };
     const TCHAR* const DoodadKinds[] = { TEXT("Tree"), TEXT("Rock"), TEXT("Fence"), TEXT("Crate"), TEXT("Totem") };
@@ -482,7 +483,7 @@ namespace AkUGCRpgDocumentPrivate
     {
         if (!Fields(O, { TEXT("schemaVersion"), TEXT("displayName"), TEXT("units"), TEXT("items"),
             TEXT("entities"), TEXT("regions"), TEXT("variables"), TEXT("triggers") }, E, { TEXT("abilities"), TEXT("buffs"), TEXT("quests"),
-            TEXT("terrain"), TEXT("doodads"), TEXT("heightmap") })
+            TEXT("dialogs"), TEXT("terrain"), TEXT("doodads"), TEXT("heightmap") })
             || !Integer(O, TEXT("schemaVersion"), D.SchemaVersion, E)
             || !String(O, TEXT("displayName"), D.DisplayName, AkUGCRpgLimits::MaxDisplayNameLength, E)) { return false; }
         return Array(O, TEXT("units"), D.Units, AkUGCRpgLimits::MaxUnits,
@@ -632,6 +633,25 @@ namespace AkUGCRpgDocumentPrivate
                             if (bKill && !Name(J, TEXT("target"), Out.Target, E)) { return false; }
                             return !Has(J, TEXT("required")) || (Integer(J, TEXT("required"), Out.Required, E)
                                 && (Out.Required != 1 || Fail(E, TEXT("required must be omitted when it equals its default."))));
+                        }, E);
+            }, E)
+            && OptionalArray(O, TEXT("dialogs"), D.Dialogs, AkUGCRpgLimits::MaxDialogs,
+            [E](const FObject& I, FAkUGCRpgDialogDefinition& V)
+            {
+                return Fields(I, { TEXT("id"), TEXT("displayName"), TEXT("message"), TEXT("buttons") }, E)
+                    && Name(I, TEXT("id"), V.Id, E)
+                    && String(I, TEXT("displayName"), V.DisplayName, AkUGCRpgLimits::MaxDisplayNameLength, E)
+                    && String(I, TEXT("message"), V.Message, AkUGCRpgLimits::MaxTextLength, E)
+                    && Array(I, TEXT("buttons"), V.Buttons, AkUGCRpgLimits::MaxDialogButtons,
+                        [E](const FObject& J, FAkUGCRpgDialogButtonDefinition& Out)
+                        {
+                            if (!Fields(J, { TEXT("id"), TEXT("text"), TEXT("enabled") }, E)
+                                || !Name(J, TEXT("id"), Out.Id, E)
+                                || !String(J, TEXT("text"), Out.Text, AkUGCRpgLimits::MaxTextLength, E)) { return false; }
+                            const FValue Enabled = Field(J, TEXT("enabled"), EJson::Boolean);
+                            if (!Enabled.IsValid()) { return Fail(E, TEXT("enabled must be a boolean.")); }
+                            Out.bEnabled = Enabled->AsBool();
+                            return true;
                         }, E);
             }, E)
             && OptionalArray(O, TEXT("terrain"), D.Terrain, AkUGCRpgLimits::MaxTerrainPatches,
@@ -866,6 +886,21 @@ namespace AkUGCRpgDocumentPrivate
                     if (Out.Kind != EAkUGCRpgObjectiveKind::Manual) { J->SetStringField(TEXT("kind"), ObjectiveKinds[static_cast<uint8>(Out.Kind)]); }
                     if (!Out.Target.IsNone()) { WriteName(J, TEXT("target"), Out.Target); }
                     if (Out.Required != 1) { J->SetNumberField(TEXT("required"), Out.Required); }
+                    return J;
+                });
+                return I;
+            });
+        }
+        if (!D.Dialogs.IsEmpty())
+        {
+            WriteArray(O, TEXT("dialogs"), D.Dialogs, [](const FAkUGCRpgDialogDefinition& V)
+            {
+                FObject I = MakeShared<FJsonObject>(); WriteName(I, TEXT("id"), V.Id);
+                I->SetStringField(TEXT("displayName"), V.DisplayName); I->SetStringField(TEXT("message"), V.Message);
+                WriteArray(I, TEXT("buttons"), V.Buttons, [](const FAkUGCRpgDialogButtonDefinition& Out)
+                {
+                    FObject J = MakeShared<FJsonObject>(); WriteName(J, TEXT("id"), Out.Id);
+                    J->SetStringField(TEXT("text"), Out.Text); J->SetBoolField(TEXT("enabled"), Out.bEnabled);
                     return J;
                 });
                 return I;
@@ -1214,6 +1249,30 @@ bool FAkUGCRpgDocumentCodec::Validate(const FAkUGCRpgDocument& D, FString* Error
             }
         }
     }
+    if (D.Dialogs.Num() > AkUGCRpgLimits::MaxDialogs) { return Fail(Error, TEXT("RPG document exceeds its dialog budget.")); }
+    TSet<FName> DialogIds, DialogButtonIds;
+    for (const auto& Dialog : D.Dialogs)
+    {
+        if (!Register(Dialog.Id, &DialogIds)) { return false; }
+        if (!Text(Dialog.DisplayName, AkUGCRpgLimits::MaxDisplayNameLength)
+            || !Text(Dialog.Message, AkUGCRpgLimits::MaxTextLength, true)
+            || Dialog.Buttons.IsEmpty() || Dialog.Buttons.Num() > AkUGCRpgLimits::MaxDialogButtons)
+        {
+            return Fail(Error, TEXT("Invalid RPG dialog: optional title, a message and 1..8 buttons."));
+        }
+        FName Missing;
+        VisitPlaceholders(Dialog.Message, [&](int32, int32, FName Id) { if (Missing.IsNone() && !VariableIds.Contains(Id)) { Missing = Id; } });
+        if (!Missing.IsNone()) { return Fail(Error, FString::Printf(TEXT("Dialog placeholder {%s} is not a registered variable."), *Missing.ToString())); }
+        for (const auto& Button : Dialog.Buttons)
+        {
+            // Button ids are globally unique too: DialogButtonClicked and SetDialogButtonEnabled name them alone.
+            if (!Register(Button.Id, &DialogButtonIds)) { return false; }
+            if (!Text(Button.Text, AkUGCRpgLimits::MaxTextLength, true))
+            {
+                return Fail(Error, TEXT("Invalid RPG dialog button: a caption is required."));
+            }
+        }
+    }
     for (const auto& U : D.Units)
     {
         TSet<FName> Owned;
@@ -1267,6 +1326,8 @@ bool FAkUGCRpgDocumentCodec::Validate(const FAkUGCRpgDocument& D, FString* Error
         case EAkUGCRpgOperandType::QuestState: return bNoNumbers && QuestIds.Contains(O.Key);
         case EAkUGCRpgOperandType::QuestProgress: return bNoNumbers && ObjectiveIds.Contains(O.Key);
         case EAkUGCRpgOperandType::DoodadHealth: return bNoNumbers && DoodadIds.Contains(O.Key);
+        case EAkUGCRpgOperandType::DialogVisible: return bNoNumbers && DialogIds.Contains(O.Key);
+        case EAkUGCRpgOperandType::DialogButtonClicks: return bNoNumbers && DialogButtonIds.Contains(O.Key);
         default: return false;
         }
     };
@@ -1298,7 +1359,8 @@ bool FAkUGCRpgDocumentCodec::Validate(const FAkUGCRpgDocument& D, FString* Error
             || (T.Event == EAkUGCRpgEventType::ItemPickedUp && ItemIds.Contains(T.EventKey))
             || ((T.Event == EAkUGCRpgEventType::QuestAccepted || T.Event == EAkUGCRpgEventType::QuestCompleted)
                 && QuestIds.Contains(T.EventKey))
-            || (T.Event == EAkUGCRpgEventType::DoodadDestroyed && DoodadIds.Contains(T.EventKey));
+            || (T.Event == EAkUGCRpgEventType::DoodadDestroyed && DoodadIds.Contains(T.EventKey))
+            || (T.Event == EAkUGCRpgEventType::DialogButtonClicked && DialogButtonIds.Contains(T.EventKey));
         if (!bValidKey) { return Fail(Error, TEXT("RPG trigger eventKey has a missing or wrong-kind reference.")); }
         if (T.Conditions.Num() > AkUGCRpgLimits::MaxConditionsPerTrigger || T.Actions.Num() > AkUGCRpgLimits::MaxActionsPerTrigger)
         {
@@ -1345,7 +1407,7 @@ bool FAkUGCRpgDocumentCodec::Validate(const FAkUGCRpgDocument& D, FString* Error
                 || A.Type == EAkUGCRpgActionType::OrderAttack || A.Type == EAkUGCRpgActionType::CastAbility
                 || A.Type == EAkUGCRpgActionType::ApplyBuff || A.Type == EAkUGCRpgActionType::RemoveBuff
                 || A.Type == EAkUGCRpgActionType::GiveUnitItem || A.Type == EAkUGCRpgActionType::TakeUnitItem
-                || A.Type == EAkUGCRpgActionType::CreateGroundItem;
+                || A.Type == EAkUGCRpgActionType::CreateGroundItem || A.Type == EAkUGCRpgActionType::SetDialogButtonEnabled;
             if (!bTargeted && !A.Target.IsNone()) { return Fail(Error, TEXT("Only unit-creation, order, ability and buff actions may carry a target.")); }
             const bool bExpression = !A.AmountExpression.IsUnused();
             if (bExpression && (A.Amount != 0 || !ValidExpression(A.AmountExpression, bUnit)))
@@ -1488,6 +1550,20 @@ bool FAkUGCRpgDocumentCodec::Validate(const FAkUGCRpgDocument& D, FString* Error
                     || (!bExpression && (A.Amount < 1 || A.Amount > AkUGCRpgLimits::MaxObjectiveRequired)))
                 {
                     return Fail(Error, TEXT("AdvanceObjective requires an objective and 1..999 progress."));
+                }
+                break;
+            case EAkUGCRpgActionType::ShowDialog:
+            case EAkUGCRpgActionType::HideDialog:
+                if (!bNoAmount || !A.Target.IsNone() || !DialogIds.Contains(A.Key))
+                {
+                    return Fail(Error, TEXT("Show/HideDialog require a dialog and no amount or target."));
+                }
+                break;
+            case EAkUGCRpgActionType::SetDialogButtonEnabled:
+                if (bExpression || (A.Amount != 0 && A.Amount != 1) || !DialogIds.Contains(A.Key)
+                    || !DialogButtonIds.Contains(A.Target))
+                {
+                    return Fail(Error, TEXT("SetDialogButtonEnabled requires a dialog, one of its buttons and amount 0 (disable) or 1 (enable)."));
                 }
                 break;
             default: return Fail(Error, TEXT("Unknown RPG action type."));

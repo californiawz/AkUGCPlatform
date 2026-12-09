@@ -22,6 +22,9 @@ public:
     /** Exec: RpgUseItem <slot 1..6>. */
     UFUNCTION(Exec)
     void RpgUseItem(int32 Slot);
+    /** Exec: RpgClickDialog <dialogId> <buttonId>; drives the panel like a mouse click, for automation. */
+    UFUNCTION(Exec)
+    void RpgClickDialog(const FString& DialogId, const FString& ButtonId);
 private:
     void UseSlot1() { RpgUseItem(1); }
     void UseSlot2() { RpgUseItem(2); }
@@ -35,6 +38,7 @@ private:
     void CastSlot3() { RpgCast(3); }
     void CastSlot4() { RpgCast(4); }
     void ClickWorld();
+    void ToggleQuestLog();
     void InteractNearest();
     void AttackNearest();
 };
