@@ -372,6 +372,15 @@ void AAkUGCRpgPlayerController::ClientRpgRejoin_Implementation(int32 Slot, const
     }
 }
 
+void AAkUGCRpgPlayerController::ServerRpgRejoinAck_Implementation(int32 Index)
+{
+    if (auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr)
+    {
+        FString Message;
+        Net->HostRejoinAck(this, Index, Message);
+    }
+}
+
 void AAkUGCRpgPlayerController::ClientRpgRejoinChunk_Implementation(int32 Index, int32 ChunkCount,
     const TArray<FString>& Frames)
 {

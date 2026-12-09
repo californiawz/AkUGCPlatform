@@ -148,6 +148,10 @@ public:
         const FString& MapHash, int32 TotalFrames);
     /** Guest: one chunk of the replay; when the last one lands the guest is back in the match. */
     void GuestRejoinChunk(int32 Index, int32 ChunkCount, const TArray<FString>& Frames);
+    /** Host: the guest applied chunk `Index`; the next one goes out only because of this. */
+    void HostRejoinAck(AAkUGCRpgPlayerController* PC, int32 Index, FString& OutMessage);
+    int32 GetRejoinChunkIndex() const { return RejoinChunkIndex; }
+    int32 GetRejoinChunkCount() const { return RejoinSender.GetChunks(); }
     /** Guest: how far the rejoin has got, for the HUD and the probe. */
     int32 GetRejoinAppliedFrames() const { return RejoinProgress.GetApplied(); }
     int32 GetRejoinTotalFrames() const { return RejoinProgress.GetTotal(); }
@@ -221,6 +225,8 @@ private:
     void EnsureFaultConfigured();
     /** Applies the picture-path fault injection to one committed frame before it reaches the interpolator. */
     void ApplyInterpFaults(int32 Frame);
+    /** Host: sends the chunk the ACK flow says is due, or resends the one that timed out. */
+    void PumpRejoinChunks();
     /** One probe step; only ever called when LobbyProbeRequested() said so. */
     void LobbyProbeTick(float DeltaTime);
     /** Probe evidence: the lobby digest plus the panel digest, in one line a script can parse. */
@@ -248,6 +254,11 @@ private:
     /** Guest: how far the chunked rejoin has got. */
     FAkUGCRpgRejoinProgress RejoinProgress;
     int32 PendingRejoinChunks = 0;
+    /** Host: ACK-driven sender, one chunk in flight at a time. */
+    FAkUGCRpgRejoinSender RejoinSender;
+    TArray<FAkUGCRpgRejoinChunk> RejoinChunks;
+    TWeakObjectPtr<AAkUGCRpgPlayerController> RejoinTarget;
+    int32 RejoinChunkIndex = INDEX_NONE;
     /** Last link phase the probe reported, so only real transitions are logged. */
     int32 LastProbeLinkPhase = -1;
     double TransportDropPercent = 0.0;

@@ -286,3 +286,129 @@ FString FAkUGCRpgRejoinProgress::Describe() const
     const int32 Percent = FMath::Clamp(FMath::RoundToInt(100.0 * Applied / Total), 0, 100);
     return FString::Printf(TEXT("已重放 %d/%d 帧（%d%%）"), Applied, Total, Percent);
 }
+
+void FAkUGCRpgRejoinSender::Reset()
+{
+    Chunks.Reset();
+    Acked = 0;
+    InFlight = INDEX_NONE;
+    TotalFrames = 0;
+    AckedFrames = 0;
+    Resends = 0;
+    Attempts = 0;
+    SentAtSeconds = 0.0;
+    bFailed = false;
+    bHasSent = false;
+    FailReason.Reset();
+}
+
+void FAkUGCRpgRejoinSender::Begin(const TArray<FAkUGCRpgRejoinChunk>& InChunks, double NowSeconds)
+{
+    Reset();
+    Chunks = InChunks;
+    for (const FAkUGCRpgRejoinChunk& Chunk : Chunks)
+    {
+        TotalFrames += Chunk.Frames.Num();
+    }
+    if (Chunks.Num() > 0)
+    {
+        InFlight = 0;
+        bHasSent = false;
+        Attempts = 0;
+        SentAtSeconds = NowSeconds;
+    }
+}
+
+void FAkUGCRpgRejoinSender::ArmTimeout(double NowSeconds)
+{
+    SentAtSeconds = NowSeconds;
+    Attempts = 0;
+    bHasSent = false;
+}
+
+int32 FAkUGCRpgRejoinSender::TakeDueChunk(double NowSeconds)
+{
+    if (bFailed || Chunks.Num() == 0 || IsComplete())
+    {
+        return INDEX_NONE;
+    }
+    if (!bHasSent)
+    {
+        // A fresh chunk (the first one, or the one an ACK just promoted): hand it over immediately.
+        bHasSent = true;
+        ++Attempts;
+        SentAtSeconds = NowSeconds;
+        return InFlight;
+    }
+    if (NowSeconds - SentAtSeconds < AkUGCRpgLinkLimits::ChunkAckTimeoutSeconds)
+    {
+        return INDEX_NONE;
+    }
+    // Timed out: send the same chunk again, until the host decides the guest is never coming back.
+    ++Attempts;
+    ++Resends;
+    SentAtSeconds = NowSeconds;
+    if (Attempts > AkUGCRpgLinkLimits::MaxChunkResends)
+    {
+        bFailed = true;
+        FailReason = FString::Printf(TEXT("chunk %d was not acknowledged after %d attempts"), InFlight, Attempts - 1);
+        return INDEX_NONE;
+    }
+    return InFlight;
+}
+
+bool FAkUGCRpgRejoinSender::Ack(int32 Index, double NowSeconds, FString* Error)
+{
+    if (bFailed)
+    {
+        if (Error)
+        {
+            *Error = FailReason;
+        }
+        return false;
+    }
+    if (Index == INDEX_NONE)
+    {
+        if (Error)
+        {
+            *Error = TEXT("no chunk was acknowledged");
+        }
+        return false;
+    }
+    if (Index < Acked)
+    {
+        if (Error)
+        {
+            // A duplicate ACK is harmless but must not advance anything: the host would skip a chunk.
+            *Error = FString::Printf(TEXT("chunk %d was already acknowledged (%d so far)"), Index, Acked);
+        }
+        return false;
+    }
+    if (Index >= Chunks.Num())
+    {
+        if (Error)
+        {
+            *Error = FString::Printf(TEXT("chunk %d does not exist (there are %d)"), Index, Chunks.Num());
+        }
+        return false;
+    }
+    if (Index != InFlight)
+    {
+        if (Error)
+        {
+            *Error = FString::Printf(TEXT("chunk %d was acknowledged but %d is in flight"), Index, InFlight);
+        }
+        return false;
+    }
+    AckedFrames += Chunks[Index].Frames.Num();
+    ++Acked;
+    if (Acked >= Chunks.Num())
+    {
+        InFlight = INDEX_NONE;
+        ArmTimeout(NowSeconds);
+        return true;
+    }
+    InFlight = Acked;
+    ArmTimeout(NowSeconds);
+    return true;
+}

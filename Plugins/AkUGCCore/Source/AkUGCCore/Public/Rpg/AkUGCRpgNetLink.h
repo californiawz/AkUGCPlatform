@@ -14,6 +14,10 @@ namespace AkUGCRpgLinkLimits
     inline constexpr double RejoinTimeoutSeconds = 5.0;
     /** Frames per rejoin chunk: 60 frames is three seconds of match, small enough to show progress on. */
     inline constexpr int32 ChunkFrames = 60;
+    /** A chunk the guest has not acknowledged in this long is sent again. */
+    inline constexpr double ChunkAckTimeoutSeconds = 1.0;
+    /** After this many unanswered resends the host stops trying and tells the guest it failed. */
+    inline constexpr int32 MaxChunkResends = 5;
 }
 
 /** What the guest's connection looks like to the player. */
@@ -182,4 +186,46 @@ private:
     int32 Applied = 0;
     int32 Total = 0;
     int32 Chunks = 0;
+};
+
+/**
+ * Host-side flow control for a chunked rejoin: one chunk in flight, next one only after the guest says it landed.
+ *
+ * Sending every chunk at once is what makes "progress" a lie - the host would have handed the whole replay to the RPC
+ * queue and learned nothing about whether any of it arrived. This sender keeps exactly one chunk in flight, resends
+ * it on a timeout, and gives up (loudly) after a bounded number of tries.
+ */
+class AKUGCCORE_API FAkUGCRpgRejoinSender
+{
+public:
+    void Begin(const TArray<FAkUGCRpgRejoinChunk>& InChunks, double NowSeconds);
+    void Reset();
+    int32 GetChunks() const { return Chunks.Num(); }
+    int32 GetAcked() const { return Acked; }
+    int32 GetInFlight() const { return InFlight; }
+    int32 GetTotalFrames() const { return TotalFrames; }
+    int32 GetAckedFrames() const { return AckedFrames; }
+    int32 GetResends() const { return Resends; }
+    bool IsComplete() const { return Chunks.Num() > 0 && Acked >= Chunks.Num(); }
+    bool IsFailed() const { return bFailed; }
+    const FString& GetFailReason() const { return FailReason; }
+    /** The chunk to send right now: the first one on begin, the next one after an ACK, or the same one on a resend. */
+    int32 TakeDueChunk(double NowSeconds);
+    /** The guest applied chunk `Index`. Stale or unknown acknowledgements are refused, not folded in. */
+    bool Ack(int32 Index, double NowSeconds, FString* Error = nullptr);
+
+private:
+    void ArmTimeout(double NowSeconds);
+    TArray<FAkUGCRpgRejoinChunk> Chunks;
+    int32 Acked = 0;
+    int32 InFlight = INDEX_NONE;
+    int32 TotalFrames = 0;
+    int32 AckedFrames = 0;
+    int32 Resends = 0;
+    int32 Attempts = 0;
+    double SentAtSeconds = 0.0;
+    /** False means "the chunk in flight has not been handed to the wire yet", which is the state after an ACK. */
+    bool bHasSent = false;
+    bool bFailed = false;
+    FString FailReason;
 };

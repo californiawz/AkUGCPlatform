@@ -367,6 +367,8 @@ void UAkUGCRpgNetSubsystem::Tick(float DeltaTime)
     }
     if (Role == EAkUGCRpgRoomRole::Host)
     {
+        // The ACK flow needs a clock of its own: a chunk that never gets an answer is resent from here.
+        PumpRejoinChunks();
         HostTick(DeltaTime);
     }
     else if (Role == EAkUGCRpgRoomRole::Guest)
@@ -851,20 +853,11 @@ bool UAkUGCRpgNetSubsystem::HostRejoin(AAkUGCRpgPlayerController* PC, FName Play
         RoomPlayers.Add(RoomPlayer.ToString());
     }
     PC->ClientRpgRejoin(Slot.Slot, Slot.Player.ToString(), RoomPlayers, DocumentJson, MapHash, Plan.Num());
-    for (int32 Index = 0; Index < Chunks.Num(); ++Index)
-    {
-        TArray<FString> FrameJsons;
-        FrameJsons.Reserve(Chunks[Index].Frames.Num());
-        for (const FAkUGCRpgRoomFrame& Frame : Chunks[Index].Frames)
-        {
-            FString Json;
-            if (FAkUGCRpgRoomFrame::Serialize(Frame, Json, &Error))
-            {
-                FrameJsons.Add(Json);
-            }
-        }
-        PC->ClientRpgRejoinChunk(Index, Chunks.Num(), FrameJsons);
-    }
+    // One chunk in flight: the rest go out only when the guest says the previous one landed.
+    RejoinChunks = Chunks;
+    RejoinTarget = PC;
+    RejoinSender.Begin(RejoinChunks, GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0);
+    PumpRejoinChunks();
     OutMessage = FString::Printf(TEXT("re-admitted at frame %d with %d recorded frame(s) in %d chunk(s)"),
         Plan.GetLastFrame() + 1, Plan.Num(), Chunks.Num());
     UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] %s"), *OutMessage);
@@ -949,6 +942,11 @@ void UAkUGCRpgNetSubsystem::GuestRejoinChunk(int32 Index, int32 ChunkCount, cons
     Link.NoteRejoinProgress(RejoinProgress.GetApplied(), RejoinProgress.GetTotal());
     UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] REJOIN chunk %d/%d applied=%d/%d frame=%d"), Index + 1, ChunkCount,
         RejoinProgress.GetApplied(), RejoinProgress.GetTotal(), Client.GetFrame());
+    if (AAkUGCRpgPlayerController* PC = LocalController())
+    {
+        // The host sends the next chunk only because of this line.
+        PC->ServerRpgRejoinAck(Index);
+    }
     if (Index + 1 < ChunkCount)
     {
         return;
@@ -1774,6 +1772,80 @@ void UAkUGCRpgNetSubsystem::ApplyInterpFaults(int32 Frame)
     {
         ++InterpFaultHeld;
     }
+}
+
+void UAkUGCRpgNetSubsystem::PumpRejoinChunks()
+{
+    UWorld* World = GetWorld();
+    if (!World || RejoinChunks.Num() == 0)
+    {
+        return;
+    }
+    const double Now = World->GetTimeSeconds();
+    AAkUGCRpgPlayerController* PC = RejoinTarget.Get();
+    const int32 Index = RejoinSender.TakeDueChunk(Now);
+    if (RejoinSender.IsFailed())
+    {
+        const FString Reason = RejoinSender.GetFailReason();
+        UE_LOG(LogTemp, Warning, TEXT("[AkUGCRpgNet] rejoin flow failed: %s"), *Reason);
+        if (PC)
+        {
+            PC->ClientRpgRejoinFailed(Reason);
+        }
+        RejoinSender.Reset();
+        RejoinChunks.Reset();
+        RejoinTarget.Reset();
+        return;
+    }
+    if (Index == INDEX_NONE || !PC || !RejoinChunks.IsValidIndex(Index))
+    {
+        return;
+    }
+    TArray<FString> FrameJsons;
+    FrameJsons.Reserve(RejoinChunks[Index].Frames.Num());
+    for (const FAkUGCRpgRoomFrame& Frame : RejoinChunks[Index].Frames)
+    {
+        FString Json;
+        if (FAkUGCRpgRoomFrame::Serialize(Frame, Json))
+        {
+            FrameJsons.Add(Json);
+        }
+    }
+    RejoinChunkIndex = Index;
+    PC->ClientRpgRejoinChunk(Index, RejoinChunks.Num(), FrameJsons);
+    UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] REJOIN sent chunk %d/%d (%d frames, attempt %d)"), Index + 1,
+        RejoinChunks.Num(), FrameJsons.Num(), RejoinSender.GetResends() + 1);
+}
+
+void UAkUGCRpgNetSubsystem::HostRejoinAck(AAkUGCRpgPlayerController* PC, int32 Index, FString& OutMessage)
+{
+    UWorld* World = GetWorld();
+    if (!World || Index == INDEX_NONE)
+    {
+        OutMessage = TEXT("no chunk was acknowledged");
+        return;
+    }
+    FString Error;
+    if (!RejoinSender.Ack(Index, World->GetTimeSeconds(), &Error))
+    {
+        OutMessage = Error;
+        UE_LOG(LogTemp, Warning, TEXT("[AkUGCRpgNet] rejoin ACK refused: %s"), *Error);
+        return;
+    }
+    UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] REJOIN ACK %d/%d (frames %d/%d)"), RejoinSender.GetAcked(),
+        RejoinChunks.Num(), RejoinSender.GetAckedFrames(), RejoinSender.GetTotalFrames());
+    if (RejoinSender.IsComplete())
+    {
+        OutMessage = FString::Printf(TEXT("all %d chunk(s) acknowledged, %d frames"), RejoinChunks.Num(),
+            RejoinSender.GetAckedFrames());
+        UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] REJOIN ACKED all %d chunk(s)"), RejoinChunks.Num());
+        RejoinChunks.Reset();
+        RejoinTarget.Reset();
+        return;
+    }
+    OutMessage = FString::Printf(TEXT("chunk %d acknowledged"), Index + 1);
+    // The next chunk is due right now, and this is the only thing that sends it.
+    PumpRejoinChunks();
 }
 
 void UAkUGCRpgNetSubsystem::LobbyProbeLogSnapshot(const TCHAR* RoleLabel)

@@ -282,4 +282,82 @@ bool FAkUGCRpgRejoinChunkTest::RunTest(const FString& Parameters)
     TestFalse(TEXT("An empty chunk is refused"), Progress.NoteChunkApplied(0, &Error));
     return true;
 }
+/**
+ * One chunk in flight, and the next one only after the guest says the previous one landed.
+ *
+ * Sending everything at once makes progress a lie: the host would have queued the whole replay and learned nothing.
+ * This test pins the three behaviours that make the flow control real - the next chunk waits for an ACK, a silent
+ * guest gets the *same* chunk again, and a host that never hears back gives up instead of resending forever.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgRejoinSenderTest,"AkUGC.Core.Rpg.RejoinAck",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgRejoinSenderTest::RunTest(const FString& Parameters)
+{
+    using namespace AkUGCRpgLinkTestsPrivate;
+    FAkUGCRpgRejoinBuffer Plan;
+    Plan.Begin();
+    FString Error;
+    for (int32 Index = 0; Index < 6; ++Index)
+    {
+        Plan.AddFrame(Frame(Index), &Error);
+    }
+    const TArray<FAkUGCRpgRejoinChunk> Chunks = AkUGCRpgSplitRejoinChunks(Plan, 2);
+    TestEqual(TEXT("Six frames make three chunks"), Chunks.Num(), 3);
+
+    FAkUGCRpgRejoinSender Sender;
+    Sender.Begin(Chunks, 10.0);
+    TestEqual(TEXT("The sender knows how many frames it owes"), Sender.GetTotalFrames(), 6);
+    TestEqual(TEXT("Chunk 0 is in flight"), Sender.GetInFlight(), 0);
+    TestEqual(TEXT("The first chunk goes out immediately"), Sender.TakeDueChunk(10.0), 0);
+    TestEqual(TEXT("Nothing else goes out before an ACK"), Sender.TakeDueChunk(10.5), INDEX_NONE);
+
+    // The ACK promotes the next chunk, which is then due at once.
+    TestTrue(TEXT("Chunk 0 is acknowledged"), Sender.Ack(0, 10.6, &Error));
+    TestEqual(TEXT("The ACK is counted"), Sender.GetAcked(), 1);
+    TestEqual(TEXT("...and its frames are"), Sender.GetAckedFrames(), 2);
+    TestEqual(TEXT("Chunk 1 is now in flight"), Sender.GetInFlight(), 1);
+    TestEqual(TEXT("The next chunk goes out right away"), Sender.TakeDueChunk(10.6), 1);
+
+    // A silent guest gets the same chunk again - not the next one.
+    TestEqual(TEXT("A resend is due after the timeout"),
+        Sender.TakeDueChunk(10.6 + AkUGCRpgLinkLimits::ChunkAckTimeoutSeconds + 0.01), 1);
+    TestEqual(TEXT("The resend is counted"), Sender.GetResends(), 1);
+    TestEqual(TEXT("A resend does not advance anything"), Sender.GetAcked(), 1);
+
+    // Stale and bogus acknowledgements are refused instead of silently skipping a chunk.
+    TestFalse(TEXT("A duplicate ACK is refused"), Sender.Ack(0, 11.0, &Error));
+    TestTrue(TEXT("...and explains itself"), Error.Contains(TEXT("already acknowledged")));
+    TestFalse(TEXT("An out-of-range ACK is refused"), Sender.Ack(9, 11.0, &Error));
+    TestFalse(TEXT("An ACK for a chunk that is not in flight is refused"), Sender.Ack(2, 11.0, &Error));
+
+    // Bounded retries: a guest that never answers must not keep the host resending forever.
+    double Now = 11.7;
+    int32 Resends = Sender.GetResends();
+    while (!Sender.IsFailed() && Now < 20.0)
+    {
+        Now += AkUGCRpgLinkLimits::ChunkAckTimeoutSeconds + 0.01;
+        if (Sender.TakeDueChunk(Now) != INDEX_NONE)
+        {
+            ++Resends;
+        }
+    }
+    TestTrue(TEXT("The host eventually gives up"), Sender.IsFailed());
+    TestTrue(TEXT("...and says which chunk"), Sender.GetFailReason().Contains(TEXT("chunk 1")));
+    TestTrue(TEXT("...after a bounded number of resends"), Resends <= AkUGCRpgLinkLimits::MaxChunkResends + 1);
+    TestEqual(TEXT("A failed sender sends nothing more"), Sender.TakeDueChunk(Now + 10.0), INDEX_NONE);
+    TestFalse(TEXT("...and takes no more ACKs"), Sender.Ack(1, Now, &Error));
+
+    // The happy path: three ACKs finish the replay.
+    FAkUGCRpgRejoinSender Good;
+    Good.Begin(Chunks, 30.0);
+    for (int32 Index = 0; Index < 3; ++Index)
+    {
+        TestEqual(TEXT("Each chunk goes out when it is its turn"), Good.TakeDueChunk(30.0 + Index), Index);
+        TestTrue(TEXT("Every ACK is accepted"), Good.Ack(Index, 30.0 + Index + 0.1, &Error));
+    }
+    TestTrue(TEXT("Three ACKs complete the rejoin"), Good.IsComplete());
+    TestEqual(TEXT("...covering every frame"), Good.GetAckedFrames(), 6);
+    TestEqual(TEXT("...with no resends"), Good.GetResends(), 0);
+    return true;
+}
 #endif

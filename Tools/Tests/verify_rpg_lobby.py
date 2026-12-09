@@ -350,6 +350,30 @@ def verify(args):
             chunks = re.findall(r"REJOIN chunk (\d+)/(\d+) applied=(\d+)/(\d+)", guest_text)
             check("rejoin_arrived_in_chunks", bool(chunks) and int(chunks[-1][1]) >= 2,
                   f"chunks={len(chunks)} last={chunks[-1] if chunks else None}")
+            acked = re.findall(r"REJOIN ACK (\d+)/(\d+)", host_text)
+            check("every_chunk_was_acknowledged",
+                  bool(acked) and int(acked[-1][0]) == int(acked[-1][1]) and int(acked[-1][1]) >= 2,
+                  f"acks={acked}")
+            # The flow is strictly send(k) -> ACK(k) -> send(k+1): send and ACK must alternate and name the same
+            # chunk, and each send is either the next chunk or the first one of a fresh rejoin cycle (a guest can be
+            # kicked again later in the run). Identical adjacent lines are collapsed because the log is read twice.
+            # Read the host's own log file, not the concatenation of abslog + stdout: the same lines would appear
+            # twice and the alternation check would see two sends in a row.
+            host_only = read(output / "host.log")
+            stream = re.findall(r"REJOIN (sent chunk|ACK) (\d+)/", host_only)
+            # send(k) must be answered by ACK(k), and ACK(k) may only be followed by the next chunk (or the first
+            # chunk of a fresh rejoin cycle). Anything else means the host ran ahead of the acknowledgements.
+            sequence_ok = len(stream) >= 2
+            for index in range(len(stream) - 1):
+                kind, number = stream[index]
+                next_kind, next_number = stream[index + 1]
+                if kind == "sent chunk":
+                    sequence_ok = sequence_ok and next_kind == "ACK" and next_number == number
+                else:
+                    sequence_ok = sequence_ok and next_kind == "sent chunk"                         and int(next_number) in (int(number) + 1, 1)
+            sends = [int(value) for kind, value in stream if kind == "sent chunk"]
+            check("ack_drove_the_chunk_sequence", sequence_ok and len(sends) >= 2,
+                  f"sends={sends} stream={stream}")
             check("rejoin_progress_was_reported",
                   bool(chunks) and int(chunks[-1][2]) == int(chunks[-1][3]) and int(chunks[-1][3]) > 0,
                   f"applied={chunks[-1][2]}/{chunks[-1][3]}" if chunks else "no chunk lines")

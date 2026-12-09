@@ -616,3 +616,20 @@
 - 验证（真实数字）：Build.bat `Result: Succeeded`；定向 `RunTests AkUGC.Core.Rpg.Rejoin` **3/3**（新增 `RejoinChunks`：7 帧按 3 切 → 3 块且 3/3/1、块起点连续、0 块大小时逐帧、空计划 0 块、进度 3+3+1 到 100%、越界块被拒并报 `8 of 7`、空块被拒）；全量 `Automation RunTests AkUGC` **274** 项全部通过、0 失败（上一轮 273 + 本轮 1，`Saved/Logs/RpgFull18.log`）；`python Tools/Tests/verify_rpg_lobby.py --rejoin --forged-ticket` **43/43 通过、53.0 秒**，证据：`rejoin header: 6 recorded frame(s) incoming` → `REJOIN chunk 1/3 applied=2/6 frame=2` → `chunk 2/3 applied=4/6 frame=4` → `chunk 3/3 applied=6/6 frame=6` → `REJOINED frame=6`（`Saved/Acceptance/RpgLobby/20261209_220436/lobby_result.json`）；健康链路 31/31 仍绿；`Tools/Tests/verify_rpg_boundary.py` 通过。
 - 已知限制：块大小是常数/命令行，不按带宽或帧数自适应；块之间没有确认——主机一次性把所有块推进 RPC 队列，客机只负责按序应用，所以"进度"反映的是应用速度而不是网络速度；重放总帧数仍受 1800 帧上限约束；HUD 只有文字百分比，没有进度条；块内任何一帧应用失败只会中断该块并写日志，不会回滚或重来。
 - 仍未实现（对照 War3 编辑器）：分块的流量控制与确认；状态快照式长局重连；重连后补播中断画面；账号级身份；不可靠通道 + 序号/确认的完整传输层；服务器权威校验与防作弊；回放播放器 UI；跨设备/跨网络的多端验收。
+
+## 第四十轮：分块重放的流量控制（ACK 驱动 + 超时重发 + 归档前的一次次确认）
+
+- 目标：上一轮把重放切成块，但主机是**一次性把所有块推进 RPC 队列**的——所谓"进度"反映的是客机应用速度，主机根本不知道哪块到了。本轮把分块真正做成一条流量控制：**同一时刻只有一个块在飞**，客机每应用完一块回 ACK，主机收到 ACK 才发下一块；ACK 超时就重发同一块，重发次数用完就判定失败并告诉客机。
+- Core（`FAkUGCRpgRejoinSender`，`AkUGCCore/Public/Rpg/AkUGCRpgNetLink.h`）：
+  - `Begin(chunks, now)` 只把第 0 块放进 in-flight；`TakeDueChunk(now)` 是唯一的"发不发"出口：新块（刚 Begin 或被 ACK 提升的那个）立刻发出，其余时间看是否超时（`ChunkAckTimeoutSeconds=1.0`）决定是否**重发同一块**，重发次数超过 `MaxChunkResends=5` 就把 `IsFailed()` 置真并给出 `chunk 1 was not acknowledged after 5 attempts`。
+  - `Ack(Index, now)`：只接受**当前 in-flight** 的那一块；重复 ACK（`Index < Acked`）、越界（`>= Chunks.Num()`）、以及"ACK 了不在飞的块"都会被拒并说明原因——否则主机会悄悄跳块，客机的重放就会缺一段。
+  - 计数 `Acked/AckedFrames/Resends/TotalFrames` 供日志与断言。
+- UE：
+  - `HostRejoin` 不再逐块发送：建好 `RejoinChunks` + `RejoinSender.Begin`，然后 `PumpRejoinChunks()` 发第一块；每块日志 `REJOIN sent chunk i/n (frames, attempt a)`。
+  - 新 RPC `ServerRpgRejoinAck(Index)` → `HostRejoinAck` → `REJOIN ACK i/n (frames a/total)`，完成时 `REJOIN ACKED all n chunk(s)`，否则立刻 `PumpRejoinChunks()` 发下一块。
+  - 主机 `Tick` 每帧调 `PumpRejoinChunks()`：没有 ACK 时由它负责超时重发；判定失败时给客机发 `ClientRpgRejoinFailed` 并清空会话。
+  - 客机 `GuestRejoinChunk` 应用完立刻 `ServerRpgRejoinAck(Index)`——**下一块只因为这一行才发出**。
+- 验收（`--rejoin --forged-ticket`）：新增断言 `every_chunk_was_acknowledged`（主机 ACK 序列走完 3/3）与 `ack_drove_the_chunk_sequence`——严格检查 `send(k) → ACK(k) → send(k+1)` 的交替与编号，正则只读 `host.log` 本体（`host_text` 是 abslog + stdout 的拼接，同一行会出现两次，前两版断言就是被这个坑绊了两次：第一次把重复行当成两个块，第二次把"ACK(k) 后面必须是 k+1"错写成了"编号必须相同"）。
+- 验证（真实数字）：Build.bat `Result: Succeeded`；定向 `RunTests AkUGC.Core.Rpg.Rejoin` **4/4**（新增 `RejoinAck`：Begin 后只发第 0 块、ACK 前不发别的、超时重发**同一块**且不推进、重复/越界/不在飞的三类 ACK 各自被拒、无人应答时在第 5 次重发后失败且不再发、三个 ACK 走完 6 帧且零重发）；全量 `Automation RunTests AkUGC` **275** 项全部通过、0 失败（上一轮 274 + 本轮 1，`Saved/Logs/RpgFull19.log`）；`python Tools/Tests/verify_rpg_lobby.py --rejoin --forged-ticket` **45/45 通过、47.3 秒**，主机日志序列 `REJOIN sent chunk 1/3 → REJOIN ACK 1/3 → sent chunk 2/3 → ACK 2/3 → sent chunk 3/3 → ACK 3/3 → REJOIN ACKED all 3 chunk(s)`；健康链路 31/31 仍绿；`Tools/Tests/verify_rpg_boundary.py` 通过。
+- 已知限制：流量控制是**停等式**（stop-and-wait），一个 RTT 一块，长局（1800 帧 / 30 块）理论上要 30 个 RTT——想快需要一个窗口 >1；ACK 丢失会触发重发，客机重复应用同一块会被 `RejoinProgress` 的越界检查拒掉（当前实现是丢弃并继续，不是回滚）；失败后只通知客机 `rejoin FAILED`，不做自动重试或降级到"只观战"；块的超时/重发窗口都是常数，未按 RTT 自适应。
+- 仍未实现（对照 War3 编辑器）：滑动窗口与 RTT 自适应；状态快照式长局重连；重连后补播中断画面；账号级身份；不可靠通道 + 序号/确认的完整传输层；服务器权威校验与防作弊；回放播放器 UI；跨设备/跨网络的多端验收。
