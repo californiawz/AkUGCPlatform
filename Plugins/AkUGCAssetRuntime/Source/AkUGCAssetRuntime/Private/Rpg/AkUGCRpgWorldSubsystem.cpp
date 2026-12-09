@@ -302,12 +302,48 @@ void UAkUGCRpgWorldSubsystem::LogDialogState(const TCHAR* Why) const
         Visible.IsEmpty() ? TEXT("<none>") : *Visible, *LastStatus);
 }
 
+void UAkUGCRpgWorldSubsystem::SetClientSimulation(bool bEnabled)
+{
+    bClientSimulation = bEnabled;
+    if (!bEnabled)
+    {
+        // Left the room: there is nobody to interpolate against, and stale samples would draw ghosts.
+        Interpolator.Reset();
+    }
+}
+
+void UAkUGCRpgWorldSubsystem::PushInterpolationSample(int32 Frame, double TimeSeconds)
+{
+    if (!bClientSimulation)
+    {
+        return;
+    }
+    TArray<FAkUGCRpgInterpSample> Samples;
+    const auto Snapshot = Runtime.GetSnapshot();
+    Samples.Reserve(Snapshot.Units.Num());
+    for (const FAkUGCRpgUnitState& Unit : Snapshot.Units)
+    {
+        FAkUGCRpgInterpSample Sample;
+        Sample.UnitId = Unit.Id;
+        Sample.Location = Unit.Location;
+        Samples.Add(Sample);
+    }
+    FString Error;
+    if (!Interpolator.PushFrame(Frame, TimeSeconds, Samples, &Error))
+    {
+        // A duplicate or an older frame is a transport hiccup, not a reason to stop drawing.
+        UE_LOG(LogTemp, Verbose, TEXT("[AkUGCRpgInterp] %s"), *Error);
+    }
+}
+
 void UAkUGCRpgWorldSubsystem::Tick(float DeltaTime)
 {
     if (!IsTickable()) { return; }
     if (bExternalClock)
     {
         // A room owns the clock; advancing here as well would play the match twice and desync every peer.
+        // The guest only moves its *render* clock, which is what makes 20 committed frames a second look smooth.
+        Interpolator.Advance(DeltaTime);
         RefreshPresentation();
         return;
     }
@@ -665,13 +701,25 @@ void UAkUGCRpgWorldSubsystem::UpdateVisuals()
         auto* Actor = FindVisual(Unit.Id);        if (!Actor) { Actor = SpawnVisual(Unit); }
         if (!Actor) { continue; }
         Actor->SetActorHiddenInGame(!Unit.bAlive); Actor->SetActorEnableCollision(Unit.bAlive);
+        // The simulation's position is the truth; the interpolated one is only what the guest is allowed to draw.
+        // Everything below (rotation, ground height) works off the drawn position so the body never separates
+        // from its own facing.
+        FVector Drawn = Unit.Location;
+        if (Interpolator.IsRunning())
+        {
+            FVector Smoothed;
+            if (Interpolator.Sample(Unit.Id, Smoothed) != EAkUGCRpgInterpMode::Missing)
+            {
+                Drawn = Smoothed;
+            }
+        }
         const FVector Prev = PreviousLocations.FindRef(Unit.Id);
-        const FVector Movement = Unit.Location - Prev;
+        const FVector Movement = Drawn - Prev;
         // Heightmap documents already carry the ground height in Location.Z; plateaus only raise the visual.
-        const double StandingZ = FMath::Max(Unit.Location.Z, GroundHeightAt(Unit.Location));
-        Actor->SetActorLocation(FVector(Unit.Location.X, Unit.Location.Y, StandingZ + 90.0));
+        const double StandingZ = FMath::Max(Drawn.Z, GroundHeightAt(Drawn));
+        Actor->SetActorLocation(FVector(Drawn.X, Drawn.Y, StandingZ + 90.0));
         if (Movement.SizeSquared2D() > 0.01) { Actor->SetActorRotation(FRotator(0,Movement.Rotation().Yaw,0)); }
-        PreviousLocations.Add(Unit.Id,Unit.Location);
+        PreviousLocations.Add(Unit.Id,Drawn);
     }
 }
 

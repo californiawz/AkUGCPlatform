@@ -431,6 +431,9 @@ void UAkUGCRpgNetSubsystem::GuestTick(float DeltaTime)
         return;
     }
     RpgSubsystem->RefreshPresentation();
+    // Each committed frame becomes an interpolation sample: the guest draws between frames, never the raw steps.
+    RpgSubsystem->PushInterpolationSample(Client.GetFrame(),
+        Client.GetFrame() * (AkUGCRpgNetRecipe::FrameMilliseconds / 1000.0));
     if (AAkUGCRpgPlayerController* PC = LocalController())
     {
         for (const FAkUGCRpgRoomApplyReport& Report : Reports)
@@ -1483,5 +1486,19 @@ void UAkUGCRpgNetSubsystem::LobbyProbeTick(float DeltaTime)
         bLobbyProbeFrameLogged = true;
         UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=guest frame=%d buffered=%d"),
             Client.GetFrame(), Client.GetBufferedFrames());
+    }
+    // Smoothing needs two frames to work with, so it is reported as its own fact instead of being squeezed into the
+    // frame-1 line (where the buffer is still too shallow to say anything).
+    if (Role == EAkUGCRpgRoomRole::Guest && !bLobbyProbeInterpLogged)
+    {
+        if (auto* RpgSubsystem = Rpg(); RpgSubsystem && RpgSubsystem->IsInterpolating())
+        {
+            bLobbyProbeInterpLogged = true;
+            UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=guest interp=1 frames=%d linear=%d snapped=%d "
+                "teleport=%d lag=%.3f"),
+                RpgSubsystem->GetInterpolatedFrames(), RpgSubsystem->GetInterpolatedSamples(),
+                RpgSubsystem->GetSnappedSamples(), RpgSubsystem->GetTeleportSamples(),
+                RpgSubsystem->GetInterpolationLag());
+        }
     }
 }

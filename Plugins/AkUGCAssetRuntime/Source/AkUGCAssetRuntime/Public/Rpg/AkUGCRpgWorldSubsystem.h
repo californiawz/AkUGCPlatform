@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "Rpg/AkUGCRpgDocument.h"
+#include "Rpg/AkUGCRpgInterp.h"
 #include "Rpg/AkUGCRpgRuntime.h"
 #include "AkUGCRpgWorldSubsystem.generated.h"
 
@@ -69,9 +70,21 @@ public:
      * A lockstep guest simulates the host's document on its own machine; this lets it load and start a world that
      * the plain client path refuses (there is no authority here, the room is the authority).
      */
-    void SetClientSimulation(bool bEnabled) { bClientSimulation = bEnabled; }
+    void SetClientSimulation(bool bEnabled);
     UFUNCTION(BlueprintPure, Category="UGC|RPG")
     bool IsClientSimulation() const { return bClientSimulation; }
+    /**
+     * Records where every unit is at a committed frame, so the guest can draw between frames instead of stepping.
+     * The simulation is untouched: only the actor transforms read from this.
+     */
+    void PushInterpolationSample(int32 Frame, double TimeSeconds);
+    UFUNCTION(BlueprintPure, Category="UGC|RPG")
+    bool IsInterpolating() const { return Interpolator.IsRunning(); }
+    int32 GetInterpolatedFrames() const { return Interpolator.GetBufferedFrames(); }
+    int32 GetInterpolatedSamples() const { return Interpolator.GetLinearSamples(); }
+    int32 GetSnappedSamples() const { return Interpolator.GetSnappedSamples(); }
+    int32 GetTeleportSamples() const { return Interpolator.GetTeleportSamples(); }
+    double GetInterpolationLag() const { return Interpolator.GetLagSeconds(); }
     /** Re-renders the current snapshot without advancing time; external clock drivers call this each tick. */
     void RefreshPresentation() { UpdateVisuals(); PlayPendingSounds(); }
     /** Trigger debugger switch: while on, every executed action is appended to the snapshot's DebugTrace. */
@@ -120,6 +133,8 @@ private:
      * a missing asset only logs, because authored audio must never break a running game. */
     void PlayPendingSounds();
     FAkUGCRpgRuntime Runtime;
+    /** Guest-side visual smoothing; empty while this machine is not a room's client. */
+    FAkUGCRpgVisualInterpolator Interpolator;
     TMap<FName,TWeakObjectPtr<AActor>> Visuals;
     TMap<FName,TWeakObjectPtr<AActor>> GroundVisuals;
     /** Doodad Id -> spawned prop actor, so a destroyed prop can be hidden without rebuilding the scene. */

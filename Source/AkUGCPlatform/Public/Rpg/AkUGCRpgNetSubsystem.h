@@ -183,6 +183,7 @@ private:
     bool bLobbyProbeOpened = false;
     bool bLobbyProbeStarted = false;
     bool bLobbyProbeFrameLogged = false;
+    bool bLobbyProbeInterpLogged = false;
     bool bLobbyProbeReadySent = false;
     bool bLobbyProbeWarned = false;
     double LobbyProbeElapsed = 0.0;

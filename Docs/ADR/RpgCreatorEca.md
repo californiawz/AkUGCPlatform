@@ -450,3 +450,23 @@
 - 过程中被验收抓到的真实问题（记录以免重犯）：先只放开守卫 → 帧 0 立刻 desync（客机 8674d4… 每轮稳定、主机每轮不同）；再冻结时钟 → 仍然 desync（大厅之前那 1 秒的 tick 还在）；直到加了"开局前重基线"才一致。这三步说明**上一轮的 `no_desync` 断言是必须的**，只测"客人有帧了"会漏掉真正的分歧。
 - 已知限制：客机只验证到"帧被应用且哈希一致"，**客机的画面表现没有肉眼验收**（nullrhi，靠 `RefreshPresentation` 的可信度）；重基线会在开局瞬间重建一次场景（视觉上是瞬移，war3 进图本身就有加载）；`-RpgNet=join` 的独立入口仍要求座位名（`-RpgPlayer=`），不经过大厅时命令槽位退回"我一个座"；随机种子现在全确定（同图同流），如果将来要"每局不同"就得在握手协议里加一个共享 seed 字段；`ClientRpgJoined` 的签名变了，旧版本客户端不能和新主机混跑（没有协议版本号，同版本发布内自洽）。
 - 仍未实现（对照 War3 编辑器）：服务器权威校验与防作弊；观战与回放播放器 UI；动态帧长与远端插值（客机现在是"收到即应用"，没有插值）；跨设备/跨网络的多端验收。
+
+## 第三十轮：客机远端插值（按帧时间戳平滑显示，不动模拟）
+
+- 目标：上一轮客机终于开始模拟，但它收到的位置是**每秒 20 次**的台阶：单位站住三个渲染帧，然后跳一下。本轮只解决"看起来"，不碰"算得对"：模拟状态、帧哈希、desync 判定全部继续用主机下发的原始位置，只有 actor 的 transform 读插值结果。
+- 为什么插值必须放在 Core：插值器是一段纯逻辑（两条帧记录 + 一个渲染时钟 + 采样规则），把它放在 `AkUGCCore` 里就能在没有引擎的情况下逐条断言"会不会画出没发生过的位移"。UE 侧只剩"把快照喂进去、用采样结果摆 actor"这一层。
+- 模块（`AkUGCCore/Public/Rpg/AkUGCRpgInterp.h`）：
+  - `FAkUGCRpgInterpSample{UnitId, Location}`、`FAkUGCRpgInterpTrack{Frame, TimeSeconds, Units[]}`：一帧里每个单位"在哪"。
+  - `EAkUGCRpgInterpMode{Missing, Snap, Linear, Teleport}`：一次采样是插出来的、贴上去的、瞬移的还是根本没有，日志与测试都靠它区分"平滑"和"跳变"。
+  - `FAkUGCRpgVisualInterpolator`：环 16 帧（`MaxSamples`）、默认延迟 **0.1 秒**（两帧）、`Push` 只接受**递增**帧号（重复/回退帧直接拒，宁可卡一帧也不能把轨迹插反）、`Advance(Delta)` 推进**渲染时钟**（不是模拟时钟），`Sample(UnitId)` 按当前渲染时间采样，`SampleAt(UnitId, T)` 给测试用。
+  - 三条硬规则：**不预测未来**（渲染时间被夹在 `newest - Delay` 以内，超过就停在最新位置，绝不外推）；**不跨瞬移插值**（两帧间位移 > `TeleportDistance=1200` 直接贴到新位置并计数）；**不把消失的单位拉回原点**（最新帧里没有它，就停在最后已知位置）。
+  - 追赶策略：`Advance` 有下限（不早于最旧样本）和上限（不晚于 `newest - Delay`）。落后了就按正常速度追，不做"快进"，否则一次卡顿之后全场会瞬移一次。
+- UE 接线（只碰表现）：
+  - `UAkUGCRpgWorldSubsystem::PushInterpolationSample(Frame, TimeSeconds)`：把当前 runtime 快照里的每个单位位置压成一帧样本；`SetClientSimulation(false)` 时 `Interpolator.Reset()`（离开房间不留鬼影）。
+  - `UAkUGCRpgNetSubsystem::GuestTick` 在 `ApplyReady` 之后调用一次，帧时间 = `Client.GetFrame() * 50ms`，和主机的帧节奏同源。
+  - `UAkUGCRpgWorldSubsystem::Tick` 在外部时钟分支里 `Interpolator.Advance(DeltaTime)`，然后 `RefreshPresentation()`；`UpdateVisuals` 每个单位先取插值位置（`Missing` 才退回真实位置），**朝向、地面高度、上一次位置全部基于"画出来的位置"**，所以身体不会和自己的朝向脱节。
+  - 探针新增一行证据：`role=guest interp=1 frames=N linear=L snapped=S teleport=T lag=X`（单独一行，因为帧 1 时缓冲只有 1 帧、还说不清任何事）。
+- 验证（真实数字）：Build.bat `Result: Succeeded`；定向 `Automation RunTests AkUGC.Core.Rpg.Interp` **3/3** 通过（`InterpLinear`：0/50/100 三点、中间点必须是 50、单调性、未来不外推；`InterpClock`：时钟不越过 `newest-delay`、卡顿不快进、不早于最旧样本、重复帧被拒；`InterpDiscontinuity`：5000 位移判为瞬移且贴新位置、新单位在出生点贴住、消失单位停在最后位置、未知 id 返回 Missing、Reset 清空）；全量 `Automation RunTests AkUGC` **257** 项全部通过、0 失败（上一轮 254 + 本轮 3，`Saved/Logs/RpgFull9.log`）；`python Tools/Tests/verify_rpg_lobby.py` **passed=true、25 项检查全通过、43.7 秒**，客机证据 `interp=1 frames=2 linear=5 snapped=0 teleport=0 lag=0.050`（`Saved/Acceptance/RpgLobby/20261209_181333/lobby_result.json`）；`Tools/Tests/verify_rpg_boundary.py` 通过。
+- 一处刻意的取舍：插值延迟固定 0.1 秒，不是自适应抖动缓冲。它足够覆盖 20Hz 帧间隔的两倍，延迟可预测、行为可断言；代价是客机永远比主机晚 100ms 看到动作。要做自适应（按网络抖动拉长/缩短）需要另一套统计与测试，本轮不做。
+- 已知限制：客机画面**没有肉眼/像素验收**（`-nullrhi`），只证到"插值器在跑、有缓冲、有线性采样、滞后 0.05 秒"以及 Core 层采样规则的逐条断言；延迟固定 0.1 秒，网络抖动大时会卡帧（不会瞬移，但会顿）；瞬移阈值是全局常数 1200，快速单位（>1200/帧，即 24000 单位/秒）会被误判成瞬移；只有单位位置插值，**朝向**是直接取插值后的位移方向（没有角度插值），近乎 180° 的转身仍会瞬间翻转；不在房间里的客户端（`-RpgNet=join` 之外）没有插值。
+- 仍未实现（对照 War3 编辑器）：服务器权威校验与防作弊；观战与回放播放器 UI；自适应延迟/丢包插值；跨设备/跨网络的多端验收。
