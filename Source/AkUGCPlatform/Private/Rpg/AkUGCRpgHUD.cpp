@@ -1,0 +1,250 @@
+#include "Rpg/AkUGCRpgHUD.h"
+#include "Rpg/AkUGCRpgWorldSubsystem.h"
+#include "Engine/Canvas.h"
+#include "Engine/Engine.h"
+#include "Engine/World.h"
+#include "GameFramework/PlayerController.h"
+
+namespace AkUGCRpgHUDPrivate
+{
+    const FLinearColor Panel(0.02f, 0.03f, 0.05f, 0.78f);
+    const FLinearColor Title(0.35f, 0.95f, 0.75f);
+    const FLinearColor Body(0.92f, 0.92f, 0.92f);
+    const FLinearColor Dim(0.65f, 0.7f, 0.75f);
+    const FLinearColor Gold(1.0f, 0.82f, 0.4f);
+    const FLinearColor Story(0.45f, 0.92f, 1.0f);
+
+    FLinearColor FactionColor(EAkUGCRpgFaction Faction)
+    {
+        switch (Faction)
+        {
+        case EAkUGCRpgFaction::Friendly: return FLinearColor(0.45f, 1.0f, 0.55f);
+        case EAkUGCRpgFaction::Hostile: return FLinearColor(1.0f, 0.42f, 0.36f);
+        default: return FLinearColor(1.0f, 0.88f, 0.55f);
+        }
+    }
+}
+
+void AAkUGCRpgHUD::DrawHUD()
+{
+    using namespace AkUGCRpgHUDPrivate;
+    Super::DrawHUD();
+    const auto* Rpg = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgWorldSubsystem>() : nullptr;
+    if (!Canvas || !Rpg || !Rpg->HasProject()) { return; }
+    const FAkUGCRpgSnapshot S = Rpg->GetSnapshot();
+    const FAkUGCRpgDocument& Doc = Rpg->GetDocument();
+    UFont* Font = GEngine ? GEngine->GetSmallFont() : nullptr;
+    const float W = Canvas->ClipX, H = Canvas->ClipY;
+    const float LineHeight = 20.0f;
+    const auto TextWidth = [&](const FString& Text, float Scale)
+    {
+        float Width = 0.0f, Height = 0.0f;
+        GetTextSize(Text, Width, Height, Font, Scale);
+        return Width;
+    };
+    // Character-by-character wrapping keeps author-written CJK text inside its panel without a rich text widget.
+    const auto WrapLine = [&](const FString& Text, const FLinearColor& Color, float MaxWidth, TArray<TPair<FString, FLinearColor>>& Out)
+    {
+        if (Text.IsEmpty() || TextWidth(Text, 1.0f) <= MaxWidth)
+        {
+            Out.Emplace(Text, Color);
+            return;
+        }
+        FString Current;
+        for (int32 Index = 0; Index < Text.Len(); ++Index)
+        {
+            const FString Candidate = Current + Text[Index];
+            if (!Current.IsEmpty() && TextWidth(Candidate, 1.0f) > MaxWidth)
+            {
+                Out.Emplace(Current, Color);
+                Current = Text.Mid(Index, 1);
+            }
+            else
+            {
+                Current = Candidate;
+            }
+        }
+        if (!Current.IsEmpty()) { Out.Emplace(Current, Color); }
+    };
+    const auto Centered = [&](const FString& Text, float X, float Y, const FLinearColor& Color, float Scale)
+    {
+        DrawText(Text, Color, X - TextWidth(Text, Scale) * 0.5f, Y, Font, Scale);
+    };
+    const auto Bar = [&](float X, float Y, float Width, float Height, double Ratio, const FLinearColor& Color)
+    {
+        DrawRect(FLinearColor(0.0f, 0.0f, 0.0f, 0.65f), X, Y, Width, Height);
+        DrawRect(Color, X + 1, Y + 1, FMath::Max(0.0f, (Width - 2) * static_cast<float>(FMath::Clamp(Ratio, 0.0, 1.0))), Height - 2);
+    };
+    const auto DisplayName = [](const auto& List, FName Id) -> FString
+    {
+        const auto* Found = List.FindByPredicate([Id](const auto& E) { return E.Id == Id; });
+        return Found ? Found->DisplayName : Id.ToString();
+    };
+
+    // World labels are HUD text: the runtime font has CJK fallback and always faces the camera.
+    if (APlayerController* PC = GetOwningPlayerController())
+    {
+        for (const auto& G : S.GroundItems)
+        {
+            FVector2D Screen;
+            if (PC->ProjectWorldLocationToScreen(G.Location + FVector(0, 0, 70), Screen, true))
+            {
+                Centered(DisplayName(Doc.Items, G.ItemId), Screen.X, Screen.Y, Gold, 1.05f);
+            }
+        }
+        // Nearer (lower on screen) units place first; overlapping tags move up until they are clear.
+        TArray<TPair<const FAkUGCRpgUnitState*, FVector2D>> NameTags;
+        for (const auto& U : S.Units)
+        {
+            FVector2D Screen;
+            if (U.bAlive && PC->ProjectWorldLocationToScreen(U.Location + FVector(0, 0, 230), Screen, true)) { NameTags.Emplace(&U, Screen); }
+        }
+        NameTags.Sort([](const auto& A, const auto& B) { return A.Value.Y > B.Value.Y; });
+        TArray<FBox2D> Placed;
+        for (auto& Tag : NameTags)
+        {
+            const float HalfWidth = 48.0f;
+            for (int32 Attempt = 0; Attempt < 8; ++Attempt)
+            {
+                const FBox2D Box(FVector2D(Tag.Value.X - HalfWidth, Tag.Value.Y - 20), FVector2D(Tag.Value.X + HalfWidth, Tag.Value.Y + 18));
+                const bool bClear = !Placed.ContainsByPredicate([&Box](const FBox2D& Other) { return Other.Intersect(Box); });
+                if (bClear) { Placed.Add(Box); break; }
+                Tag.Value.Y -= 40.0f;
+            }
+        }
+        for (const auto& Tag : NameTags)
+        {
+            const FAkUGCRpgUnitState& U = *Tag.Key;
+            const FVector2D Screen = Tag.Value;
+            const auto* Def = Doc.Units.FindByPredicate([&U](const auto& D) { return D.Id == U.UnitId; });
+            const FLinearColor Color = FactionColor(Def ? Def->Faction : EAkUGCRpgFaction::Neutral);
+            Centered(Def ? Def->DisplayName : U.Id.ToString(), Screen.X, Screen.Y - 18, Color, 1.1f);
+            Bar(Screen.X - 36, Screen.Y + 2, 72, 7, U.MaximumHealth > 0 ? U.CurrentHealth / U.MaximumHealth : 0.0, Color);
+            if (U.MaximumMana > 0) { Bar(Screen.X - 36, Screen.Y + 10, 72, 5, U.Mana / U.MaximumMana, FLinearColor(0.35f, 0.55f, 1.0f)); }
+            FString Buffs;
+            for (const auto& B : U.Buffs) { Buffs += TEXT("【") + DisplayName(Doc.Buffs, B.BuffId) + TEXT("】"); }
+            if (!Buffs.IsEmpty()) { Centered(Buffs, Screen.X, Screen.Y + 17, FLinearColor(0.75f, 0.85f, 1.0f), 0.95f); }
+        }
+    }
+
+    // Top-left: what this work is, how to play, and its document state.
+    TArray<TPair<FString, FLinearColor>> Lines;
+    Lines.Emplace(TEXT("RPG 试玩 · ") + Doc.DisplayName, Title);
+    Lines.Emplace(TEXT("左键：点地面移动 / 点 NPC 交互 / 点敌人攻击"), Body);
+    Lines.Emplace(TEXT("I 交互附近 NPC   空格 攻击附近敌人   Enter 重新开始"), Body);
+    Lines.Emplace(TEXT("1-4 施放技能   5-0 使用物品   WASD 平移   Q/E 旋转镜头"), Dim);
+    TArray<FName> Keys;
+    S.Variables.GetKeys(Keys);
+    Keys.Sort([](FName A, FName B) { return A.ToString() < B.ToString(); });
+    FString Vars;
+    for (int32 Index = 0; Index < Keys.Num() && Index < 12; ++Index)
+    {
+        Vars += FString::Printf(TEXT("%s %d   "), *Keys[Index].ToString(), S.Variables.FindRef(Keys[Index]));
+        if (Index % 4 == 3) { Lines.Emplace(TEXT("变量  ") + Vars, Gold); Vars.Reset(); }
+    }
+    if (!Vars.IsEmpty()) { Lines.Emplace(TEXT("变量  ") + Vars, Gold); }
+    FString Stash;
+    for (const auto& P : S.Inventory) { if (P.Value > 0) { Stash += FString::Printf(TEXT("%s ×%d   "), *DisplayName(Doc.Items, P.Key), P.Value); } }
+    if (!Stash.IsEmpty()) { Lines.Emplace(TEXT("仓库  ") + Stash, FLinearColor(0.55f, 1.0f, 0.6f)); }
+    Lines.Emplace(FString::Printf(TEXT("击杀 %d   已执行动作 %d   游戏时间 %.1f 秒"), S.KillCount, S.ExecutedActions, S.ElapsedGameSeconds), Dim);
+    float PanelWidth = 0.0f;
+    for (const auto& Line : Lines) { PanelWidth = FMath::Max(PanelWidth, TextWidth(Line.Key, 1.0f)); }
+    PanelWidth = FMath::Min(PanelWidth + 28.0f, W * 0.45f);
+    DrawRect(Panel, 12, 12, PanelWidth, Lines.Num() * LineHeight + 16);
+    for (int32 Index = 0; Index < Lines.Num(); ++Index)
+    {
+        DrawText(Lines[Index].Key, Lines[Index].Value, 26, 20 + Index * LineHeight, Font, Index == 0 ? 1.1f : 1.0f);
+    }
+    // The last three document messages, newest last and brightest.
+    float StoryY = 32 + Lines.Num() * LineHeight;
+    const int32 First = FMath::Max(0, S.Messages.Num() - 3);
+    for (int32 Index = First; Index < S.Messages.Num(); ++Index)
+    {
+        const bool bNewest = Index == S.Messages.Num() - 1;
+        const FString& Message = S.Messages[Index];
+        DrawRect(FLinearColor(0.0f, 0.0f, 0.0f, 0.45f), 12, StoryY - 2, TextWidth(Message, 1.05f) + 28, LineHeight + 2);
+        DrawText(Message, bNewest ? Story : Story * FLinearColor(0.75f, 0.75f, 0.75f, 1.0f), 26, StoryY, Font, 1.05f);
+        StoryY += LineHeight + 4;
+    }
+
+    // Right side: the quest log, showing every accepted quest and its objective progress.
+    if (!Doc.Quests.IsEmpty())
+    {
+        TArray<TPair<FString, FLinearColor>> QuestLines;
+        for (const auto& QuestDef : Doc.Quests)
+        {
+            const auto* Progress = S.Quests.FindByPredicate([&QuestDef](const FAkUGCRpgQuestProgress& Q) { return Q.QuestId == QuestDef.Id; });
+            if (!Progress || Progress->State == EAkUGCRpgQuestState::Inactive) { continue; }
+            const TCHAR* Suffix = Progress->State == EAkUGCRpgQuestState::Active ? TEXT("（进行中）")
+                : Progress->State == EAkUGCRpgQuestState::Complete ? TEXT("（已完成）") : TEXT("（已失败）");
+            const FLinearColor TitleColor = Progress->State == EAkUGCRpgQuestState::Active ? Gold
+                : Progress->State == EAkUGCRpgQuestState::Complete ? FLinearColor(0.45f, 1.0f, 0.6f) : FLinearColor(0.8f, 0.5f, 0.5f);
+            QuestLines.Emplace(TEXT("任务：") + QuestDef.DisplayName + Suffix, TitleColor);
+            if (!QuestDef.Description.IsEmpty()) { QuestLines.Emplace(QuestDef.Description, Dim); }
+            for (int32 Slot = 0; Slot < QuestDef.Objectives.Num(); ++Slot)
+            {
+                const FAkUGCRpgObjectiveDefinition& Objective = QuestDef.Objectives[Slot];
+                const int32 Done = Progress->Objectives.IsValidIndex(Slot) ? Progress->Objectives[Slot] : 0;
+                const bool bFilled = Done >= Objective.Required;
+                const FString Line = Objective.Required > 1
+                    ? FString::Printf(TEXT("   %s  %d/%d"), *Objective.Text, Done, Objective.Required)
+                    : FString::Printf(TEXT("   %s%s"), bFilled ? TEXT("√ ") : TEXT("· "), *Objective.Text);
+                QuestLines.Emplace(Line, bFilled ? FLinearColor(0.45f, 0.9f, 0.55f) : Body);
+            }
+        }
+        if (!QuestLines.IsEmpty())
+        {
+            // Wrap to the panel limit first so long descriptions and objective texts stay inside the box.
+            const float MaxQuestWidth = FMath::Max(220.0f, W * 0.35f);
+            TArray<TPair<FString, FLinearColor>> WrappedLines;
+            for (const auto& Line : QuestLines) { WrapLine(Line.Key, Line.Value, MaxQuestWidth - 28.0f, WrappedLines); }
+            float QuestWidth = 0.0f;
+            for (const auto& Line : WrappedLines) { QuestWidth = FMath::Max(QuestWidth, TextWidth(Line.Key, 1.0f)); }
+            QuestWidth = FMath::Min(QuestWidth + 28.0f, MaxQuestWidth);
+            const float QuestX = W - QuestWidth - 12.0f;
+            DrawRect(Panel, QuestX, 12, QuestWidth, WrappedLines.Num() * LineHeight + 16);
+            for (int32 Index = 0; Index < WrappedLines.Num(); ++Index)
+            {
+                DrawText(WrappedLines[Index].Key, WrappedLines[Index].Value, QuestX + 14, 20 + Index * LineHeight, Font, 1.0f);
+            }
+        }
+    }
+
+    // Bottom centre: the controlled hero's bars, abilities and items, plus the last command result.
+    const FName PlayerId = Rpg->GetPlayerEntityId();
+    const auto* Hero = S.Units.FindByPredicate([&](const auto& U) { return U.Id == PlayerId; });
+    const auto* HeroDef = Hero ? Doc.Units.FindByPredicate([&](const auto& D) { return D.Id == Hero->UnitId; }) : nullptr;
+    const float BarWidth = FMath::Min(720.0f, W - 40.0f), X0 = (W - BarWidth) * 0.5f, Y0 = H - 96.0f;    if (!Rpg->GetLastStatus().IsEmpty()) { Centered(Rpg->GetLastStatus(), W * 0.5f, Y0 - 26, Body, 1.05f); }
+    if (!Hero || !HeroDef) { return; }
+    DrawRect(Panel, X0, Y0, BarWidth, 84);
+    DrawText(HeroDef->DisplayName + (Hero->bAlive ? FString() : FString(TEXT("（已倒下）"))), FactionColor(HeroDef->Faction), X0 + 14, Y0 + 8, Font, 1.1f);
+    const float StatX = X0 + 14 + FMath::Max(90.0f, TextWidth(HeroDef->DisplayName, 1.1f) + 16);
+    DrawText(TEXT("生命"), Body, StatX, Y0 + 9, Font);
+    Bar(StatX + 34, Y0 + 11, 150, 12, Hero->MaximumHealth > 0 ? Hero->CurrentHealth / Hero->MaximumHealth : 0.0, FLinearColor(0.85f, 0.2f, 0.2f));
+    DrawText(FString::Printf(TEXT("%.0f/%.0f"), Hero->CurrentHealth, Hero->MaximumHealth), Body, StatX + 190, Y0 + 9, Font);
+    float AttackX = StatX + 270;
+    if (Hero->MaximumMana > 0)
+    {
+        DrawText(TEXT("法力"), Body, StatX + 270, Y0 + 9, Font);
+        Bar(StatX + 304, Y0 + 11, 110, 12, Hero->Mana / Hero->MaximumMana, FLinearColor(0.3f, 0.5f, 1.0f));
+        DrawText(FString::Printf(TEXT("%.0f/%.0f"), Hero->Mana, Hero->MaximumMana), Body, StatX + 420, Y0 + 9, Font);
+        AttackX = StatX + 500;
+    }
+    DrawText(FString::Printf(TEXT("攻击 %.0f"), Rpg->GetEffectiveAttackDamage(PlayerId)), Gold, AttackX, Y0 + 9, Font);
+    FString Abilities = HeroDef->Abilities.IsEmpty() ? FString(TEXT("技能  无")) : FString(TEXT("技能"));
+    for (int32 Slot = 0; Slot < HeroDef->Abilities.Num(); ++Slot)
+    {
+        const FName Ability = HeroDef->Abilities[Slot];
+        const double Cooldown = Hero->AbilityCooldowns.FindRef(Ability);
+        Abilities += FString::Printf(TEXT("   [%d] %s %s"), Slot + 1, *DisplayName(Doc.Abilities, Ability),
+            Cooldown > 0.0 ? *FString::Printf(TEXT("%.1f秒"), Cooldown) : TEXT("就绪"));
+    }
+    DrawText(Abilities, FLinearColor(0.6f, 0.82f, 1.0f), X0 + 14, Y0 + 34, Font);
+    FString Items = HeroDef->InventorySlots > 0 ? FString(TEXT("物品")) : FString(TEXT("物品  无物品栏"));
+    for (int32 Slot = 0; Slot < HeroDef->InventorySlots; ++Slot)
+    {
+        const FString Name = Hero->Items.IsValidIndex(Slot) ? DisplayName(Doc.Items, Hero->Items[Slot]) : FString(TEXT("空"));
+        Items += FString::Printf(TEXT("   [%d] %s"), (Slot + 5) % 10, *Name);
+    }
+    DrawText(Items, Gold, X0 + 14, Y0 + 58, Font);
+}

@@ -1,0 +1,40 @@
+#pragma once
+#include "Game/AkUGCPlayerController.h"
+#include "AkUGCRpgPlayerController.generated.h"
+
+UCLASS()
+class AKUGCPLATFORM_API AAkUGCRpgPlayerController : public AAkUGCPlayerController
+{
+    GENERATED_BODY()
+public:
+    virtual void SetupInputComponent() override;
+    UFUNCTION(Exec)
+    void RpgInteract(const FString& TargetId);
+    UFUNCTION(Exec)
+    void RpgAttack(const FString& TargetId);
+    UFUNCTION(Exec)
+    void RpgMove(float X, float Y);
+    UFUNCTION(Exec)
+    void RpgRestart();
+    /** Exec: RpgCast <slot 1..4>. */
+    UFUNCTION(Exec)
+    void RpgCast(int32 Slot);
+    /** Exec: RpgUseItem <slot 1..6>. */
+    UFUNCTION(Exec)
+    void RpgUseItem(int32 Slot);
+private:
+    void UseSlot1() { RpgUseItem(1); }
+    void UseSlot2() { RpgUseItem(2); }
+    void UseSlot3() { RpgUseItem(3); }
+    void UseSlot4() { RpgUseItem(4); }
+    void UseSlot5() { RpgUseItem(5); }
+    void UseSlot6() { RpgUseItem(6); }
+    FName UnitUnderCursor() const;
+    void CastSlot1() { RpgCast(1); }
+    void CastSlot2() { RpgCast(2); }
+    void CastSlot3() { RpgCast(3); }
+    void CastSlot4() { RpgCast(4); }
+    void ClickWorld();
+    void InteractNearest();
+    void AttackNearest();
+};
