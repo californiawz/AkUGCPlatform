@@ -5,6 +5,7 @@
 #include "Rpg/AkUGCRpgLobby.h"
 #include "Rpg/AkUGCRpgNetFault.h"
 #include "Rpg/AkUGCRpgNetResend.h"
+#include "Rpg/AkUGCRpgNetLink.h"
 #include "Rpg/AkUGCRpgNet.h"
 #include "Rpg/AkUGCRpgNetRoom.h"
 #include "Rpg/AkUGCRpgReplay.h"
@@ -137,6 +138,8 @@ public:
     UFUNCTION(BlueprintPure, Category = "UGC|RPG|Net")
     int32 GetHistoricFrames() const { return History.Num(); }
     int32 GetResentFrames() const { return ResentFrames; }
+    /** What this machine's connection looks like to the player: live, waiting for the host, or kicked. */
+    const FAkUGCRpgClientLink& GetLink() const { return Link; }
     int32 GetResendRequests() const { return ResendRequests; }
     /** Guest: the host's snapshot; the guest never mutates it, it only reads its own row out of it. */
     void GuestLobbyState(const FString& Json);
@@ -207,6 +210,10 @@ private:
     FAkUGCRpgFrameHistory History;
     /** Guest: when to ask again for a hole, and when to give up on it. */
     FAkUGCRpgFrameResendPolicy ResendPolicy;
+    /** Guest: the player-facing verdict; the HUD reads this and nothing else. */
+    FAkUGCRpgClientLink Link;
+    /** Last link phase the probe reported, so only real transitions are logged. */
+    int32 LastProbeLinkPhase = -1;
     double TransportDropPercent = 0.0;
     bool bTransportDropConfigured = false;
     FRandomStream TransportRandom;

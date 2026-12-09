@@ -1,4 +1,5 @@
 #include "Rpg/AkUGCRpgHUD.h"
+#include "Rpg/AkUGCRpgNetSubsystem.h"
 #include "Rpg/AkUGCRpgWorldSubsystem.h"
 #include "Rpg/AkUGCRpgRuntime.h"
 #include "Rpg/AkUGCRpgDocument.h"
@@ -50,6 +51,8 @@ void AAkUGCRpgHUD::DrawHUD()
     if (!Canvas || !Rpg || !Rpg->HasProject()) { return; }
     const FAkUGCRpgSnapshot S = Rpg->GetSnapshot();
     const FAkUGCRpgDocument& Doc = Rpg->GetDocument();
+    // The connection hint is drawn first so no panel can cover it: a frozen picture needs an explanation on top.
+    DrawLinkHint();
     UFont* Font = GEngine ? GEngine->GetSmallFont() : nullptr;
     const float W = Canvas->ClipX, H = Canvas->ClipY;
     const float LineHeight = 20.0f;
@@ -401,6 +404,31 @@ void AAkUGCRpgHUD::DrawAuthoredUi(const FAkUGCRpgSnapshot& Snapshot, const FAkUG
         }
         PaintWrapped(Caption, Color, X + 6.0f, BarTop, Width - 12.0f, Height);
     }
+}
+
+void AAkUGCRpgHUD::DrawLinkHint()
+{
+    using namespace AkUGCRpgHUDPrivate;
+    if (!Canvas || !GEngine) { return; }
+    const auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr;
+    if (!Net) { return; }
+    const FAkUGCRpgClientLink& Link = Net->GetLink();
+    if (!Link.ShouldShowHint()) { return; }
+    const bool bKicked = Link.NeedsRejoin();
+    const FString Line = bKicked
+        ? FString::Printf(TEXT("已断开：%s　（重新加入可继续观战，本局不回填）"), *Link.GetReason())
+        : FString::Printf(TEXT("正在等待主机…　%s　已等 %.1f 秒"), *Link.GetReason(), Link.GetSecondsSinceFrame());
+    UFont* Font = GEngine->GetSmallFont();
+    const float W = Canvas->ClipX;
+    float TextWidth = 0.0f, TextHeight = 0.0f;
+    GetTextSize(Line, TextWidth, TextHeight, Font, 1.15f);
+    const float BoxWidth = FMath::Min(W - 40.0f, TextWidth + 36.0f);
+    const float X = (W - BoxWidth) * 0.5f;
+    const float Y = 96.0f;
+    const FLinearColor Back = bKicked ? FLinearColor(0.32f, 0.03f, 0.03f, 0.85f) : FLinearColor(0.10f, 0.08f, 0.02f, 0.85f);
+    const FLinearColor Tint = bKicked ? FLinearColor(1.0f, 0.78f, 0.72f) : FLinearColor(1.0f, 0.86f, 0.45f);
+    DrawRect(Back, X, Y, BoxWidth, TextHeight + 16.0f);
+    DrawText(Line, Tint, X + 18.0f, Y + 8.0f, Font, 1.15f);
 }
 
 void AAkUGCRpgHUD::DrawDebugOverlay(const FAkUGCRpgSnapshot& Snapshot, const FAkUGCRpgDocument& Document)

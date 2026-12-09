@@ -537,3 +537,17 @@
 - 验证（真实数字）：Build.bat `Result: Succeeded`；定向 `Automation RunTests AkUGC.Core.Rpg.Resend` **3/3**（`ResendHistory`：窗口有界、补发被 `Max` 截断、窗口外跳过但返回尾部；`ResendPolicy`：首次立即请求、节流窗口内不发、超时/次数上限后放弃且理由含帧号、恢复清零、换洞重置；`ResendClient`：缺帧时 `HasPendingGap` 且期望帧不动、缓存帧不会跳号应用、主机缓存取不到"没发过的帧"、补发帧到达后缺口关闭且不丢缓存）；全量 `Automation RunTests AkUGC` **269** 项全部通过、0 失败（上一轮 266 + 本轮 3，`Saved/Logs/RpgFull13.log`）；`python Tools/Tests/verify_rpg_lobby.py --transport-drop` **36/36 通过、45.8 秒**：客机丢帧 11 次、主机补发 11 轮（`resent 2 frame(s) 7..8` 等共 22 行）、`RECOVERED` 11 次、0 次 `gap abandoned`、0 次 desync（`Saved/Acceptance/RpgLobby/20261209_201147/lobby_result.json`）；健康链路 31/31、画面故障链路 36/36 仍全绿；`Tools/Tests/verify_rpg_boundary.py` 通过。
 - 已知限制：重传靠 **RPC 恰好可靠**（`ClientRpgFrame` 是 Reliable），所以真正被测的是"应用层缺帧 + 补发"这条路径，而不是 UDP 级丢包——如果哪天把帧改成不可靠通道，`ServerRpgFrameRequest` 也必须跟着变成"请求+确认"；环形缓存只有 64 帧（约 3.2 秒），断网更久只能靠超时结束；补发没有压缩，一次请求最多 16 帧，落后的对端会被连续补发；放弃缺口后不做自动重连，也不提示玩家（只在日志）；`-RpgNetFrameDropEvery` 是确定性注入，长跑会周期性制造缺口，不代表真实随机丢包分布。
 - 仍未实现（对照 War3 编辑器）：不可靠通道 + 序号/确认的完整传输层；断流时玩家可见提示与自动重连；服务器权威校验与防作弊；观战与回放播放器 UI；跨设备/跨网络的多端验收。
+
+## 第三十五轮：断线与重连（等待状态、踢人原因、按命令日志重放回局）
+
+- 目标：上一轮能补丢帧，但"补不上"之后玩家什么也看不到——画面就是冻着，日志里只有一行 `gap abandoned`。本轮补三件事：客机承认自己在等（并在 HUD 上写出来）、主机踢人时把原因发给被踢的人、以及"重新进局"的可行路径（按记录的命令日志重放）。
+- 客机的玩家可见状态机（`AkUGCCore/Public/Rpg/AkUGCRpgNetLink.h` 的 `FAkUGCRpgClientLink`）：`Idle / Live / Waiting / Kicked`。两条规则是这轮的全部价值：
+  1. **只有"应用了一帧"才算 Live**。计时器到期、请求已发出、主机还在——都不算证据。`Waiting` 的进入有两条路：静默超过 `WaitingSeconds=1.0`（`Tick`），或重传策略放弃缺口（`NoteGapAbandoned`，原因里带帧号）。
+  2. **Kicked 是终态**。迟到的帧、新的缺口都不会把它降级，只有重新加入才行（`NeedsRejoin()`）。这是 HUD 该说"已断开"而不是继续装作在等的唯一依据。
+- `Begin(Now)`: 房间开始的瞬间就把静默计时起点记下来。没有这一条，"一帧都没收到"的客机会因为 `bHaveFrame=false` 永远停在 Live——这轮真被验收抓到（第一次跑 waiting 场景时 `link=2` 从未出现）。
+- HUD：新增 `AAkUGCRpgHUD::DrawLinkHint()`，画在**所有面板之前**（冻结的画面需要一个压在最上面的解释）。`Waiting` 显示"正在等待主机… <原因> 已等 N 秒"，`Kicked` 显示"已断开：<原因>（重新加入可继续观战，本局不回填）"。HUD 只读 `Net->GetLink()`，不自己判断。
+- 主机踢人广播原因：`DrainEvents` 的 `PeerDropped` 分支原来只写日志，现在按事件里的 `Player` 找到那条连接，给**被踢的人自己**发 `ClientRpgClosed("主机判定你超时（<relay 原文>）")`；客机收到后 `Link.NoteKicked` 并打 `KICKED:` 一行。relay 判定（3 次超时）不变，本轮只补"为什么"。
+- 重连：`FAkUGCRpgRejoinBuffer`。确定性锁步让重放成为可能——把记录下来的每一帧命令从 0 号帧重放，就能复现主机的状态，不需要传状态快照。约束写死：必须**从 0 开始**（`Begin(StartFrame != 0)` 直接拒绝并说明"需要该帧的状态"）、必须**连续**（跳帧 = 换一份命令列表）、上限 `MaxRejoinFrames=1800`（90 秒；更长的对局需要状态快照而不是重放）。本轮**只落地了 Core 的重放缓冲与测试**，UE 侧的 `ClientRpgRejoin` 通道与"重连后接管席位"还没接——见限制。
+- 验证（真实数字）：Build.bat `Result: Succeeded`；定向 `RunTests AkUGC.Core.Rpg.Link` / `AkUGC.Core.Rpg.Rejoin` 各 **1/1**（`LinkPhases`：首帧才 Live、静默转 Waiting 且理由含 "no frame"、帧回来才 Live 且计数、放弃缺口立刻 Waiting 并保留原因、Kicked 终态不被迟到帧或新缺口降级、`Begin` 后从未收到帧也会 Waiting；`RejoinBuffer`：连续帧接受、跳帧/重复帧拒绝且报出期望帧号、从非 0 帧开始拒绝并说明、1800 帧上限被强制执行）；全量 `Automation RunTests AkUGC` **271** 项全部通过、0 失败（上一轮 269 + 本轮 2，`Saved/Logs/RpgFull14.log`）；`python Tools/Tests/verify_rpg_lobby.py --waiting`（丢光所有帧）**35/35 通过、46.8 秒**：客机链路 `[1(Live), 2(Waiting), 3(Kicked)]`，等待原因 `no frame for 1.0s`，踢人原因 `主机判定你超时（'guest' dropped after 3 timeouts）`；健康链路仍 **31/31**；画面故障链路 36/36、传输丢帧链路 36/36 未受影响；`Tools/Tests/verify_rpg_boundary.py` 通过。
+- 已知限制：**UE 侧重连通道未接**——`FAkUGCRpgRejoinBuffer` 只有 Core 与测试，`ClientRpgRejoin` RPC、主机侧调用 `Recorder` 导出帧、客机重放后接管席位都还没写，所以"重连后从快照恢复"这一句目前只兑现了"可行性 + 规则"，没有兑现"点一下就能回局"；HUD 提示没有走像素验收（`-nullrhi`，只验证了驱动它的 `Link` 状态与原因文本）；Waiting 的判定是"静默 1 秒"，网络抖一下（0.9 秒无帧）不会提示，抖久一点会提示但可能马上恢复；踢人后不做自动重连，需要玩家重新加入；`Kicked` 之后继续收到 RPC 帧不会清状态（设计如此，但意味着客户端不会自我修复）。
+- 仍未实现（对照 War3 编辑器）：UE 侧重连通道与席位接管；用状态快照支持超过 90 秒的长局重连；不可靠通道 + 序号/确认的完整传输层；服务器权威校验与防作弊；观战与回放播放器 UI；跨设备/跨网络的多端验收。

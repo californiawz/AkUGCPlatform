@@ -1,0 +1,136 @@
+#include "Rpg/AkUGCRpgNetLink.h"
+
+void FAkUGCRpgClientLink::Reset()
+{
+    Phase = EAkUGCRpgLinkPhase::Idle;
+    Reason.Reset();
+    SecondsSinceFrame = 0.0;
+    LastFrameSeconds = 0.0;
+    WaitingSince = 0.0;
+    bHaveFrame = false;
+    AbandonedGaps = 0;
+    Kicks = 0;
+    Recoveries = 0;
+}
+
+void FAkUGCRpgClientLink::Begin(double NowSeconds)
+{
+    Reset();
+    Phase = EAkUGCRpgLinkPhase::Live;
+    LastFrameSeconds = NowSeconds;
+    SecondsSinceFrame = 0.0;
+    bHaveFrame = true;
+}
+
+void FAkUGCRpgClientLink::NoteFrameApplied(double NowSeconds)
+{
+    LastFrameSeconds = NowSeconds;
+    SecondsSinceFrame = 0.0;
+    if (!bHaveFrame)
+    {
+        bHaveFrame = true;
+        if (Phase == EAkUGCRpgLinkPhase::Idle)
+        {
+            Phase = EAkUGCRpgLinkPhase::Live;
+        }
+        return;
+    }
+    if (Phase == EAkUGCRpgLinkPhase::Waiting)
+    {
+        ++Recoveries;
+    }
+    // Only a frame can end a wait: "the request was sent" and "the timeout has not expired" are not evidence.
+    if (Phase != EAkUGCRpgLinkPhase::Kicked)
+    {
+        Phase = EAkUGCRpgLinkPhase::Live;
+        Reason.Reset();
+    }
+}
+
+void FAkUGCRpgClientLink::NoteGapAbandoned(const FString& InReason, double NowSeconds)
+{
+    if (Phase == EAkUGCRpgLinkPhase::Kicked)
+    {
+        return;
+    }
+    ++AbandonedGaps;
+    Phase = EAkUGCRpgLinkPhase::Waiting;
+    Reason = InReason.IsEmpty() ? FString(TEXT("waiting for the host")) : InReason;
+    WaitingSince = NowSeconds;
+}
+
+void FAkUGCRpgClientLink::NoteKicked(const FString& InReason)
+{
+    ++Kicks;
+    Phase = EAkUGCRpgLinkPhase::Kicked;
+    Reason = InReason.IsEmpty() ? FString(TEXT("the host closed this connection")) : InReason;
+}
+
+void FAkUGCRpgClientLink::Tick(double NowSeconds)
+{
+    if (Phase == EAkUGCRpgLinkPhase::Idle || Phase == EAkUGCRpgLinkPhase::Kicked || !bHaveFrame)
+    {
+        return;
+    }
+    SecondsSinceFrame = FMath::Max(0.0, NowSeconds - LastFrameSeconds);
+    if (Phase == EAkUGCRpgLinkPhase::Live && SecondsSinceFrame >= AkUGCRpgLinkLimits::WaitingSeconds)
+    {
+        // Silence alone is enough to stop claiming the link is healthy: the picture is frozen either way.
+        Phase = EAkUGCRpgLinkPhase::Waiting;
+        Reason = FString::Printf(TEXT("no frame for %.1fs"), SecondsSinceFrame);
+        WaitingSince = NowSeconds;
+    }
+}
+
+void FAkUGCRpgRejoinBuffer::Reset()
+{
+    Frames.Reset();
+    Error.Reset();
+    ExpectedStart = 0;
+    bRefused = false;
+}
+
+void FAkUGCRpgRejoinBuffer::Begin(int32 StartFrame)
+{
+    Reset();
+    ExpectedStart = StartFrame;
+    if (StartFrame != 0)
+    {
+        // Replaying from a later frame would need the state at that frame, which this buffer does not carry.
+        bRefused = true;
+        Error = FString::Printf(TEXT("rejoin replay must start at frame 0 (asked for %d)"), StartFrame);
+    }
+}
+
+bool FAkUGCRpgRejoinBuffer::AddFrame(const FAkUGCRpgRoomFrame& Frame, FString* OutError)
+{
+    if (bRefused)
+    {
+        if (OutError)
+        {
+            *OutError = Error;
+        }
+        return false;
+    }
+    const int32 Expected = Frames.Num() == 0 ? ExpectedStart : Frames.Last().Frame + 1;
+    if (Frame.Frame != Expected)
+    {
+        Error = FString::Printf(TEXT("rejoin replay expected frame %d but got %d"), Expected, Frame.Frame);
+        if (OutError)
+        {
+            *OutError = Error;
+        }
+        return false;
+    }
+    if (Frames.Num() >= AkUGCRpgLinkLimits::MaxRejoinFrames)
+    {
+        Error = FString::Printf(TEXT("rejoin replay is longer than %d frames"), AkUGCRpgLinkLimits::MaxRejoinFrames);
+        if (OutError)
+        {
+            *OutError = Error;
+        }
+        return false;
+    }
+    Frames.Add(Frame);
+    return true;
+}

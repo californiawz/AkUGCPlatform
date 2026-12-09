@@ -36,6 +36,8 @@ public:
 private:
     /** Left-side trigger debugger overlay: newest traced actions plus the values the next action will see. */
     void DrawDebugOverlay(const FAkUGCRpgSnapshot& Snapshot, const FAkUGCRpgDocument& Document);
+    /** "等待主机 / 已断开" banner; reads the net subsystem's link state and nothing else. */
+    void DrawLinkHint();
     /** Authored HUD layout: anchored text/bar/panel elements from the document, drawn below the modal dialog. */
     void DrawAuthoredUi(const FAkUGCRpgSnapshot& Snapshot, const FAkUGCRpgDocument& Document);
     TArray<FAkUGCRpgDialogHit> DialogHits;

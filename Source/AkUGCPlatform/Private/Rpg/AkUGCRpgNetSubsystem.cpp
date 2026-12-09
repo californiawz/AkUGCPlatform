@@ -227,6 +227,8 @@ bool UAkUGCRpgNetSubsystem::StartGuest(FName PlayerId, const TArray<FName>& Room
     LocalPlayer = PlayerId;
     LastSentFrame = Client.GetFrame() - 1;
     Role = EAkUGCRpgRoomRole::Guest;
+    // Silence counts from here: a guest that never receives a frame has to end up Waiting, not "fine".
+    Link.Begin(GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0);
     RpgSubsystem->SetExternalClock(true);
     NoteStatus(FString::Printf(TEXT("joined as '%s'"), *LocalPlayer.ToString()));
     GuestPumpFrames();
@@ -420,6 +422,8 @@ void UAkUGCRpgNetSubsystem::GuestTick(float DeltaTime)
     }
     // A hole in the frame stream is the guest's problem to solve: it knows exactly which frame it is missing, so it
     // asks for it (throttled, bounded) instead of waiting for a timeout that would end the room.
+    const double NowSeconds = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+    Link.Tick(NowSeconds);
     if (Client.HasPendingGap() && LocalController())
     {
         FString ResendError;
@@ -434,6 +438,8 @@ void UAkUGCRpgNetSubsystem::GuestTick(float DeltaTime)
         {
             UE_LOG(LogTemp, Warning, TEXT("[AkUGCRpgNet] gap abandoned at frame %d: %s"), RecoveringFrame,
                 *ResendError);
+            // The player is now genuinely waiting: the picture is frozen and nothing local can fix it.
+            Link.NoteGapAbandoned(FString::Printf(TEXT("正在等待主机补发第 %d 帧"), RecoveringFrame), NowSeconds);
             RecoveringFrame = INDEX_NONE;
         }
     }
@@ -442,6 +448,7 @@ void UAkUGCRpgNetSubsystem::GuestTick(float DeltaTime)
         // The hole closed - either a late frame arrived or the host answered. This is the RECOVERED evidence.
         UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] RECOVERED frame %d after %d request(s), applied=%d"),
             RecoveringFrame, ResendPolicy.GetAttempts(), Client.GetAppliedFrames());
+        Link.NoteFrameApplied(NowSeconds);
         ResendPolicy.NoteRecovered();
         RecoveringFrame = INDEX_NONE;
     }
@@ -456,6 +463,11 @@ void UAkUGCRpgNetSubsystem::GuestTick(float DeltaTime)
     if (Reports.Num() == 0)
     {
         return;
+    }
+    if (Reports.Num() > 0)
+    {
+        // Proof, not hope: the link is live because a frame applied.
+        Link.NoteFrameApplied(NowSeconds);
     }
     RpgSubsystem->RefreshPresentation();
     // Each committed frame becomes an interpolation sample: the guest draws between frames, never the raw steps.
@@ -787,7 +799,11 @@ void UAkUGCRpgNetSubsystem::GuestDesync(const FString& Detail)
 
 void UAkUGCRpgNetSubsystem::GuestClosed(const FString& Reason)
 {
-    StopRoom(Reason.IsEmpty() ? TEXT("closed by the host") : Reason);
+    const FString Why = Reason.IsEmpty() ? TEXT("closed by the host") : Reason;
+    // Terminal for this connection: the HUD keeps saying so until the player joins again.
+    Link.NoteKicked(Why);
+    UE_LOG(LogTemp, Warning, TEXT("[AkUGCRpgNet] KICKED: %s"), *Why);
+    StopRoom(Why);
 }
 
 void UAkUGCRpgNetSubsystem::BroadcastDesync(const FString& Detail)
@@ -898,9 +914,24 @@ void UAkUGCRpgNetSubsystem::DrainEvents()
                 *Event.Detail);
             break;
         case EAkUGCRpgRoomEventType::PeerDropped:
-            // A dropped peer keeps its seat and idles: the match must not freeze because somebody unplugged.
+        {
+            // A dropped peer keeps its seat and idles: the match must not freeze because somebody unplugged. The
+            // peer itself is told why, because its own HUD has to say something more useful than "disconnected".
             UE_LOG(LogTemp, Warning, TEXT("[AkUGCRpgNet] %s"), *Event.Detail);
+            const FString Reason = FString::Printf(TEXT("主机判定你超时（%s）"), *Event.Detail);
+            if (UWorld* World = GetWorld())
+            {
+                for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
+                {
+                    auto* PC = Cast<AAkUGCRpgPlayerController>(It->Get());
+                    if (PC && !PC->IsLocalController() && PlayerFor(PC) == Event.Player)
+                    {
+                        PC->ClientRpgClosed(Reason);
+                    }
+                }
+            }
             break;
+        }
         case EAkUGCRpgRoomEventType::Desync:
             bDesync = true;
             BroadcastDesync(Event.Detail);
@@ -1666,6 +1697,17 @@ void UAkUGCRpgNetSubsystem::LobbyProbeTick(float DeltaTime)
         bLobbyProbeFrameLogged = true;
         UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=guest frame=%d buffered=%d"),
             Client.GetFrame(), Client.GetBufferedFrames());
+    }
+    // The player-facing link verdict, logged on every change so an acceptance run can see Waiting and Kicked.
+    if (Role == EAkUGCRpgRoomRole::Guest || Link.GetPhase() != EAkUGCRpgLinkPhase::Idle)
+    {
+        const int32 Phase = static_cast<int32>(Link.GetPhase());
+        if (Phase != LastProbeLinkPhase)
+        {
+            LastProbeLinkPhase = Phase;
+            UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=guest link=%d reason=%s waiting=%.2fs"),
+                Phase, *Link.GetReason(), Link.GetSecondsSinceFrame());
+        }
     }
     // Fault runs need the transitions, not just the final state: "it went gapped and came back" is the evidence.
     if (Role == EAkUGCRpgRoomRole::Guest && FaultInjector.IsEnabled())

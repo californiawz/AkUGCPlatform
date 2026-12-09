@@ -158,6 +158,9 @@ def verify(args):
         fault_args = []
         if args.transport_drop:
             fault_args += [f"-RpgNetFrameDrop={args.framerop}", f"-RpgNetFrameDropEvery={args.frame_drop_every}"]
+        if args.waiting:
+            # Every frame is lost: the guest can never apply one, so it must say so and the host must time it out.
+            fault_args += ["-RpgNetFrameDropEvery=1"]
         if args.fault:
             fault_args += [f"-RpgNetDrop={args.drop}", f"-RpgNetStall={args.stall}",
                            f"-RpgNetStallAt={args.stall_at}"]
@@ -172,12 +175,20 @@ def verify(args):
         host.wait_for(f"{PROBE} role=host frame=", 180)
         # The guest now simulates too: it loads the host's document, applies the host's frames and reports a hash
         # per frame, so its own frame counter has to move.
-        guest.wait_for(f"{PROBE} role=guest frame=", 240)
+        if not args.waiting:
+            # In the waiting scenario the guest is *supposed* to never apply a frame; asking for one would just
+            # burn the timeout and hide the state the run is about.
+            guest.wait_for(f"{PROBE} role=guest frame=", 240)
         if args.transport_drop:
             # Loss plus retransmission is a sequence, not a snapshot: wait for the hole, then for the room to close it.
             guest.wait_for("frame dropped in transit", 120)
             guest.wait_for("RECOVERED frame", 120)
             time.sleep(1.0)
+        if args.waiting:
+            # Waiting is a state, not an event: wait for the guest to admit it, then for the host to close it.
+            guest.wait_for("role=guest link=2", 120)
+            guest.wait_for("role=guest link=3", 180)
+            time.sleep(0.5)
         if args.fault:
             # The fault window is armed at frame 20 and lasts 0.75 s: the run has to wait for it to happen and to
             # end before it can claim anything about gaps, stalls or recovery.
@@ -202,6 +213,8 @@ def verify(args):
         def check(name, ok, detail=""):
             checks.append({"check": name, "passed": bool(ok), "detail": detail})
 
+        # A waiting/kicked guest has no frames to talk about, so the healthy-guest checks are not applicable there.
+        healthy = not args.waiting
         check("host_sees_itself", host_self == "host", f"self={host_self}")
         check("guest_knows_its_seat_name", guest_self == "guest", f"self={guest_self}")
         both_opened = (re.search(r"\[AkUGCRpgLobbyProbe\] role=host panel=1", host_text) is not None
@@ -248,34 +261,34 @@ def verify(args):
         host_frame = re.search(r"\[AkUGCRpgLobbyProbe\] role=host frame=(\d+)", host_text)
         guest_frame = re.search(r"\[AkUGCRpgLobbyProbe\] role=guest frame=(\d+)", guest_text)
         check("host_reached_frame_zero", host_frame is not None, host_frame.group(0) if host_frame else "")
-        check("guest_reached_frame_zero", guest_frame is not None, guest_frame.group(0) if guest_frame else "")
+        check("guest_reached_frame_zero", (not healthy) or guest_frame is not None, guest_frame.group(0) if guest_frame else "")
         interp = re.search(r"interp=(\d+) frames=(\d+) linear=(\d+) snapped=(\d+) teleport=(\d+) lag=([\d.]+)"
                            r" delay=([\d.]+) jitter=([\d.]+) target=([\d.]+) adaptive=(\d)"
                            r" state=(\d+) gaps=(\d+) stalls=(\d)", guest_text)
-        check("guest_interpolates_between_frames", interp is not None and interp.group(1) == "1",
+        check("guest_interpolates_between_frames", (not healthy) or interp is not None and interp.group(1) == "1",
               interp.group(0) if interp else "no interp evidence")
-        check("interpolator_has_a_buffer", interp is not None and int(interp.group(2)) >= 2,
+        check("interpolator_has_a_buffer", (not healthy) or interp is not None and int(interp.group(2)) >= 2,
               f"frames={interp.group(2)}" if interp else "")
         # A lag of one frame period (50 ms) or more is what turns 20 steps a second into smooth motion; the buffer
         # is deliberately deeper than that so the clock can keep it.
         check("interpolator_lags_the_host",
-              interp is not None and float(interp.group(6)) >= 0.02,
+              (not healthy) or interp is not None and float(interp.group(6)) >= 0.02,
               f"lag={interp.group(6)}" if interp else "")
-        check("interpolation_delay_is_adaptive", interp is not None and interp.group(10) == "1",
+        check("interpolation_delay_is_adaptive", (not healthy) or interp is not None and interp.group(10) == "1",
               f"adaptive={interp.group(10)}" if interp else "")
         check("interpolation_delay_stays_in_bounds",
-              interp is not None and 0.05 - 0.001 <= float(interp.group(7)) <= 0.35 + 0.001,
+              (not healthy) or interp is not None and 0.05 - 0.001 <= float(interp.group(7)) <= 0.35 + 0.001,
               f"delay={interp.group(7)}" if interp else "")
         # 1 = Running: the guest has contiguous frames and is smoothing. 2 = Gapped and 3 = Stalled are real states,
         # not errors, but a healthy local run must not be in either of them at the moment the evidence is taken.
-        check("interpolation_state_is_running", interp is not None and interp.group(11) == "1",
+        check("interpolation_state_is_running", (not healthy) or interp is not None and interp.group(11) == "1",
               f"state={interp.group(11)}" if interp else "")
-        check("packet_loss_is_reported", interp is not None and int(interp.group(12)) >= 0,
+        check("packet_loss_is_reported", (not healthy) or interp is not None and int(interp.group(12)) >= 0,
               f"gaps={interp.group(12)} stalls={interp.group(13)}" if interp else "")
-        check("no_stall_on_a_healthy_link", interp is not None and interp.group(13) == "0",
+        check("no_stall_on_a_healthy_link", (not healthy) or interp is not None and interp.group(13) == "0",
               f"stalls={interp.group(13)}" if interp else "")
         check("interpolation_tracks_arrival_jitter",
-              interp is not None and float(interp.group(8)) >= 0.0 and float(interp.group(9)) >= 0.05 - 0.001,
+              (not healthy) or interp is not None and float(interp.group(8)) >= 0.0 and float(interp.group(9)) >= 0.05 - 0.001,
               f"jitter={interp.group(8)} target={interp.group(9)}" if interp else "")
         check("guest_simulates_the_hosts_map",
               "join refused by the local document" not in guest_text and "cannot start guest" not in guest_text,
@@ -296,6 +309,16 @@ def verify(args):
                   f"gaps={last_gaps} stalls={last_stalls}")
             check("fault_run_logged_the_armed_switch", f"faultdrop={args.drop:.1f}%" in guest_text,
                   f"faultdrop={args.drop:.1f}%")
+        if args.waiting:
+            links = [int(value) for value in re.findall(r"role=guest link=(\d)", guest_text)]
+            waiting_reason = re.search(r"role=guest link=2 reason=(.*?) waiting=", guest_text)
+            check("guest_admitted_it_was_waiting", 2 in links, f"links={links}")
+            check("waiting_reason_reaches_the_hud",
+                  waiting_reason is not None and waiting_reason.group(1).strip() != "",
+                  waiting_reason.group(1) if waiting_reason else "no reason")
+            check("host_timed_the_guest_out", 3 in links and "KICKED:" in guest_text, f"links={links}")
+            check("kicked_reason_names_the_timeout", "KICKED:" in guest_text and "超时" in guest_text,
+                  tail(guest_text, 3))
         if args.transport_drop:
             dropped = "frame dropped in transit" in guest_text
             requested = "resent" in host_text or "resent" in guest_text
@@ -320,6 +343,7 @@ def verify(args):
             "fault": bool(args.fault),
             "frame_drop": args.framerop if args.transport_drop else 0.0,
             "transport_drop": bool(args.transport_drop),
+            "waiting": bool(args.waiting),
             "duration_seconds": round(time.monotonic() - started, 1),
             "host_snapshot": host_sig,
             "guest_snapshot": guest_sig,
@@ -362,6 +386,8 @@ def main():
                         help="random percent of frame loss for --transport-drop")
     parser.add_argument("--frame-drop-every", type=int, default=5,
                         help="also drop every Nth committed frame, so the hole is guaranteed")
+    parser.add_argument("--waiting", action="store_true",
+                        help="lose every frame so the guest must report Waiting and the host must kick it")
     args = parser.parse_args()
     engine = Path(args.engine)
     args.editor = str(engine / "Engine/Binaries/Win64/UnrealEditor-Cmd.exe")
