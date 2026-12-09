@@ -537,4 +537,60 @@ bool FAkUGCRpgAuthorSoundTest::RunTest(const FString& Parameters)
     C->NewExample(E);
     return true;
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgAuthorUiTest,"AkUGC.Editor.RpgCreator.UiAuthoring",EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgAuthorUiTest::RunTest(const FString& Parameters)
+{
+    auto* C=GEditor?GEditor->GetEditorSubsystem<UAkUGCRpgCreatorSubsystem>():nullptr;
+    if(!TestNotNull(TEXT("Creator"),C)){return false;}
+    FString E;FName Id;
+    C->NewExample(E);
+    const FString Before=C->ExportDocumentJson();
+    TestTrue(TEXT("Add HUD element"),C->AddUiElement(Id,E));
+    TestEqual(TEXT("One element authored"),C->GetDocument().Ui.Num(),1);
+    const FAkUGCRpgUiElement Fresh=C->GetDocument().Ui[0];
+    TestTrue(TEXT("Starts as a text element"),Fresh.Kind==EAkUGCRpgUiElementKind::Text);
+    TestTrue(TEXT("Starts bottom-left"),Fresh.Anchor==EAkUGCRpgUiAnchor::BottomLeft);
+    TestTrue(TEXT("Starts with a positive rect"),Fresh.Size.X>=AkUGCRpgLimits::MinUiSize&&Fresh.Size.Y>=AkUGCRpgLimits::MinUiSize);
+    TestTrue(TEXT("Undo add"),C->Undo());
+    TestEqual(TEXT("Add is exactly one undo step"),C->ExportDocumentJson(),Before);
+    TestTrue(TEXT("Redo add"),C->Redo());
+    const FName ElementId=C->GetDocument().Ui[0].Id;
+    // A placeholder must resolve to a registered variable, so a bare caption is rejected until the id exists.
+    TestFalse(TEXT("Unknown placeholder rejected"),C->SetUiText(ElementId,TEXT("击杀 {nope}"),E));
+    TestTrue(TEXT("Known placeholder accepted"),C->SetUiText(ElementId,TEXT("击杀 {kills} 金币 {gold}"),E));
+    TestEqual(TEXT("Caption applied"),C->GetDocument().Ui[0].Text,FString(TEXT("击杀 {kills} 金币 {gold}")));
+    // The example document already registers the scalar kills/gold variables a bar needs.
+    TestTrue(TEXT("Bind bar to a scalar"),C->SetUiValueVariable(ElementId,TEXT("kills"),50.0,E));
+    TestEqual(TEXT("Becomes a bar"),C->GetDocument().Ui[0].Kind,EAkUGCRpgUiElementKind::Bar);
+    TestEqual(TEXT("Binding applied"),C->GetDocument().Ui[0].ValueVariable,FName(TEXT("kills")));
+    TestEqual(TEXT("Full value applied"),C->GetDocument().Ui[0].MaxValue,50.0);
+    TestFalse(TEXT("Zero full value rejected"),C->SetUiValueVariable(ElementId,TEXT("kills"),0.0,E));
+    FName ArrayVariable=NAME_None;
+    for(const auto& V:C->GetDocument().Variables){if(V.ArraySize>0){ArrayVariable=V.Id;break;}}
+    if(!ArrayVariable.IsNone())
+    {
+        TestFalse(TEXT("Array variable cannot drive a bar"),C->SetUiValueVariable(ElementId,ArrayVariable,10.0,E));
+    }
+    // Renaming a variable follows into the bar binding and the caption placeholder in one step.
+    TestTrue(TEXT("Rename kills"),C->RenameIdentifier(TEXT("kills"),TEXT("kills_total"),E));
+    TestEqual(TEXT("Bar follows variable rename"),C->GetDocument().Ui[0].ValueVariable,FName(TEXT("kills_total")));
+    TestEqual(TEXT("Caption follows variable rename"),C->GetDocument().Ui[0].Text,FString(TEXT("击杀 {kills_total} 金币 {gold}")));
+    // Unbinding drops the element back to text so it never becomes an invalid bar.
+    TestTrue(TEXT("Unbind bar"),C->SetUiValueVariable(ElementId,NAME_None,0.0,E));
+    TestTrue(TEXT("Unbound element is text"),C->GetDocument().Ui[0].Kind==EAkUGCRpgUiElementKind::Text);
+    TestTrue(TEXT("Delete element"),C->DeleteElement(EAkUGCRpgAuthorElement::Ui,ElementId,E));
+    TestEqual(TEXT("Delete removed the element"),C->GetDocument().Ui.Num(),0);
+    // The budget is shared with the other arrays, so a full document still refuses one more element.
+    for(int32 Index=0;Index<AkUGCRpgLimits::MaxUiElements;++Index)
+    {
+        FName Extra;
+        if(!C->AddUiElement(Extra,E)){break;}
+    }
+    TestEqual(TEXT("UI budget enforced"),C->GetDocument().Ui.Num(),AkUGCRpgLimits::MaxUiElements);
+    FName Overflow;
+    TestFalse(TEXT("Over budget rejected"),C->AddUiElement(Overflow,E));
+    C->NewExample(E);
+    return true;
+}
 #endif

@@ -72,6 +72,14 @@ namespace AkUGCRpgLimits
     inline constexpr double MaxSoundPitch = 4.0;
     inline constexpr int32 MaxAssetPathLength = 256;
     inline constexpr int32 MaxSoundEvents = 32;
+    /** Authored HUD layout elements (war3 custom UI), the pixel offset band and the rect budget. */
+    inline constexpr int32 MaxUiElements = 48;
+    inline constexpr double MaxUiOffset = 4000.0;
+    inline constexpr double MinUiSize = 8.0;
+    inline constexpr double MaxUiSize = 4096.0;
+    inline constexpr int32 MaxUiDepth = 99;
+    /** Value that fills a bar completely when the element authors none; 100 is the default and is not written. */
+    inline constexpr double DefaultUiBarMax = 100.0;
     /** Array variables (war3 variable arrays): element count per variable, and per-trigger locals. */
     inline constexpr int32 MaxArraySize = 64;
     inline constexpr int32 MaxLocalsPerTrigger = 8;
@@ -922,6 +930,100 @@ struct AKUGCCORE_API FAkUGCRpgSoundDefinition
     bool b3D = true;
 };
 
+/** Which screen point an element hangs off, mirroring war3 frame anchoring. */
+UENUM(BlueprintType)
+enum class EAkUGCRpgUiAnchor : uint8
+{
+    TopLeft,
+    TopCenter,
+    TopRight,
+    CenterLeft,
+    Center,
+    CenterRight,
+    BottomLeft,
+    BottomCenter,
+    BottomRight,
+};
+
+UENUM(BlueprintType)
+enum class EAkUGCRpgUiElementKind : uint8
+{
+    /** Wrapped body text filling the rect. */
+    Text,
+    /** Bar filled by a scalar variable, with Text as its caption. */
+    Bar,
+    /** Plain background block: no text, no value binding. */
+    Panel,
+};
+
+/** Fixed palette, so the schema carries no colour structs (war3 ships a small UI palette too). */
+UENUM(BlueprintType)
+enum class EAkUGCRpgUiColor : uint8
+{
+    White,
+    Gold,
+    Cyan,
+    Green,
+    Red,
+    Dim,
+};
+
+/** One authored HUD element. Layout only: all state it shows lives in variables. */
+USTRUCT(BlueprintType)
+struct AKUGCCORE_API FAkUGCRpgUiElement
+{
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FName Id;
+    /** Caption/body text; {variable_id} placeholders are replaced with current values. Bar uses it as a label. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FString Text;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    EAkUGCRpgUiElementKind Kind = EAkUGCRpgUiElementKind::Text;
+    /** Pinned screen point; Offset moves the rect inward from it. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    EAkUGCRpgUiAnchor Anchor = EAkUGCRpgUiAnchor::BottomLeft;
+    /** Pixels from the anchor point; y grows downward. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FVector2D Offset = FVector2D::ZeroVector;
+    /** Rect size in pixels; text wraps to the width. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FVector2D Size = FVector2D(320.0, 40.0);
+    /** Draw order: lower first; equal depth keeps authored order. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    int32 Depth = 0;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    EAkUGCRpgUiColor Color = EAkUGCRpgUiColor::White;
+    /** Bar only: scalar variable whose value fills the bar. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FName ValueVariable;
+    /** Bar only: value that fills the bar completely; 100 is the default and is not written. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    double MaxValue = 100.0;
+};
+
+/** Resolved pixel rect of one element inside a viewport. */
+struct AKUGCCORE_API FAkUGCRpgUiRect
+{
+    double X = 0.0;
+    double Y = 0.0;
+    double Width = 0.0;
+    double Height = 0.0;
+
+    bool operator==(const FAkUGCRpgUiRect& Other) const
+    {
+        return X == Other.X && Y == Other.Y && Width == Other.Width && Height == Other.Height;
+    }
+};
+
+/** One element ready to draw; the ID keeps the lookup back into the document explicit. */
+struct AKUGCCORE_API FAkUGCRpgUiPlacement
+{
+    FName Id;
+    FAkUGCRpgUiRect Rect;
+};
+
 USTRUCT(BlueprintType)
 struct AKUGCCORE_API FAkUGCRpgDocument
 {
@@ -960,6 +1062,9 @@ struct AKUGCCORE_API FAkUGCRpgDocument
     /** Optional, written only when non-empty: sound cues a PlaySound action can name. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
     TArray<FAkUGCRpgSoundDefinition> Sounds;
+    /** Optional, written only when non-empty: authored HUD layout drawn over the built-in panels. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    TArray<FAkUGCRpgUiElement> Ui;
     /** Optional, written only when non-empty: authored height platforms. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
     TArray<FAkUGCRpgTerrainPatch> Terrain;
@@ -986,6 +1091,24 @@ AKUGCCORE_API const FAkUGCRpgPlayerDefinition* AkUGCRpgFindPlayer(const FAkUGCRp
 
 /** Authored sound cue with this ID, or nullptr. */
 AKUGCCORE_API const FAkUGCRpgSoundDefinition* AkUGCRpgFindSound(const FAkUGCRpgDocument& Document, FName SoundId);
+
+/** Authored HUD element with this ID, or nullptr. */
+AKUGCCORE_API const FAkUGCRpgUiElement* AkUGCRpgFindUiElement(const FAkUGCRpgDocument& Document, FName ElementId);
+
+/** Presentation colour of a UI palette entry. */
+AKUGCCORE_API FLinearColor AkUGCRpgUiColorValue(EAkUGCRpgUiColor Color);
+
+/** Screen-space layout of the authored HUD. Pure math, so the editor can preview it without a viewport. */
+class AKUGCCORE_API FAkUGCRpgUiLayout
+{
+public:
+    /** Rect of one element: its anchor point plus Offset, growing inward so a corner element stays pinned,
+     * then nudged so the rect stays fully on screen whenever it fits. */
+    static FAkUGCRpgUiRect Resolve(const FAkUGCRpgUiElement& Element, const FVector2D& ViewportSize);
+    /** Every element resolved and sorted for drawing: lower Depth first, authored order within a depth. */
+    static void ResolveInDrawOrder(const FAkUGCRpgDocument& Document, const FVector2D& ViewportSize,
+        TArray<FAkUGCRpgUiPlacement>& OutPlacements);
+};
 
 /** Presentation colour of a slot colour (team-agnostic, like the war3 lobby swatch). */
 AKUGCCORE_API FLinearColor AkUGCRpgPlayerColorValue(EAkUGCRpgPlayerColor Color);

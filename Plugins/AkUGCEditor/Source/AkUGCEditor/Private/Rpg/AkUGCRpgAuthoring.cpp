@@ -8,7 +8,7 @@ namespace AkUGCRpgAuthoringPrivate
         const auto Contains=[Id](const auto& List){return List.ContainsByPredicate([Id](const auto& E){return E.Id==Id;});};
         if(Contains(D.Units)||Contains(D.Items)||Contains(D.Entities)||Contains(D.Regions)||Contains(D.Variables)||Contains(D.Triggers)
             ||Contains(D.Abilities)||Contains(D.Buffs)||Contains(D.Quests)||Contains(D.Terrain)||Contains(D.Doodads)
-            ||Contains(D.Dialogs)||Contains(D.Players)||Contains(D.Sounds)){return true;}
+            ||Contains(D.Dialogs)||Contains(D.Players)||Contains(D.Sounds)||Contains(D.Ui)){return true;}
         for(const auto& Quest:D.Quests)
         {for(const auto& Objective:Quest.Objectives){if(Objective.Id==Id){return true;}}}
         // Dialog button ids share the same global namespace as every other element.
@@ -215,6 +215,10 @@ bool UAkUGCRpgCreatorSubsystem::AddElement(EAkUGCRpgAuthorElement Kind,FName& Ou
         FAkUGCRpgSoundDefinition E;Id=NewId(D,TEXT("sound"));E.Id=Id;E.DisplayName=TEXT("新音效");
         E.AssetPath=TEXT("/Engine/EditorSounds/Notifications/CompileSuccess");
         D.Sounds.Add(E);break;}
+    case EAkUGCRpgAuthorElement::Ui:{
+        // Bottom-left text is the least surprising start: it is a valid element before any further authoring.
+        FAkUGCRpgUiElement E;Id=NewId(D,TEXT("ui"));E.Id=Id;E.Text=TEXT("新界面文本");
+        D.Ui.Add(E);break;}
     default:return Fail(Error,TEXT("不支持的元素类型。"));
     }
     if(!ApplyDocument(D,Error)){return false;}OutId=Id;return true;
@@ -259,6 +263,7 @@ bool UAkUGCRpgCreatorSubsystem::DuplicateElement(EAkUGCRpgAuthorElement Kind,FNa
     case EAkUGCRpgAuthorElement::Terrain:Found=Copy(D.Terrain);break;
     case EAkUGCRpgAuthorElement::Doodad:Found=Copy(D.Doodads);break;
     case EAkUGCRpgAuthorElement::Sound:Found=Copy(D.Sounds);break;
+    case EAkUGCRpgAuthorElement::Ui:Found=Copy(D.Ui);break;
     case EAkUGCRpgAuthorElement::Dialog:{
         const auto* Source=D.Dialogs.FindByPredicate([Id](const auto& V){return V.Id==Id;});
         if(Source)
@@ -305,6 +310,7 @@ bool UAkUGCRpgCreatorSubsystem::DeleteElement(EAkUGCRpgAuthorElement Kind,FName 
     case EAkUGCRpgAuthorElement::Doodad:Found=Remove(D.Doodads);break;
     case EAkUGCRpgAuthorElement::Dialog:Found=Remove(D.Dialogs);break;
     case EAkUGCRpgAuthorElement::Sound:Found=Remove(D.Sounds);break;
+    case EAkUGCRpgAuthorElement::Ui:Found=Remove(D.Ui);break;
     case EAkUGCRpgAuthorElement::Player:{
         Found=Remove(D.Players);
         // Removing a slot only unsides its units; their definition faction takes over again.
@@ -328,7 +334,13 @@ bool UAkUGCRpgCreatorSubsystem::RenameIdentifier(FName Id,FName NewId,FString& E
     const auto Rename=[Id,NewId](auto& List){for(auto& E:List){if(E.Id==Id){E.Id=NewId;}}};
     Rename(D.Units);Rename(D.Items);Rename(D.Entities);Rename(D.Regions);Rename(D.Variables);Rename(D.Triggers);
     Rename(D.Abilities);Rename(D.Buffs);Rename(D.Quests);Rename(D.Terrain);Rename(D.Doodads);Rename(D.Dialogs);Rename(D.Players);
-    Rename(D.Sounds);
+    Rename(D.Sounds);Rename(D.Ui);
+    // A bar binds a scalar variable by id and text placeholders name variables, so both follow the rename.
+    for(auto& Element:D.Ui)
+    {
+        if(!Element.ValueVariable.IsNone()&&Element.ValueVariable==Id){Element.ValueVariable=NewId;}
+        Element.Text=RenamePlaceholders(Element.Text,Id,NewId);
+    }
     for(auto& Dialog:D.Dialogs)
     {
         // Button ids are referenced by SetDialogButtonEnabled and DialogButtonClicked, not by name.
@@ -475,6 +487,36 @@ bool UAkUGCRpgCreatorSubsystem::SetPlayerTeam(FName Id,int32 Team,FString& Error
 bool UAkUGCRpgCreatorSubsystem::AddSound(FName& OutId,FString& Error)
 {
     return AddElement(EAkUGCRpgAuthorElement::Sound,OutId,Error);
+}
+
+bool UAkUGCRpgCreatorSubsystem::AddUiElement(FName& OutId,FString& Error)
+{
+    return AddElement(EAkUGCRpgAuthorElement::Ui,OutId,Error);
+}
+
+bool UAkUGCRpgCreatorSubsystem::SetUiText(FName Id,const FString& Text,FString& Error)
+{
+    using namespace AkUGCRpgAuthoringPrivate;
+    if(!bOpen){return Fail(Error,TEXT("请先加载项目。"));}
+    auto D=Document;
+    auto* Element=D.Ui.FindByPredicate([Id](const FAkUGCRpgUiElement& V){return V.Id==Id;});
+    if(!Element){return Fail(Error,TEXT("找不到UI元素。"));}
+    Element->Text=Text;
+    return ApplyDocument(D,Error);
+}
+
+bool UAkUGCRpgCreatorSubsystem::SetUiValueVariable(FName Id,FName Variable,double MaxValue,FString& Error)
+{
+    using namespace AkUGCRpgAuthoringPrivate;
+    if(!bOpen){return Fail(Error,TEXT("请先加载项目。"));}
+    auto D=Document;
+    auto* Element=D.Ui.FindByPredicate([Id](const FAkUGCRpgUiElement& V){return V.Id==Id;});
+    if(!Element){return Fail(Error,TEXT("找不到UI元素。"));}
+    // A bar without a binding is invalid, so clearning one also drops the element back to plain text.
+    Element->ValueVariable=Variable;
+    Element->MaxValue=Variable.IsNone()?AkUGCRpgLimits::DefaultUiBarMax:MaxValue;
+    Element->Kind=Variable.IsNone()?EAkUGCRpgUiElementKind::Text:EAkUGCRpgUiElementKind::Bar;
+    return ApplyDocument(D,Error);
 }
 
 bool UAkUGCRpgCreatorSubsystem::SetSoundAsset(FName Id,const FString& AssetPath,FString& Error)

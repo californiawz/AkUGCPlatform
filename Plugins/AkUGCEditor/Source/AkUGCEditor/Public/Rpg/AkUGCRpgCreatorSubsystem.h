@@ -6,7 +6,7 @@
 UENUM(BlueprintType)
 enum class EAkUGCRpgAuthorElement : uint8
 {
-    Unit, Item, Entity, Region, Variable, Trigger, Ability, Buff, Quest, Terrain, Doodad, Dialog, Player, Sound
+    Unit, Item, Entity, Region, Variable, Trigger, Ability, Buff, Quest, Terrain, Doodad, Dialog, Player, Sound, Ui
 };
 
 /** Authoring state is separate from RPG runtime state. */
@@ -89,6 +89,15 @@ public:
     /** Sets the content asset path of a sound cue; empty is rejected so a cue always resolves to something. */
     UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
     bool SetSoundAsset(FName Id,const FString& AssetPath,FString& Error);
+    /** Adds one authored HUD element (war3 custom UI), anchored bottom-left with the default rect. */
+    UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
+    bool AddUiElement(FName& OutId,FString& Error);
+    /** Sets the caption/body text; {variable} placeholders must name an existing variable and are checked on apply. */
+    UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
+    bool SetUiText(FName Id,const FString& Text,FString& Error);
+    /** Binds a bar element to a scalar variable and its full-bar value; clears both when the variable is None. */
+    UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
+    bool SetUiValueVariable(FName Id,FName Variable,double MaxValue,FString& Error);
     /** Sides one unit instance with a player slot; None returns it to its definition faction. */
     UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
     bool SetEntityOwner(FName EntityId,FName Owner,FString& Error);

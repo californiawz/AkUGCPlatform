@@ -26,6 +26,8 @@ private:
     void BuildSounds();
     /** Trigger debugger section: trace list from an isolated traced run, plus the step cursor and watch list. */
     void BuildDebug();
+    /** Authored HUD layout: anchor/offset/size per element plus the bar binding, previewed live in PIE. */
+    void BuildUi();
     void RunDebugTrace();
     void Mutate(TFunction<void(FAkUGCRpgDocument&)> Edit);
     TSharedRef<SWidget> Choice(const FString& Label,const TArray<FString>& Options,TFunction<void(int32)> Select);
@@ -47,6 +49,7 @@ private:
     TWeakObjectPtr<UAkUGCRpgCreatorSubsystem> Subsystem;
     TSharedPtr<SVerticalBox> UnitsBox,WorldBox,TriggersBox,QuestBox,TerrainBox,HeightmapBox,DialogSection;
     TSharedPtr<SVerticalBox> DebugBox,DebugStepList,DebugWatchList;
+    TSharedPtr<SVerticalBox> UiBox;
     /** Newest traced run, in execution order; the cursor selects which step the panel explains. */
     TArray<FAkUGCRpgDebugStep> DebugSteps;
     int32 DebugCursor=-1;

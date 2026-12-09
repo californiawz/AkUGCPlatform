@@ -36,6 +36,8 @@ public:
 private:
     /** Left-side trigger debugger overlay: newest traced actions plus the values the next action will see. */
     void DrawDebugOverlay(const FAkUGCRpgSnapshot& Snapshot, const FAkUGCRpgDocument& Document);
+    /** Authored HUD layout: anchored text/bar/panel elements from the document, drawn below the modal dialog. */
+    void DrawAuthoredUi(const FAkUGCRpgSnapshot& Snapshot, const FAkUGCRpgDocument& Document);
     TArray<FAkUGCRpgDialogHit> DialogHits;
     FName DrawnDialogId = NAME_None;
     bool bShowQuestLog = true;

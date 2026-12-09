@@ -281,4 +281,17 @@
 - 作者能力：`EAkUGCRpgAuthorElement::Sound`；`AddSound`（默认指向 `/Engine/EditorSounds/Notifications/CompileSuccess`，所以新音效在作者选资源前文档依然合法）、`SetSoundAsset`；`AddElement/DuplicateElement/DeleteElement/RenameIdentifier` 全部覆盖音效，`HasId` 也把它算进全局命名空间，改名会跟随所有 `PlaySound` 动作的 `Key`。动作默认值：`PlaySound` 取第一个已登记音效，没有音效时提示"请先创建音效。"。作者面板"对话与音效"页签末尾新增音效段：每项可改别名、资源路径、音量、音高、3D/循环开关；触发器动作行里音效下拉 + 目标单位下拉（含"触发单位"）。
 - 验证：新增 `AkUGC.Core.Rpg.SoundDefinitions`（往返逐字节稳定、默认值省略、无音效不含键、空路径/尾斜杠/非内容路径/`..`/重复 id/音量越界/音高越界/超 32 条全部被拒）、`AkUGC.Core.Rpg.SoundActions`（`GameStart` 无触发单位时产出 `source=None`、`b3D=false` 的 2D 事件、drain 只清事件不清单位、`Target` 实体在实体位置以 3D 播放、未登记 id 文档校验被拒、连续 48 次播放后队列被压到 `MaxSoundEvents`）与 `AkUGC.Editor.RpgCreator.SoundAuthoring`（新增是一步撤销、路径写入与非法路径被拒、`PlaySound` 默认取首个音效、改名后动作跟随、被触发器引用的音效删不掉）。回归：Build.bat `Result: Succeeded`；Automation RunTests AkUGC 218 项全部通过（0 失败）；Tools/Tests/verify_rpg_boundary.py 通过。
 - 已知限制：只支持一次性/循环 2D 与 3D 提示音，没有音效通道（war3 的 Sound Channel）、优先级、距离衰减曲线、听者跟随与 3D 衰减设置（`SpawnSoundAtLocation` 用默认衰减）；循环音效没有"停止"动作，作者要靠关闭触发单位或换资源；没有音乐轨（BGM）概念；音量/音高是文档固定值，不能用表达式或变量动态改；编辑器不校验路径是否真的存在（只有 PIE 里加载失败才记 warning）；面板与音频播放只做过自动化与编译验证，没有逐控件人手听测。
-- 仍未实现（对照 War3 编辑器）：自定义 UI 布局框架、多人同步与地图打包分发。
+- 仍未实现（对照 War3 编辑器）：多人同步与地图打包分发。
+
+## 第二十一轮：自定义 UI 布局框架（文档化 HUD 元素）
+
+- 目标：补上 war3 编辑器的"自定义界面"能力——作者不改代码，用锚点/偏移/尺寸把血条、任务提示、目标面板摆到屏幕上，保存即生效。
+- 为什么选它而不是打包分发：布局是纯 Core 的确定性数学，可以写不依赖渲染的断言测试；打包分发要跑 platform 文件写入与远端可见性，断言成本高且慢，留到下一轮。
+- 文档模型（`AkUGCCore/Public/Rpg/AkUGCRpgDocument.h`）：`FAkUGCRpgUiElement{Id,Text,Kind,Anchor,Offset,Size,Depth,Color,ValueVariable,MaxValue}`；枚举 `EAkUGCRpgUiAnchor`（TopLeft…BottomRight 9 种）、`EAkUGCRpgUiElementKind`（Text/Bar/Panel）、`EAkUGCRpgUiColor`（White/Gold/Cyan/Green/Red/Dim 六色板）。`Text` 支持与对话一致的 `{变量}` 占位符。JSON 键 `ui`，空时省略，往返逐字节稳定。
+- 布局（`FAkUGCRpgUiLayout`）：`Resolve` 把锚点换算成屏幕像素——锚点钉住屏幕的一个角/边/中心，`Offset` 以像素向内推（Y 向下为正），`Size` 是像素尺寸；超出视口时整体 clamp 回可见区域，元素比视口还大则钉在左上角。`ResolveInDrawOrder` 按 `Depth` 升序（同深度按创作顺序）稳定排序后输出 `FAkUGCRpgUiPlacement{Id,Rect}`。
+- 校验：元素数并入原有数组预算（`MaxUiElements=48`）；偏移限制 ±4000、尺寸 8..4096、深度 0..99、满格值 0..1e6；`Panel` 不能带文本/变量/满格值；`Bar` 必须绑定一个已注册的**标量**变量且满格值 >0；文本占位符必须指向已注册变量。所有错误都定位到具体元素。
+- 运行时绘制（`AkUGCPlatform/Private/Rpg/AkUGCRpgHUD.cpp`）：`DrawAuthoredUi` 画在底部状态栏之后、模态对话之前（对话永远最上）。`Panel` 画半透明底色，`Text` 与 `Bar` 的标题都按 rect 宽度逐字换行（与内置面板同一套折行逻辑，CJK 不溢出）并在 rect 高度内截断；`Bar` 在标题下方画背景条 + 按 `Snapshot.Variables[ValueVariable]/MaxValue` clamp 到 0..1 的填充。
+- 作者能力（`EAkUGCRpgAuthorElement::Ui`）：`AddUiElement`（默认 Text、BottomLeft、320x40、深度 0）、`SetUiText`、`SetUiValueVariable`（绑定变量即变 Bar，解绑即回 Text，避免出现非法 Bar）；`AddElement/DuplicateElement/DeleteElement/RenameIdentifier` 全部覆盖 UI 元素，`HasId` 也把它算进全局命名空间；变量改名会同步 `ValueVariable` 与文本里的占位符。作者面板新增第 9 个页签"自定义UI"：类型/锚点/颜色下拉、偏移 XY/宽高/深度数值框、文本输入、进度条变量与满格值；改一行就是一步撤销。
+- 验证：新增 `AkUGC.Core.Rpg.UiDefinitions`（无 ui 不含键、往返逐字节稳定、默认 kind/满格值省略、FindUi/颜色映射唯一性）、`AkUGC.Core.Rpg.UiValidation`（12 组非法候选全部被拒，用示例文档的 `quest_state/kills/gold` 标量变量）、`AkUGC.Core.Rpg.UiLayout`（9 锚点坐标、越界 clamp、超大元素钉 (0,0)、退化视口输出有限值、绘制顺序）与 `AkUGC.Editor.RpgCreator.UiAuthoring`（新增是一步撤销、未知占位符被拒、绑定即变 Bar、零满格值/数组变量被拒、变量改名跟随绑定与占位符、解绑回 Text、删除、48 条预算上限）。回归：Build.bat `Result: Succeeded`；Automation RunTests AkUGC 222 项全部通过（0 失败）；Tools/Tests/verify_rpg_boundary.py 通过。
+- 已知限制：像素是固定值，不随分辨率或 DPI 缩放（没有 war3 的锚点百分比与相对尺寸）；只有 6 色调色板与纯色块，没有图片/九宫格/字体样式；没有按钮与命中交互（按钮仍走模态对话），也没有 Tooltip；进度条只读标量变量，不能显示数组、单位血量或物品数量；没有 UI 动画与淡入淡出；面板与 HUD 只做过编译与自动化验证，没有逐控件人手摆位验收。
+- 仍未实现（对照 War3 编辑器）：多人同步与地图打包分发（下一轮候选）。

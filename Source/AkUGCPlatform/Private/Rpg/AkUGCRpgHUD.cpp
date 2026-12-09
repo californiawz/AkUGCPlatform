@@ -1,6 +1,7 @@
 #include "Rpg/AkUGCRpgHUD.h"
 #include "Rpg/AkUGCRpgWorldSubsystem.h"
 #include "Rpg/AkUGCRpgRuntime.h"
+#include "Rpg/AkUGCRpgDocument.h"
 #include "Engine/Canvas.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
@@ -14,6 +15,21 @@ namespace AkUGCRpgHUDPrivate
     const FLinearColor Dim(0.65f, 0.7f, 0.75f);
     const FLinearColor Gold(1.0f, 0.82f, 0.4f);
     const FLinearColor Story(0.45f, 0.92f, 1.0f);
+
+    /** Replaces author-written {variable} placeholders with the current scalar values; unknown ids read as 0. */
+    FString Interpolate(const FString& Text, const TMap<FName, int32>& Variables)
+    {
+        FString Out;
+        int32 Cursor = 0;
+        FAkUGCRpgDocumentCodec::VisitPlaceholders(Text, [&](int32 Start, int32 Length, FName Id)
+        {
+            Out += Text.Mid(Cursor, Start - Cursor);
+            Out += FString::Printf(TEXT("%d"), Variables.FindRef(Id));
+            Cursor = Start + Length;
+        });
+        Out += Text.Mid(Cursor);
+        return Out;
+    }
 
     FLinearColor FactionColor(EAkUGCRpgFaction Faction)
     {
@@ -278,6 +294,7 @@ void AAkUGCRpgHUD::DrawHUD()
     const auto* Hero = S.Units.FindByPredicate([&](const auto& U) { return U.Id == PlayerId; });
     const auto* HeroDef = Hero ? Doc.Units.FindByPredicate([&](const auto& D) { return D.Id == Hero->UnitId; }) : nullptr;
     const float BarWidth = FMath::Min(720.0f, W - 40.0f), X0 = (W - BarWidth) * 0.5f, Y0 = H - 96.0f;    if (!Rpg->GetLastStatus().IsEmpty()) { Centered(Rpg->GetLastStatus(), W * 0.5f, Y0 - 26, Body, 1.05f); }
+    DrawAuthoredUi(S, Doc);
     if (!Hero || !HeroDef) { DrawDebugOverlay(S, Doc); PaintDialogs(); return; }
     DrawRect(Panel, X0, Y0, BarWidth, 84);
     DrawText(HeroDef->DisplayName + (Hero->bAlive ? FString() : FString(TEXT("（已倒下）"))), FactionColor(HeroDef->Faction), X0 + 14, Y0 + 8, Font, 1.1f);
@@ -312,6 +329,78 @@ void AAkUGCRpgHUD::DrawHUD()
     DrawText(Items, Gold, X0 + 14, Y0 + 58, Font);
     DrawDebugOverlay(S, Doc);
     PaintDialogs();
+}
+
+void AAkUGCRpgHUD::DrawAuthoredUi(const FAkUGCRpgSnapshot& Snapshot, const FAkUGCRpgDocument& Document)
+{
+    using namespace AkUGCRpgHUDPrivate;
+    if (!Canvas || Document.Ui.IsEmpty()) { return; }
+    UFont* Font = GEngine ? GEngine->GetSmallFont() : nullptr;
+    const float LineHeight = 18.0f;
+    const auto TextWidth = [&](const FString& Text)
+    {
+        float Width = 0.0f, Height = 0.0f;
+        GetTextSize(Text, Width, Height, Font, 1.0f);
+        return Width;
+    };
+    // The same character-by-character wrapping the built-in panels use, so CJK never overflows a rect.
+    const auto PaintWrapped = [&](const FString& Text, const FLinearColor& Color, float X, float Y, float MaxWidth, float MaxHeight)
+    {
+        TArray<FString> Rows;
+        if (TextWidth(Text) <= MaxWidth) { Rows.Add(Text); }
+        else
+        {
+            FString Current;
+            for (int32 Index = 0; Index < Text.Len(); ++Index)
+            {
+                const FString Candidate = Current + Text[Index];
+                if (!Current.IsEmpty() && TextWidth(Candidate) > MaxWidth) { Rows.Add(Current); Current = Text.Mid(Index, 1); }
+                else { Current = Candidate; }
+            }
+            if (!Current.IsEmpty()) { Rows.Add(Current); }
+        }
+        float RowY = Y;
+        for (const FString& Row : Rows)
+        {
+            if (RowY + LineHeight > Y + MaxHeight) { break; }
+            DrawText(Row, Color, X, RowY, Font, 1.0f);
+            RowY += LineHeight;
+        }
+    };
+    TArray<FAkUGCRpgUiPlacement> Placements;
+    FAkUGCRpgUiLayout::ResolveInDrawOrder(Document, FVector2D(Canvas->ClipX, Canvas->ClipY), Placements);
+    for (const FAkUGCRpgUiPlacement& Placement : Placements)
+    {
+        const FAkUGCRpgUiElement* Element = AkUGCRpgFindUiElement(Document, Placement.Id);
+        if (!Element) { continue; }
+        const FLinearColor Color = AkUGCRpgUiColorValue(Element->Color);
+        const float X = static_cast<float>(Placement.Rect.X), Y = static_cast<float>(Placement.Rect.Y);
+        const float Width = static_cast<float>(Placement.Rect.Width), Height = static_cast<float>(Placement.Rect.Height);
+        if (Element->Kind == EAkUGCRpgUiElementKind::Panel)
+        {
+            DrawRect(FLinearColor(Color.R, Color.G, Color.B, 0.35f), X, Y, Width, Height);
+            continue;
+        }
+        // Text and bars both start from the caption, so an empty caption leaves the bar its whole rect.
+        const FString Caption = Interpolate(Element->Text, Snapshot.Variables);
+        float BarTop = Y + 4.0f;
+        if (Element->Kind == EAkUGCRpgUiElementKind::Bar)
+        {
+            if (!Caption.IsEmpty())
+            {
+                PaintWrapped(Caption, Color, X + 6.0f, BarTop, Width - 12.0f, Height);
+                BarTop += LineHeight;
+            }
+            const double Max = Element->MaxValue > 0.0 ? Element->MaxValue : 100.0;
+            const double Ratio = Snapshot.Variables.FindRef(Element->ValueVariable) / Max;
+            const float BarHeight = FMath::Max(6.0f, Height - (BarTop - Y) - 4.0f);
+            DrawRect(FLinearColor(0.0f, 0.0f, 0.0f, 0.65f), X + 6.0f, BarTop, Width - 12.0f, BarHeight);
+            DrawRect(Color, X + 7.0f, BarTop + 1.0f,
+                FMath::Max(0.0f, (Width - 14.0f) * static_cast<float>(FMath::Clamp(Ratio, 0.0, 1.0))), BarHeight - 2.0f);
+            continue;
+        }
+        PaintWrapped(Caption, Color, X + 6.0f, BarTop, Width - 12.0f, Height);
+    }
 }
 
 void AAkUGCRpgHUD::DrawDebugOverlay(const FAkUGCRpgSnapshot& Snapshot, const FAkUGCRpgDocument& Document)

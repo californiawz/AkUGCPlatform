@@ -61,6 +61,9 @@ namespace AkUGCRpgPanelPrivate
     const TArray<FString> Factions={TEXT("友方"),TEXT("敌方"),TEXT("中立")};
     const TArray<FString> TerrainKinds={TEXT("草地"),TEXT("泥土"),TEXT("水面"),TEXT("岩石")};
     const TArray<FString> DoodadKinds={TEXT("树"),TEXT("岩石"),TEXT("栅栏"),TEXT("木箱"),TEXT("图腾")};
+    const TArray<FString> UiKinds={TEXT("文本"),TEXT("进度条"),TEXT("面板")};
+    const TArray<FString> UiAnchors={TEXT("左上"),TEXT("中上"),TEXT("右上"),TEXT("左中"),TEXT("正中"),TEXT("右中"),TEXT("左下"),TEXT("中下"),TEXT("右下")};
+    const TArray<FString> UiColors={TEXT("白色"),TEXT("金色"),TEXT("青色"),TEXT("绿色"),TEXT("红色"),TEXT("灰色")};
     template<class T> TArray<FName> Ids(const TArray<T>& List)
     { TArray<FName> Out;for(const auto& E:List){Out.Add(E.Id);}return Out; }
     TArray<FName> ScalarVariableIds(const FAkUGCRpgDocument& D)
@@ -127,6 +130,7 @@ void SAkUGCRpgCreatorPanel::Construct(const FArguments&,UAkUGCRpgCreatorSubsyste
             +SHorizontalBox::Slot().AutoWidth().Padding(2)[SNew(SButton).Text(FText::FromString(TEXT("地形高度图"))).OnClicked_Lambda([this](){SectionSwitcher->SetActiveWidgetIndex(5);return FReply::Handled();})]
             +SHorizontalBox::Slot().AutoWidth().Padding(2)[SNew(SButton).Text(FText::FromString(TEXT("对话与按钮"))).OnClicked_Lambda([this](){SectionSwitcher->SetActiveWidgetIndex(6);return FReply::Handled();})]
             +SHorizontalBox::Slot().AutoWidth().Padding(2)[SNew(SButton).Text(FText::FromString(TEXT("触发器调试器"))).OnClicked_Lambda([this](){SectionSwitcher->SetActiveWidgetIndex(7);return FReply::Handled();})]
+            +SHorizontalBox::Slot().AutoWidth().Padding(2)[SNew(SButton).Text(FText::FromString(TEXT("自定义UI"))).OnClicked_Lambda([this](){SectionSwitcher->SetActiveWidgetIndex(8);return FReply::Handled();})]
         ]
         +SVerticalBox::Slot().AutoHeight().Padding(8)[SAssignNew(SectionSwitcher,SWidgetSwitcher)
             +SWidgetSwitcher::Slot()[SAssignNew(UnitsBox,SVerticalBox)]
@@ -137,6 +141,7 @@ void SAkUGCRpgCreatorPanel::Construct(const FArguments&,UAkUGCRpgCreatorSubsyste
             +SWidgetSwitcher::Slot()[SAssignNew(HeightmapBox,SVerticalBox)]
             +SWidgetSwitcher::Slot()[SAssignNew(DialogSection,SVerticalBox)]
             +SWidgetSwitcher::Slot()[SAssignNew(DebugBox,SVerticalBox)]
+            +SWidgetSwitcher::Slot()[SAssignNew(UiBox,SVerticalBox)]
         ]
         +SVerticalBox::Slot().AutoHeight().Padding(8)[SNew(SExpandableArea).InitiallyCollapsed(true)
             .HeaderContent()[SNew(STextBlock).Text(FText::FromString(TEXT("高级JSON（可选，不是必需的创作入口）")))]
@@ -144,7 +149,7 @@ void SAkUGCRpgCreatorPanel::Construct(const FArguments&,UAkUGCRpgCreatorSubsyste
                 +SVerticalBox::Slot().AutoHeight()[SAssignNew(JsonBox,SMultiLineEditableTextBox)]
                 +SVerticalBox::Slot().AutoHeight()[SNew(SButton).Text(FText::FromString(TEXT("校验并应用JSON（一次撤销）"))).OnClicked_Lambda([this](){FString E;Status=Subsystem->ApplyDocumentJson(JsonBox->GetText().ToString(),E)?TEXT("已应用JSON。"):E;return FReply::Handled();})]
             ]]
-        +SVerticalBox::Slot().AutoHeight().Padding(8)[SNew(STextBlock).AutoWrapText(true).Text(FText::FromString(TEXT("试玩：/Game/Maps/RPG_CreatorDemo。保存后重新Play读取文档。I交互；点击地面移动；近距离空格攻击；Enter重置。数字键1-4施放英雄技能，5-0使用物品栏。命令行-RpgExample=BountyHunt、TotemTrial、GnollRaid、ArcaneSkirmish、LootRun、QuestRun、TerrainRun、HeightmapRun、GatherRun、PaintRun、DialogRun或ArrayRun试玩示例。已支持表达式、数组变量与触发器局部变量、带参与嵌套的函数调用、控制流、创建单位、单位命令、警戒AI、技能与Buff、物品栏/装备/掉落、任务与任务日志、地形块与装饰物（含2D阻挡与沿墙绕行）、高度图刷子与网格A*寻路、可破坏装饰物与采集、调色板分层地表纹理（混合/擦除笔刷）、模态对话面板与按钮事件；触发器调试器（记录/逐步回看/观察变量）已在作者的隔离调试运行与PIE叠加层中提供；玩家自定义UI布局及公开Mod发布仍待建设。")))]
+        +SVerticalBox::Slot().AutoHeight().Padding(8)[SNew(STextBlock).AutoWrapText(true).Text(FText::FromString(TEXT("试玩：/Game/Maps/RPG_CreatorDemo。保存后重新Play读取文档。I交互；点击地面移动；近距离空格攻击；Enter重置。数字键1-4施放英雄技能，5-0使用物品栏。命令行-RpgExample=BountyHunt、TotemTrial、GnollRaid、ArcaneSkirmish、LootRun、QuestRun、TerrainRun、HeightmapRun、GatherRun、PaintRun、DialogRun或ArrayRun试玩示例。已支持表达式、数组变量与触发器局部变量、带参与嵌套的函数调用、控制流、创建单位、单位命令、警戒AI、技能与Buff、物品栏/装备/掉落、任务与任务日志、地形块与装饰物（含2D阻挡与沿墙绕行）、高度图刷子与网格A*寻路、可破坏装饰物与采集、调色板分层地表纹理（混合/擦除笔刷）、模态对话面板与按钮事件；触发器调试器（记录/逐步回看/观察变量）已在作者的隔离调试运行与PIE叠加层中提供；玩家自定义UI布局（锚点/偏移/尺寸/进度条绑定）与公开Mod发布仍待建设。")))]
     ]];
     if(Subsystem.IsValid()&&!Subsystem->HasProject())
     {FString E;if(!Subsystem->LoadProject(UAkUGCRpgCreatorSubsystem::DefaultPath(),E)){Subsystem->NewExample(E);}}
@@ -166,7 +171,7 @@ void SAkUGCRpgCreatorPanel::Mutate(TFunction<void(FAkUGCRpgDocument&)> Edit)
 void SAkUGCRpgCreatorPanel::Refresh()
 {
     if(!Subsystem.IsValid()){Status=TEXT("作者子系统不可用。");return;}
-    Revision=Subsystem->GetRevision();BuildUnits();BuildWorld();BuildTriggers();BuildQuests();BuildTerrain();BuildHeightmap();BuildDialogs();BuildSounds();BuildDebug();
+    Revision=Subsystem->GetRevision();BuildUnits();BuildWorld();BuildTriggers();BuildQuests();BuildTerrain();BuildHeightmap();BuildDialogs();BuildSounds();BuildUi();BuildDebug();
     if(JsonBox){JsonBox->SetText(FText::FromString(Subsystem->ExportDocumentJson()));}
 }
 TSharedRef<SWidget> SAkUGCRpgCreatorPanel::Choice(const FString& Label,const TArray<FString>& Options,TFunction<void(int32)> Select)
@@ -1063,6 +1068,66 @@ void SAkUGCRpgCreatorPanel::BuildSounds()
             +SHorizontalBox::Slot().AutoWidth().Padding(2)[SNew(SCheckBox).IsChecked(S.bLoop?ECheckBoxState::Checked:ECheckBoxState::Unchecked)
                 .OnCheckStateChanged_Lambda([Edit](ECheckBoxState State){Edit([State](auto& E){E.bLoop=State==ECheckBoxState::Checked;});})
                 [SNew(STextBlock).Text(FText::FromString(TEXT("循环播放")))] ]];
+    }
+}
+
+void SAkUGCRpgCreatorPanel::BuildUi()
+{
+    using namespace AkUGCRpgPanelPrivate;
+    if(!UiBox){return;}
+    UiBox->ClearChildren();
+    const auto D=Subsystem->GetDocument();
+    UiBox->AddSlot().AutoHeight().Padding(4)[SNew(STextBlock).AutoWrapText(true).Text(FText::FromString(
+        TEXT("界面按锚点摆放：锚点钉住屏幕上的一个点，偏移以像素向内推，尺寸是像素大小，超出屏幕时自动拉回可见区域。文本里的 {变量} 会替换成当前值；进度条读取一个标量变量并按满格值取比例，满格值默认100。深度越大越靠上，同一深度按创作顺序。作者改动保存后，Play 里立即生效。")) )];
+    UiBox->AddSlot().AutoHeight()[AddButton(EAkUGCRpgAuthorElement::Ui,TEXT("新增界面元素"))];
+    for(const auto& Element:D.Ui)
+    {
+        const FName Id=Element.Id;TSharedPtr<SVerticalBox> B;
+        const auto Edit=[this,Id](TFunction<void(FAkUGCRpgUiElement&)> Change)
+        {
+            Mutate([&](auto& X){for(auto& V:X.Ui){if(V.Id==Id){Change(V);}}});
+        };
+        const FString Header=FString::Printf(TEXT("%s · %s · %s · 深度%d"),*UiKinds[static_cast<uint8>(Element.Kind)],*Id.ToString(),
+            *UiAnchors[static_cast<uint8>(Element.Anchor)],Element.Depth);
+        UiBox->AddSlot().AutoHeight().Padding(3)[SNew(SExpandableArea).InitiallyCollapsed(!ExpandedElements.Contains(Id))
+            .OnAreaExpansionChanged_Lambda([this,Id](bool Open){if(Open){ExpandedElements.Add(Id);}else{ExpandedElements.Remove(Id);}})
+            .HeaderContent()[SNew(STextBlock).Text(FText::FromString(Header))]
+            .BodyContent()[SAssignNew(B,SVerticalBox)]];
+        B->AddSlot().AutoHeight()[Identity(EAkUGCRpgAuthorElement::Ui,Id)];
+        B->AddSlot().AutoHeight()[Choice(TEXT("类型：")+UiKinds[static_cast<uint8>(Element.Kind)],UiKinds,[Edit](int32 V){
+            Edit([V](auto& Element){Element.Kind=static_cast<EAkUGCRpgUiElementKind>(V);});})];
+        B->AddSlot().AutoHeight()[TextField(TEXT("文本（{变量} 会替换）"),Element.Text,[Edit](FString V){Edit([&V](auto& Element){Element.Text=V;});})];
+        B->AddSlot().AutoHeight()[Choice(TEXT("锚点：")+UiAnchors[static_cast<uint8>(Element.Anchor)],UiAnchors,[Edit](int32 V){
+            Edit([V](auto& Element){Element.Anchor=static_cast<EAkUGCRpgUiAnchor>(V);});})];
+        B->AddSlot().AutoHeight()[Choice(TEXT("颜色：")+UiColors[static_cast<uint8>(Element.Color)],UiColors,[Edit](int32 V){
+            Edit([V](auto& Element){Element.Color=static_cast<EAkUGCRpgUiColor>(V);});})];
+        B->AddSlot().AutoHeight()[NumberField(TEXT("偏移X（像素）"),Element.Offset.X,-AkUGCRpgLimits::MaxUiOffset,AkUGCRpgLimits::MaxUiOffset,
+            [Edit](double V){Edit([V](auto& Element){Element.Offset.X=V;});})];
+        B->AddSlot().AutoHeight()[NumberField(TEXT("偏移Y（像素，向下为正）"),Element.Offset.Y,-AkUGCRpgLimits::MaxUiOffset,AkUGCRpgLimits::MaxUiOffset,
+            [Edit](double V){Edit([V](auto& Element){Element.Offset.Y=V;});})];
+        B->AddSlot().AutoHeight()[NumberField(TEXT("宽度（像素）"),Element.Size.X,AkUGCRpgLimits::MinUiSize,AkUGCRpgLimits::MaxUiSize,
+            [Edit](double V){Edit([V](auto& Element){Element.Size.X=V;});})];
+        B->AddSlot().AutoHeight()[NumberField(TEXT("高度（像素）"),Element.Size.Y,AkUGCRpgLimits::MinUiSize,AkUGCRpgLimits::MaxUiSize,
+            [Edit](double V){Edit([V](auto& Element){Element.Size.Y=V;});})];
+        B->AddSlot().AutoHeight()[NumberField(TEXT("深度（0-99）"),Element.Depth,0,AkUGCRpgLimits::MaxUiDepth,
+            [Edit](double V){Edit([V](auto& Element){Element.Depth=FMath::RoundToInt(V);});})];
+        // Only bars carry a binding; the shared validation rejects the fields on every other kind.
+        const auto Bind=[this,Id](FName Variable,double MaxValue)
+        {
+            FString Error;Status=Subsystem->SetUiValueVariable(Id,Variable,MaxValue,Error)?TEXT("进度条绑定已更新。"):Error;
+        };
+        if(Element.Kind==EAkUGCRpgUiElementKind::Bar)
+        {
+            B->AddSlot().AutoHeight()[Reference(Element.ValueVariable,ScalarVariableIds(D),
+                [Bind,MaxValue=Element.MaxValue](FName Variable){Bind(Variable,MaxValue);})];
+            B->AddSlot().AutoHeight()[NumberField(TEXT("满格值"),Element.MaxValue,1.0,1000000.0,
+                [Bind,Variable=Element.ValueVariable](double V){Bind(Variable,V);})];
+        }
+        else
+        {
+            B->AddSlot().AutoHeight()[Reference(TEXT("改成进度条并绑定变量"),ScalarVariableIds(D),
+                [Bind](FName Variable){Bind(Variable,AkUGCRpgLimits::DefaultUiBarMax);})];
+        }
     }
 }
 

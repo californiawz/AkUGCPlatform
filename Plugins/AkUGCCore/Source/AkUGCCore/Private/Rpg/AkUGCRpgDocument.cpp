@@ -67,6 +67,10 @@ namespace AkUGCRpgDocumentPrivate
     const TCHAR* const PlayerColors[] = { TEXT("Red"), TEXT("Blue"), TEXT("Teal"), TEXT("Purple"), TEXT("Yellow"), TEXT("Orange"),
         TEXT("Green"), TEXT("Pink"), TEXT("Gray"), TEXT("LightBlue"), TEXT("DarkGreen"), TEXT("Brown") };
     const TCHAR* const PlayerControls[] = { TEXT("Human"), TEXT("Computer"), TEXT("None") };
+    const TCHAR* const UiAnchors[] = { TEXT("TopLeft"), TEXT("TopCenter"), TEXT("TopRight"), TEXT("CenterLeft"), TEXT("Center"),
+        TEXT("CenterRight"), TEXT("BottomLeft"), TEXT("BottomCenter"), TEXT("BottomRight") };
+    const TCHAR* const UiKinds[] = { TEXT("Text"), TEXT("Bar"), TEXT("Panel") };
+    const TCHAR* const UiColors[] = { TEXT("White"), TEXT("Gold"), TEXT("Cyan"), TEXT("Green"), TEXT("Red"), TEXT("Dim") };
     const TCHAR* const AbilityTargets[] = { TEXT("Enemy"), TEXT("Ally"), TEXT("Self"), TEXT("NoTarget") };
     const TCHAR* const Operators[] = { TEXT("Equal"), TEXT("NotEqual"), TEXT("Less"), TEXT("GreaterOrEqual"), TEXT("Greater"), TEXT("LessOrEqual") };
     const TCHAR* const Actions[] = { TEXT("SetVariable"), TEXT("AddVariable"), TEXT("GiveItem"), TEXT("Message"),
@@ -241,6 +245,20 @@ namespace AkUGCRpgDocumentPrivate
             return Fail(Error, TEXT("RPG coordinates exceed the spatial budget."));
         }
         Out = FVector(X, Y, Z);
+        return true;
+    }
+
+    /** UI rects are 2D pixel pairs, written as {x, y} like a vector without z. */
+    bool ReadVector2(const FObject& Object, const TCHAR* Key, FVector2D& Out, FString* Error)
+    {
+        const FValue Value = Field(Object, Key, EJson::Object);
+        if (!Value.IsValid() || !Fields(Value->AsObject(), { TEXT("x"), TEXT("y") }, Error))
+        {
+            return Fail(Error, FString::Printf(TEXT("%s must be an x/y object."), Key));
+        }
+        double X, Y;
+        if (!Number(Value->AsObject(), TEXT("x"), X, Error) || !Number(Value->AsObject(), TEXT("y"), Y, Error)) { return false; }
+        Out = FVector2D(X, Y);
         return true;
     }
 
@@ -544,7 +562,7 @@ namespace AkUGCRpgDocumentPrivate
     {
         if (!Fields(O, { TEXT("schemaVersion"), TEXT("displayName"), TEXT("units"), TEXT("items"),
             TEXT("entities"), TEXT("regions"), TEXT("variables"), TEXT("triggers") }, E, { TEXT("abilities"), TEXT("buffs"), TEXT("quests"),
-            TEXT("dialogs"), TEXT("terrain"), TEXT("doodads"), TEXT("heightmap"), TEXT("players"), TEXT("sounds") })
+            TEXT("dialogs"), TEXT("terrain"), TEXT("doodads"), TEXT("heightmap"), TEXT("players"), TEXT("sounds"), TEXT("ui") })
             || !Integer(O, TEXT("schemaVersion"), D.SchemaVersion, E)
             || !String(O, TEXT("displayName"), D.DisplayName, AkUGCRpgLimits::MaxDisplayNameLength, E)) { return false; }
         return Array(O, TEXT("units"), D.Units, AkUGCRpgLimits::MaxUnits,
@@ -767,6 +785,23 @@ namespace AkUGCRpgDocumentPrivate
                 if (!OptionalBool(TEXT("loop"), V.bLoop)) { return false; }
                 return OptionalBool(TEXT("b3D"), V.b3D);
             }, E)
+            && OptionalArray(O, TEXT("ui"), D.Ui, AkUGCRpgLimits::MaxUiElements,
+            [E](const FObject& I, FAkUGCRpgUiElement& V)
+            {
+                if (!Fields(I, { TEXT("id") }, E,
+                        { TEXT("text"), TEXT("kind"), TEXT("anchor"), TEXT("offset"), TEXT("size"), TEXT("depth"),
+                          TEXT("color"), TEXT("valueVariable"), TEXT("maxValue") })
+                    || !Name(I, TEXT("id"), V.Id, E)
+                    || (Has(I, TEXT("text")) && !String(I, TEXT("text"), V.Text, AkUGCRpgLimits::MaxTextLength, E))
+                    || (Has(I, TEXT("kind")) && !Enum(I, TEXT("kind"), V.Kind, UiKinds, E))
+                    || (Has(I, TEXT("anchor")) && !Enum(I, TEXT("anchor"), V.Anchor, UiAnchors, E))
+                    || (Has(I, TEXT("color")) && !Enum(I, TEXT("color"), V.Color, UiColors, E))
+                    || (Has(I, TEXT("offset")) && !ReadVector2(I, TEXT("offset"), V.Offset, E))
+                    || (Has(I, TEXT("size")) && !ReadVector2(I, TEXT("size"), V.Size, E))
+                    || (Has(I, TEXT("depth")) && !Integer(I, TEXT("depth"), V.Depth, E))
+                    || (Has(I, TEXT("maxValue")) && !Number(I, TEXT("maxValue"), V.MaxValue, E))) { return false; }
+                return !Has(I, TEXT("valueVariable")) || Name(I, TEXT("valueVariable"), V.ValueVariable, E);
+            }, E)
             && OptionalArray(O, TEXT("terrain"), D.Terrain, AkUGCRpgLimits::MaxTerrainPatches,
             [E](const FObject& I, FAkUGCRpgTerrainPatch& V)
             {
@@ -837,6 +872,13 @@ namespace AkUGCRpgDocumentPrivate
     {
         FObject O = MakeShared<FJsonObject>();
         O->SetNumberField(TEXT("x"), V.X); O->SetNumberField(TEXT("y"), V.Y); O->SetNumberField(TEXT("z"), V.Z);
+        return O;
+    }
+
+    FObject WriteVector2(const FVector2D& V)
+    {
+        FObject O = MakeShared<FJsonObject>();
+        O->SetNumberField(TEXT("x"), V.X); O->SetNumberField(TEXT("y"), V.Y);
         return O;
     }
 
@@ -1083,6 +1125,23 @@ namespace AkUGCRpgDocumentPrivate
                 return I;
             });
         }
+        if (!D.Ui.IsEmpty())
+        {
+            WriteArray(O, TEXT("ui"), D.Ui, [](const FAkUGCRpgUiElement& V)
+            {
+                FObject I = MakeShared<FJsonObject>(); WriteName(I, TEXT("id"), V.Id);
+                if (!V.Text.IsEmpty()) { I->SetStringField(TEXT("text"), V.Text); }
+                if (V.Kind != EAkUGCRpgUiElementKind::Text) { I->SetStringField(TEXT("kind"), UiKinds[static_cast<uint8>(V.Kind)]); }
+                if (V.Anchor != EAkUGCRpgUiAnchor::BottomLeft) { I->SetStringField(TEXT("anchor"), UiAnchors[static_cast<uint8>(V.Anchor)]); }
+                if (!V.Offset.IsZero()) { I->SetObjectField(TEXT("offset"), WriteVector2(V.Offset)); }
+                if (V.Size != FVector2D(320.0, 40.0)) { I->SetObjectField(TEXT("size"), WriteVector2(V.Size)); }
+                if (V.Depth != 0) { I->SetNumberField(TEXT("depth"), V.Depth); }
+                if (V.Color != EAkUGCRpgUiColor::White) { I->SetStringField(TEXT("color"), UiColors[static_cast<uint8>(V.Color)]); }
+                if (!V.ValueVariable.IsNone()) { WriteName(I, TEXT("valueVariable"), V.ValueVariable); }
+                if (V.MaxValue != AkUGCRpgLimits::DefaultUiBarMax) { I->SetNumberField(TEXT("maxValue"), V.MaxValue); }
+                return I;
+            });
+        }
         if (!D.Terrain.IsEmpty())
         {
             WriteArray(O, TEXT("terrain"), D.Terrain, [](const FAkUGCRpgTerrainPatch& V)
@@ -1174,7 +1233,8 @@ bool FAkUGCRpgDocumentCodec::Validate(const FAkUGCRpgDocument& D, FString* Error
     if (D.Units.Num() > AkUGCRpgLimits::MaxUnits || D.Items.Num() > AkUGCRpgLimits::MaxItems
         || D.Entities.Num() > AkUGCRpgLimits::MaxEntities || D.Regions.Num() > AkUGCRpgLimits::MaxRegions
         || D.Variables.Num() > AkUGCRpgLimits::MaxVariables || D.Triggers.Num() > AkUGCRpgLimits::MaxTriggers
-        || D.Players.Num() > AkUGCRpgLimits::MaxPlayers || D.Sounds.Num() > AkUGCRpgLimits::MaxSounds)
+        || D.Players.Num() > AkUGCRpgLimits::MaxPlayers || D.Sounds.Num() > AkUGCRpgLimits::MaxSounds
+        || D.Ui.Num() > AkUGCRpgLimits::MaxUiElements)
     {
         return Fail(Error, TEXT("RPG document exceeds its array budget."));
     }
@@ -1901,6 +1961,44 @@ bool FAkUGCRpgDocumentCodec::Validate(const FAkUGCRpgDocument& D, FString* Error
             }
         }
     }
+    TSet<FName> UiIds;
+    for (const auto& E : D.Ui)
+    {
+        if (!Register(E.Id, &UiIds)) { return false; }
+        const bool bBar = E.Kind == EAkUGCRpgUiElementKind::Bar;
+        const bool bPanel = E.Kind == EAkUGCRpgUiElementKind::Panel;
+        if (static_cast<uint8>(E.Kind) >= UE_ARRAY_COUNT(UiKinds)
+            || static_cast<uint8>(E.Anchor) >= UE_ARRAY_COUNT(UiAnchors)
+            || static_cast<uint8>(E.Color) >= UE_ARRAY_COUNT(UiColors)
+            || !Text(E.Text, AkUGCRpgLimits::MaxTextLength)
+            || (bPanel && !E.Text.IsEmpty())
+            || !FMath::IsFinite(E.Offset.X) || !FMath::IsFinite(E.Offset.Y)
+            || FMath::Abs(E.Offset.X) > AkUGCRpgLimits::MaxUiOffset || FMath::Abs(E.Offset.Y) > AkUGCRpgLimits::MaxUiOffset
+            || !FMath::IsFinite(E.Size.X) || !FMath::IsFinite(E.Size.Y)
+            || E.Size.X < AkUGCRpgLimits::MinUiSize || E.Size.Y < AkUGCRpgLimits::MinUiSize
+            || E.Size.X > AkUGCRpgLimits::MaxUiSize || E.Size.Y > AkUGCRpgLimits::MaxUiSize
+            || E.Depth < 0 || E.Depth > AkUGCRpgLimits::MaxUiDepth)
+        {
+            return Fail(Error, TEXT("Invalid RPG UI element: bounded offset/size, depth 0..99, no text on Panels."));
+        }
+        if (bBar)
+        {
+            // Bars read one scalar; array elements have no unambiguous single value to show.
+            if (E.ValueVariable.IsNone() || !VariableIds.Contains(E.ValueVariable)
+                || GlobalArraySizes.Contains(E.ValueVariable)
+                || !FMath::IsFinite(E.MaxValue) || E.MaxValue <= 0.0 || E.MaxValue > 1000000.0)
+            {
+                return Fail(Error, TEXT("Invalid RPG UI bar: needs a scalar value variable and maxValue 0..1000000."));
+            }
+        }
+        else if (!E.ValueVariable.IsNone() || E.MaxValue != AkUGCRpgLimits::DefaultUiBarMax)
+        {
+            return Fail(Error, TEXT("Invalid RPG UI element: only Bars carry valueVariable/maxValue."));
+        }
+        FName Missing;
+        VisitPlaceholders(E.Text, [&](int32, int32, FName Id) { if (Missing.IsNone() && !VariableIds.Contains(Id)) { Missing = Id; } });
+        if (!Missing.IsNone()) { return Fail(Error, FString::Printf(TEXT("UI placeholder {%s} is not a registered variable."), *Missing.ToString())); }
+    }
     // In-memory Load must enforce the same UTF-8 wire budget as JSON import.
     FString Wire;
     if (!FJsonSerializer::Serialize(WriteDocument(D).ToSharedRef(), TJsonWriterFactory<>::Create(&Wire)))
@@ -2090,6 +2188,67 @@ const FAkUGCRpgPlayerDefinition* AkUGCRpgFindPlayer(const FAkUGCRpgDocument& Doc
 const FAkUGCRpgSoundDefinition* AkUGCRpgFindSound(const FAkUGCRpgDocument& Document, FName SoundId)
 {
     return Document.Sounds.FindByPredicate([SoundId](const FAkUGCRpgSoundDefinition& S) { return S.Id == SoundId; });
+}
+
+const FAkUGCRpgUiElement* AkUGCRpgFindUiElement(const FAkUGCRpgDocument& Document, FName ElementId)
+{
+    return Document.Ui.FindByPredicate([ElementId](const FAkUGCRpgUiElement& E) { return E.Id == ElementId; });
+}
+
+FLinearColor AkUGCRpgUiColorValue(EAkUGCRpgUiColor Color)
+{
+    static const FLinearColor Colors[] = {
+        FLinearColor(0.93f, 0.93f, 0.93f), FLinearColor(1.00f, 0.82f, 0.40f), FLinearColor(0.45f, 0.92f, 1.00f),
+        FLinearColor(0.45f, 1.00f, 0.55f), FLinearColor(1.00f, 0.42f, 0.36f), FLinearColor(0.65f, 0.70f, 0.75f) };
+    const uint8 Index = static_cast<uint8>(Color);
+    return Index < UE_ARRAY_COUNT(Colors) ? Colors[Index] : FLinearColor::White;
+}
+
+namespace AkUGCRpgUiPrivate
+{
+    /** Anchor point of a 0..2 grid column/row, expressed as the fraction of the viewport that stays fixed. */
+    void AnchorFractions(EAkUGCRpgUiAnchor Anchor, double& OutFractionX, double& OutFractionY)
+    {
+        const uint8 Index = static_cast<uint8>(Anchor);
+        OutFractionX = Index % 3 == 0 ? 0.0 : (Index % 3 == 1 ? 0.5 : 1.0);
+        OutFractionY = Index < 3 ? 0.0 : (Index < 6 ? 0.5 : 1.0);
+    }
+}
+
+FAkUGCRpgUiRect FAkUGCRpgUiLayout::Resolve(const FAkUGCRpgUiElement& Element, const FVector2D& ViewportSize)
+{
+    using namespace AkUGCRpgUiPrivate;
+    const double W = FMath::Max(0.0, static_cast<double>(ViewportSize.X));
+    const double H = FMath::Max(0.0, static_cast<double>(ViewportSize.Y));
+    FAkUGCRpgUiRect Rect;
+    Rect.Width = static_cast<double>(Element.Size.X);
+    Rect.Height = static_cast<double>(Element.Size.Y);
+    double FractionX = 0.0, FractionY = 0.0;
+    AnchorFractions(Element.Anchor, FractionX, FractionY);
+    // A corner element grows inward: the rect is pushed back by its own size along the pinned axes.
+    Rect.X = W * FractionX + static_cast<double>(Element.Offset.X) - Rect.Width * FractionX;
+    Rect.Y = H * FractionY + static_cast<double>(Element.Offset.Y) - Rect.Height * FractionY;
+    Rect.X = Rect.Width <= W ? FMath::Clamp(Rect.X, 0.0, W - Rect.Width) : 0.0;
+    Rect.Y = Rect.Height <= H ? FMath::Clamp(Rect.Y, 0.0, H - Rect.Height) : 0.0;
+    return Rect;
+}
+
+void FAkUGCRpgUiLayout::ResolveInDrawOrder(const FAkUGCRpgDocument& Document, const FVector2D& ViewportSize,
+    TArray<FAkUGCRpgUiPlacement>& OutPlacements)
+{
+    OutPlacements.Reset();
+    // Stable ordering: low depth first, and authored order decides ties, so a preview never flickers.
+    TArray<int32> Order;
+    Order.Reserve(Document.Ui.Num());
+    for (int32 Index = 0; Index < Document.Ui.Num(); ++Index) { Order.Add(Index); }
+    Order.StableSort([&Document](int32 A, int32 B) { return Document.Ui[A].Depth < Document.Ui[B].Depth; });
+    for (const int32 Index : Order)
+    {
+        FAkUGCRpgUiPlacement Placement;
+        Placement.Id = Document.Ui[Index].Id;
+        Placement.Rect = Resolve(Document.Ui[Index], ViewportSize);
+        OutPlacements.Add(Placement);
+    }
 }
 
 FLinearColor AkUGCRpgPlayerColorValue(EAkUGCRpgPlayerColor Color)
