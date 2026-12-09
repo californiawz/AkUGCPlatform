@@ -879,3 +879,23 @@ bool FAkUGCRpgLobby::Deserialize(const FString& Json, FAkUGCRpgLobby& Out, FStri
     Out = MoveTemp(Lobby);
     return true;
 }
+
+FString FAkUGCRpgLobby::Signature() const
+{
+    // Not JSON on purpose: this string is only ever compared or logged, so it stays short and diffable. It carries
+    // exactly what the wire carries - the chat log is local colour, not lobby state, and is left out.
+    FString Out = FString::Printf(TEXT("host=%s seats=%d teams=%d players=%d map=%s hash=%s title=%s started=%d closed=%d"),
+        *Host.ToString(), Seats.Num(), TeamCount, GetPlayerCount(), *Map.PackageId.ToString(), *Map.ContentHash,
+        *Map.Title, bStarted ? 1 : 0, bClosed ? 1 : 0);
+    for (const FAkUGCRpgLobbySeat& Seat : Seats)
+    {
+        Out += FString::Printf(TEXT(";s%d=%s/%d/%d/%d/%d"), Seat.Slot, *Seat.Player.ToString(), Seat.Team,
+            Seat.bReady ? 1 : 0, Seat.bClosed ? 1 : 0, Seat.bHost ? 1 : 0);
+    }
+    for (const FAkUGCRpgMapChoice& Choice : MapChoices)
+    {
+        Out += FString::Printf(TEXT(";m%s=%s/%d/%d"), *Choice.PackageId.ToString(), *Choice.Title, Choice.Version,
+            Choice.Seats);
+    }
+    return Out;
+}

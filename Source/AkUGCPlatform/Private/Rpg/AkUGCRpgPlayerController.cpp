@@ -142,8 +142,10 @@ void AAkUGCRpgPlayerController::SubmitLobbyOp(const FString& Op, const FString& 
 {
     if (Op.IsEmpty()) { return; }
     auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr;
-    if (!Net || !Net->IsActive())
+    if (!Net || !(Net->IsActive() || Net->GetActiveLobby().IsOpen() || Net->GetActiveLobby().IsClosed()))
     {
+        // A guest in the lobby phase has no relay yet - the room only exists from frame 0 - so the guard has to
+        // accept "I hold a lobby snapshot" as a reason to have something to talk to.
         UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobby] %s: no room on this machine"), *Op);
         return;
     }
@@ -287,8 +289,11 @@ void AAkUGCRpgPlayerController::ClientRpgLobbyState_Implementation(const FString
     if (auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr)
     {
         Net->GuestLobbyState(LobbyJson);
+        // The first snapshot is the guest's invitation, and a started snapshot is the eviction: frame 0 replaces the
+        // room on every machine, not just on the host that pressed start.
+        ShowLobbyPanel(!Net->GetActiveLobby().IsStarted());
+        return;
     }
-    // The first snapshot is the guest's invitation: from then on it watches the host's room like a native one.
     ShowLobbyPanel(true);
 }
 

@@ -109,4 +109,12 @@ struct AKUGCCORE_API FAkUGCRpgLobbyView
     const FAkUGCRpgLobbySeatRow* FindSeat(int32 Slot) const;
     const FAkUGCRpgLobbyMapRow* FindMap(int32 Index) const;
     const FAkUGCRpgLobbyAction* FindStartAction() const;
+    /**
+     * Canonical digest of the rows the panel draws - seats (slot, player, team, flags) plus the map list with its
+     * selection marks plus the start button. Two machines rendering the same lobby produce the same string, which
+     * is how a two-process test proves "both sides show the same panel" without shipping the widget across.
+     * Viewer-specific facts (which row is yours, whether you are the host) are in the digest by design: the test
+     * compares a host view against a host view and a guest view against a guest view.
+     */
+    FString RowsSignature() const;
 };

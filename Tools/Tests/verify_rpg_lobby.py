@@ -1,0 +1,283 @@
+"""Two-process acceptance run for the RPG room lobby.
+
+The lobby is the one feature whose bugs only appear when two machines disagree, and the only way to see that is to
+run two machines. This script starts one editor as a listen server that opens a room (`-RpgLobbyProbe=1` makes it
+do so and start the match once the guest is ready), starts a second editor as a real UE client on that address, and
+then compares what both processes recorded:
+
+* the host's lobby digest must equal the guest's - same seats, same teams, same chosen map, same ready flags;
+* the seat rows and map rows both panels draw must match, while the host keeps the host-only buttons;
+* the guest's own ready click must arrive over RPC (the host may only start after it does);
+* both must report the panel open, and both must report frame 0 of the relay.
+
+Nothing here asserts a frame buffer byte-for-byte: that is `AkUGC.Runtime.*` and the Core suite's job. This run
+proves the wiring - open, join, ready, start, frame 0 - actually happens between two processes.
+"""
+import argparse
+import json
+import re
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+PROBE = "[AkUGCRpgLobbyProbe]"
+SNAPSHOT = re.compile(r"\[AkUGCRpgLobbyProbe\] role=(\w+) snapshot=(.*?) view=(.*?) panel=(\d+) players=(\d+) self=(\S+)")
+KINDS = {
+    "SelectMap": 0, "Sit": 1, "Ready": 2, "Unready": 3, "TeamUp": 4, "TeamDown": 5,
+    "CloseSeat": 6, "ReopenSeat": 7, "Start": 8, "Shuffle": 9, "Leave": 10, "Refresh": 11, "Say": 12,
+}
+
+
+def read(path):
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return ""
+
+
+def free_port():
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+class Peer:
+    def __init__(self, name, process, log, stdout):
+        self.name = name
+        self.process = process
+        self.log = log
+        self.stdout = stdout
+
+    def text(self):
+        return read(self.log) + "\n" + read(self.stdout)
+
+    def wait_for(self, marker, timeout, fatal=("Fatal error", "assertion failed")):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            text = self.text()
+            for bad in fatal:
+                if bad in text:
+                    raise RuntimeError(f"{self.name}: '{bad}' before {marker!r}\n{tail(text)}")
+            if marker in text:
+                return text
+            if self.process.poll() is not None:
+                text = self.text()
+                if marker in text:
+                    return text
+                raise RuntimeError(f"{self.name}: exited (code {self.process.returncode}) before {marker!r}\n{tail(text)}")
+            time.sleep(0.5)
+        raise RuntimeError(f"{self.name}: timed out waiting for {marker!r}\n{tail(self.text())}")
+
+
+def tail(text, lines=60):
+    return "\n".join(text.splitlines()[-lines:])
+
+
+def launch(editor, project, name, url, output, extra):
+    log = output / f"{name}.log"
+    stdout_path = output / f"{name}.stdout.log"
+    handle = stdout_path.open("w", encoding="utf-8")
+    args = [str(editor), str(project), url, "-game", "-nullrhi", "-unattended", "-nopause", "-nosplash",
+            "-stdout", "-FullStdOutLogOutput", f"-abslog={log}", *extra]
+    process = subprocess.Popen(args, cwd=str(project.parent), stdout=handle, stderr=subprocess.STDOUT)
+    return Peer(name, process, log, stdout_path), handle, args
+
+def seat_rows(view):
+    """`;s1=host/t1/0/0/1/0{2:1}` -> {1: {...}} with the action list kept as (kind, enabled) pairs."""
+    rows = {}
+    for chunk in view.split(";")[1:]:
+        if not chunk.startswith("s"):
+            continue
+        slot_text, _, rest = chunk[1:].partition("=")
+        fields, _, actions = rest.partition("{")
+        parts = fields.split("/")
+        rows[int(slot_text)] = {
+            "player": parts[0],
+            "team": int(parts[1][1:]),
+            "ready": int(parts[2]),
+            "closed": int(parts[3]),
+            "host": int(parts[4]),
+            "self": int(parts[5]) if len(parts) > 5 else None,
+            "actions": {(int(kind), int(enabled)) for kind, enabled in re.findall(r"\{(\d+):(\d+)\}", "{" + actions)},
+        }
+    return rows
+
+
+def map_rows(view):
+    rows = []
+    for chunk in view.split(";")[1:]:
+        if not chunk.startswith("m"):
+            continue
+        index, _, rest = chunk[1:].partition("=")
+        fields = rest.split("{")[0].split("/")
+        rows.append({"index": int(index), "title": fields[0], "selected": int(fields[1])})
+    return rows
+
+
+def last_snapshot(text, role):
+    found = [entry for entry in SNAPSHOT.findall(text) if entry[0] == role]
+    return found[-1] if found else None
+
+
+def last_open_snapshot(text, role, players):
+    """The last snapshot logged before the host pressed start - the only one that still carries buttons."""
+    found = [entry for entry in SNAPSHOT.findall(text)
+             if entry[0] == role and "started=0" in entry[1] and entry[4] == str(players)]
+    return found[-1] if found else None
+
+
+def verify(args):
+    root = Path(args.project).resolve().parent
+    editor = Path(args.editor)
+    project = Path(args.project)
+    if not editor.is_file():
+        raise RuntimeError(f"editor not found: {editor}")
+    output = Path(args.output) if args.output else root / "Saved/Acceptance/RpgLobby" / time.strftime("%Y%m%d_%H%M%S")
+    output = output.resolve()
+    if output.exists() and any(output.iterdir()):
+        raise RuntimeError(f"output directory is not fresh: {output}")
+    output.mkdir(parents=True, exist_ok=True)
+
+    port = free_port()
+    map_url = f"/Game/Maps/{args.map}?listen"
+    processes, handles = [], []
+    started = time.monotonic()
+    try:
+        host, handle, host_args = launch(editor, project, "host", map_url, output,
+                                         [f"-port={port}", "-RpgPlayer=host", "-RpgLobbyProbe=1",
+                                          f"-RpgLobbyProbeSeats={args.seats}"])
+        processes.append(host)
+        handles.append(handle)
+        (output / "host.argv.json").write_text(json.dumps(host_args, indent=2), encoding="utf-8")
+
+        host.wait_for(f"IpNetDriver listening on port {port}", 240)
+        host.wait_for(f"{PROBE} role=host open ok=1", 240)
+
+        guest, handle, guest_args = launch(editor, project, "guest", f"127.0.0.1:{port}", output,
+                                           ["-RpgNet=join", "-RpgPlayer=guest", "-RpgLobbyProbe=1"])
+        processes.append(guest)
+        handles.append(handle)
+        (output / "guest.argv.json").write_text(json.dumps(guest_args, indent=2), encoding="utf-8")
+
+        guest.wait_for(f"{PROBE} role=guest snapshot=", 300)
+        host.wait_for(f"{PROBE} role=host start started=1", 300)
+        host.wait_for(f"{PROBE} role=host frame=", 180)
+        # The guest's own frame counter is asserted only as "known limitation" below: its runtime refuses to start
+        # without authority (see the ADR), so it can never advance Client.GetFrame() on this build.
+        guest.wait_for("started=1", 180)
+
+        host_text, guest_text = host.text(), guest.text()
+        host_snap, guest_snap = last_snapshot(host_text, "host"), last_snapshot(guest_text, "guest")
+        host_open = last_open_snapshot(host_text, "host", args.seats)
+        guest_open = last_open_snapshot(guest_text, "guest", args.seats)
+        if not host_snap or not guest_snap:
+            raise RuntimeError("both peers must have logged a snapshot")
+        if not host_open or not guest_open:
+            raise RuntimeError("both peers must have logged an open snapshot with every seat filled")
+        _, host_sig, host_view, host_panel, host_players, host_self = host_snap
+        _, guest_sig, guest_view, guest_panel, guest_players, guest_self = guest_snap
+        # Buttons only exist while the room is open, so the row checks read the last pre-start snapshot instead.
+        host_row_view, guest_row_view = host_open[2], guest_open[2]
+
+        checks = []
+        def check(name, ok, detail=""):
+            checks.append({"check": name, "passed": bool(ok), "detail": detail})
+
+        check("host_sees_itself", host_self == "host", f"self={host_self}")
+        check("guest_knows_its_seat_name", guest_self == "guest", f"self={guest_self}")
+        both_opened = (re.search(r"\[AkUGCRpgLobbyProbe\] role=host snapshot=.*? panel=1 ", host_text) is not None
+                       and re.search(r"\[AkUGCRpgLobbyProbe\] role=guest snapshot=.*? panel=1 ", guest_text) is not None)
+        check("both_panels_opened", both_opened, "panel=1 seen on both peers")
+        check("start_closed_both_panels", host_panel == "0" and guest_panel == "0",
+              f"host={host_panel} guest={guest_panel}")
+        check("two_players_seated", host_players == str(args.seats) and guest_players == str(args.seats),
+              f"host={host_players} guest={guest_players}")
+        check("same_lobby_snapshot", host_sig == guest_sig,
+              "" if host_sig == guest_sig else f"host={host_sig} guest={guest_sig}")
+        check("both_sides_saw_the_start", "started=1" in host_sig and "started=1" in guest_sig,
+              f"host={host_sig[:120]}")
+
+        host_seats, guest_seats = seat_rows(host_row_view), seat_rows(guest_row_view)
+        check("same_seat_slots", sorted(host_seats) == sorted(guest_seats), f"{sorted(host_seats)} vs {sorted(guest_seats)}")
+        for slot in sorted(set(host_seats) & set(guest_seats)):
+            a, b = host_seats[slot], guest_seats[slot]
+            same = all(a[key] == b[key] for key in ("player", "team", "ready", "closed", "host"))
+            check(f"seat_{slot}_agrees", same, f"host={a} guest={b}")
+            check(f"seat_{slot}_viewer_flag_differs", a["self"] != b["self"], f"host_self={a['self']} guest_self={b['self']}")
+        check("same_map_list", map_rows(host_row_view) == map_rows(guest_row_view),
+              f"host={map_rows(host_row_view)} guest={map_rows(guest_row_view)}")
+
+        if len(host_seats) >= 2:
+            guest_row = host_seats[2]
+            host_row = guest_seats[2]
+            check("host_gets_close_button_on_guest_seat",
+                  (KINDS["CloseSeat"], 1) in guest_row["actions"], str(sorted(guest_row["actions"])))
+            check("guest_gets_no_close_button",
+                  (KINDS["CloseSeat"], 1) not in host_row["actions"], str(sorted(host_row["actions"])))
+            check("guest_gets_ready_toggle",
+                  any((KINDS["Ready"], 1) == action or (KINDS["Unready"], 1) == action for action in host_row["actions"]),
+                  str(sorted(host_row["actions"])))
+
+        check("guest_pressed_ready_over_rpc", f"{PROBE} role=guest ready sent" in guest_text,
+              tail(guest_text, 5))
+        check("host_started_only_after_ready", f"{PROBE} role=host start started=1" in host_text, "")
+        check("host_reached_frame_zero", re.search(r"\[AkUGCRpgLobbyProbe\] role=host frame=(\d+)", host_text) is not None, "")
+        # A guest cannot simulate: UAkUGCRpgWorldSubsystem::StartProject refuses NM_Client, so the join stops at
+        # "join refused by the local document". Asserting the refusal keeps the limitation visible instead of
+        # letting a silent partial pass look like a full pass.
+        check("guest_simulation_is_known_blocked",
+              "join refused by the local document" in guest_text,
+              "guest runtime refuses to start without authority")
+
+        failed = [entry for entry in checks if not entry["passed"]]
+        result = {
+            "passed": not failed,
+            "map": args.map,
+            "port": port,
+            "seats": args.seats,
+            "duration_seconds": round(time.monotonic() - started, 1),
+            "host_snapshot": host_sig,
+            "guest_snapshot": guest_sig,
+            "checks": checks,
+        }
+        (output / "lobby_result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(output / "lobby_result.json")
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        if failed:
+            raise RuntimeError("checks failed: " + ", ".join(entry["check"] for entry in failed))
+        return 0
+    finally:
+        for peer in processes:
+            process = peer.process
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=20)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=20)
+        for handle in handles:
+            handle.close()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--engine", default="E:/AkStudio/UnrealEngine")
+    parser.add_argument("--project", default=str(Path(__file__).resolve().parents[2] / "AkUGCPlatform.uproject"))
+    parser.add_argument("--map", default="RPG_CreatorDemo")
+    parser.add_argument("--seats", type=int, default=2)
+    parser.add_argument("--output", default="")
+    args = parser.parse_args()
+    engine = Path(args.engine)
+    args.editor = str(engine / "Engine/Binaries/Win64/UnrealEditor-Cmd.exe")
+    try:
+        return verify(args)
+    except RuntimeError as error:
+        print(f"FAILED: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

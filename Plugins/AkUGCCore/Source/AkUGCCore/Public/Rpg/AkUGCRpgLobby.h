@@ -169,6 +169,12 @@ public:
     // --- wire (host -> guest snapshot: seats, chosen map and the host's map list; guests never mutate it)
     bool Serialize(FString& OutJson, FString* Error = nullptr) const;
     static bool Deserialize(const FString& Json, FAkUGCRpgLobby& Out, FString* Error = nullptr);
+    /**
+     * Canonical, language-free digest of everything the wire carries: host, sizes, chosen map, seat table and the
+     * map list. Two machines that show the same lobby produce the same string, which is what a two-process test
+     * compares when it cannot compare objects across processes.
+     */
+    FString Signature() const;
 
     const TArray<FAkUGCRpgLobbyEvent>& GetEvents() const { return Events; }
     void ClearEvents() { Events.Reset(); }

@@ -196,3 +196,34 @@ bool FAkUGCRpgLobbyView::Build(const FAkUGCRpgLobby& Lobby, FName Viewer, FAkUGC
     Out.Chat = Lobby.GetChatLog();
     return true;
 }
+
+FString FAkUGCRpgLobbyView::RowsSignature() const
+{
+    // Same idea as FAkUGCRpgLobby::Signature: short, stable and diffable. Actions are folded in as "kind:enabled"
+    // so two panels that offer different buttons cannot accidentally agree.
+    FString Out = FString::Printf(TEXT("open=%d closed=%d started=%d viewer=%s host=%s self=%d canstart=%d hint=%s map=%s"),
+        bOpen ? 1 : 0, bClosed ? 1 : 0, bStarted ? 1 : 0, *Viewer.ToString(), *Host.ToString(),
+        bViewerIsHost ? 1 : 0, bCanStart ? 1 : 0, *StartHint, *MapTitle);
+    for (const FAkUGCRpgLobbySeatRow& Row : Seats)
+    {
+        Out += FString::Printf(TEXT(";s%d=%s/t%d/%d/%d/%d/%d"), Row.Slot, *Row.Player.ToString(), Row.Team,
+            Row.bReady ? 1 : 0, Row.bClosed ? 1 : 0, Row.bHost ? 1 : 0, Row.bSelf ? 1 : 0);
+        for (const FAkUGCRpgLobbyAction& Action : Row.Actions)
+        {
+            Out += FString::Printf(TEXT("{%d:%d}"), static_cast<int32>(Action.Kind), Action.bEnabled ? 1 : 0);
+        }
+    }
+    for (const FAkUGCRpgLobbyMapRow& Row : Maps)
+    {
+        Out += FString::Printf(TEXT(";m%d=%s/%d"), Row.Index, *Row.Title, Row.bSelected ? 1 : 0);
+        for (const FAkUGCRpgLobbyAction& Action : Row.Actions)
+        {
+            Out += FString::Printf(TEXT("{%d:%d}"), static_cast<int32>(Action.Kind), Action.bEnabled ? 1 : 0);
+        }
+    }
+    for (const FAkUGCRpgLobbyAction& Action : StartActions)
+    {
+        Out += FString::Printf(TEXT(";go{%d:%d}"), static_cast<int32>(Action.Kind), Action.bEnabled ? 1 : 0);
+    }
+    return Out;
+}

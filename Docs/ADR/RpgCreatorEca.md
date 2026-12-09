@@ -404,3 +404,33 @@
 - 验证：新增 5 个 Core 测试——`LobbyViewSeats`（本人座位的 ready/team 上下限、想看别人的 Unready 拿不到、关位不给 Sit）、`LobbyViewMaps`（选中标记、非房主不可选、冻结后全部禁用）、`LobbyViewStart`（`bCanStart=false` 时 hint 带名字序列、房主可开始/guest 不可、开始后无动作）、`LobbyViewChat`（聊天行带上发言人与 `say` 的冻结）、`LobbySnapshotMaps`（`maps[]` 往返、v1 快照仍可读且候选为空、`maps:[7]` 被拒且错误文本含 `not an object`）。回归：Build.bat `Result: Succeeded`（`Saved/Logs/RpgBuild27d.log`），`Automation RunTests AkUGC.Core.Rpg.Lobby` 9/9 通过，`Automation RunTests AkUGC` **250** 项全部通过（0 失败，基线 245 + 5，`Saved/Logs/RpgFull6.log`），`Tools/Tests/verify_rpg_boundary.py` 通过。
 - 已知限制：**没有真实双客户端 PIE 的视觉验收**——面板在 nullrhi 下不会被创建，Core 逐条可断言、UE 侧编译通过，但“两个客户端点同一个按钮看到同一行变化”没有端到端脚本；座位表不支持**拖拽**重排（只能点“队伍±”与房主的“关闭位/打开位”）；没有观战位、密码房、踢人与封禁；地图列表对 guest 只读（guest 不能“申请换图”）；`StartMatchFromLobby` 仍固定 `bForce=true`，所以“全员 ready 才能开始”在 UE 入口里依旧没有真正拦截（Core 已能校验）；`join <名字>` 仍能造出文档里不存在的座位名；聊天没有敏感词过滤、没有历史持久化（只在内存环里）；面板是 C++ 版式，改配色/中文文案要改 `AkUGCRpgLobbyPanel.cpp`。
 - 仍未实现（对照 War3 编辑器）：真实 UMG 大厅（可设计师编辑的版式）；服务器权威校验与防作弊；观战与回放播放器 UI；动态帧长与远端插值。
+
+## 第二十八轮：双客户端大厅端到端验收（两个进程，一台真 listen 主机 + 一台真客户端）
+
+- 目标：前面所有大厅相关断言都跑在**同一个进程**里。面板画得对不对、快照相等不相等，全靠 Core 单进程测试推断。本轮补上唯一能真正回答「两台机器看到的是不是同一个房间」的东西：两个编辑器进程，一个当真 listen 主机开房，一个当真 UE 客户端连进来，各自把证据写进日志，脚本比对两边的结论。
+- 跨进程只能比字符串，所以先给两侧各加一个摘要：`FAkUGCRpgLobby::Signature()`（`host/seats/teams/players/map/hash/title/started/closed` + 每个座位 `s<slot>=名字/队伍/ready/closed/host` + 每个候选图 `m<id>=标题/版本/座位`）与 `FAkUGCRpgLobbyView::RowsSignature()`（视图模型里每行、每行每个动作的 `kind:enabled`）。两个函数都刻意不返回 JSON：它们只被比较和打印，短、可 diff、不带本地化文案。`Signature` 不含聊天记录——聊天是本机颜色，不是大厅状态。
+- Core 侧新增 3 个双端测试（`AkUGCRpgLobbyDualPeerTests.cpp`），全部走同一条真实链路（host `Serialize` → guest `Deserialize`）：
+  - `LobbyDualPeerSnapshot`：两进制摘要相等；两侧座位表/地图表逐行相等；房主自己那行 `bSelf=1`、客人那行不是；房主对客人那行拿到 `CloseSeat`，客人对自己的行拿不到；客人对每一行的地图选择都是禁用，房主是启用；两个面板的 `RowsSignature` **不相等**（viewer 标志不同）——这一条是故意的，用来证明摘要确实带了「谁在看」。
+  - `LobbyDualPeerStart`：客人点击会生成的 `ready`/`1` 被房主应用后，两侧 `bCanStart` 同时为真、`StartHint` 同一句话；`Start` 产出的 `Launch.Players` 顺序等于座位顺序（`host`、`guest`）、`Launch.PackageId/ContentHash` 等于选中的图；开局快照过线后两侧仍然一致，且**所有座位行动作清空**、开始按钮变灰。
+  - `LobbyDualPeerRefusal`：客人试图 `close` 房主座位、移动房主、洗牌、换图、开局，五次全部被拒且拒绝文案有名有姓（`'guest' is not the host`、`'guest' may not move 'host'`），并且**五种拒绝一条都没改到大厅状态**（`Signature` 逐字节不变、guest 那份 copy 也仍然相等）；随后客人做唯一允许的事（给自己点准备），状态才变，且两侧一起变。
+- UE 侧新增验收探针 `-RpgLobbyProbe=<任意非 0 值>`（`UAkUGCRpgNetSubsystem::LobbyProbeRequested()`）：它让一个正常启动的编辑器进程自己把流程走完，并把事实打成一行可解析的证据：
+  ```
+  [AkUGCRpgLobbyProbe] role=host open ok=1 seats=2 maps=1
+  [AkUGCRpgLobbyProbe] role=host snapshot=<Lobby::Signature> view=<RowsSignature> panel=1 players=2 self=host
+  [AkUGCRpgLobbyProbe] role=host start started=1 players=2
+  [AkUGCRpgLobbyProbe] role=host frame=1 players=2
+  [AkUGCRpgLobbyProbe] role=guest ready sent seat=2
+  [AkUGCRpgLobbyProbe] role=guest snapshot=... panel=0 ... started=1
+  ```
+  行为：主机在 1 秒后开房（通过 `OpenLobby(Error, RequestedSeats)`），等 `CanStart()` 自己变成真（前提是**客人的 ready 真的从网上到了**）才按开始；客人从快照里找到自己那一行、通过 `SubmitLobbyOp` 发 `ready 1`。快照变化才打印，帧数只在跨过 0 时打印一次。`-ExecCmds` 做不到这件事：它只能把所有命令在启动瞬间跑一遍，而这个流程需要「等另一台机器」。
+- 为探针补的一个真实缺口：`OpenLobby` 原来只按文档作者数开座位，示例文档只 author 一个玩家，于是房间只有 1 个座位、根本进不来第二个人。现在 `OpenLobby(FString& Error, int32 RequestedSeats = 0)` 允许指定座位数（0 表示照旧），探针用 `-RpgLobbyProbeSeats=2`。这不是给测试开后门：war3 里房间大小本来就是房主可调的属性。
+- 新脚本 `Tools/Tests/verify_rpg_lobby.py`：起主机（`/Game/Maps/RPG_CreatorDemo?listen -port=<free> -RpgPlayer=host -RpgLobbyProbe=1`）→ 等 `IpNetDriver listening on port <port>` 与 `open ok=1`（**先开房再放客人进来**，否则客人会走进 relay 而不是大厅）→ 起客人（`127.0.0.1:<port> -game -RpgNet=join -RpgPlayer=guest -RpgLobbyProbe=1`）→ 等双方证据 → 解析两侧最后一帧快照与最后一帧「未开局」快照 → 跑 20 条断言 → 写 `lobby_result.json`。端口用 UDP bind 临时取，结束后两个进程 terminate，产物落在 `Saved/Acceptance/RpgLobby/<时间戳>/`。
+- 20 条断言里有 4 条是这套 run 独有的价值：`same_lobby_snapshot`（两台机器的 `Lobby::Signature` 逐字节相同）、`same_seat_slots`/`seat_N_agrees`（两侧面板的座位行逐字段相同，只有 `bSelf` 相反）、`host_gets_close_button_on_guest_seat` / `guest_gets_ready_toggle`（同一份规则在两个进程里给出同一组按钮），以及 `guest_pressed_ready_over_rpc` + `host_started_only_after_ready`（客人的点击真的走了 RPC，主机是真的等到 ready 才开局）。
+- **这次 E2E 抓到两个真实 bug，都是单进程测试不可能发现的**：
+  1. `AAkUGCRpgPlayerController::SubmitLobbyOp` 的守卫写成 `Net->IsActive()`，而大厅阶段 Role 还是 `None`（中继要到帧 0 才配置）——客人的准备/换队/发送**在真实客户端上一条都发不出去**，日志只说 "no room on this machine"。改为「有中继、或手上有一份大厅快照」才算有话说。
+  2. `GetLocalLobbyName()` 原来按 `Role == Host` 判断，同样因为大厅阶段 Role 是 `None`，主机在开房后拿不到自己的名字 → 视图模型 `viewer=None`，面板上自己那行**既不是自己、也没有 ready/队伍按钮**。改为「权威端持有大厅」即返回房主名。
+  另外顺手修掉一个从第一份快照就存在的现象：`start` 开局后客人那侧的面板还挂着，现在 `ClientRpgLobbyState` 收到 `started` 快照就关面板（帧 0 取代房间这件事，两台机器一致）。
+- **这套 run 还照出一个更大的既有缺口（本轮不修，只在测试里显式断言）**：客人拿不到可模拟的世界。`UAkUGCRpgWorldSubsystem::StartProject` 在 `NM_Client` 上直接拒绝（`没有已加载的玩法文档。`），于是 `GuestJoined` 停在 `join refused by the local document`，客人的 `Client.GetFrame()` 永远是 0。也就是说：帧同步的中继、哈希校验、回放都通了，但**客人的画面到目前为止没有真正跑起来**。脚本把这条写成 `guest_simulation_is_known_blocked`（要求日志里出现该拒绝），这样将来谁把它修好了、这条断言失败，就会有人去更新它，而不是悄悄少测一半。
+- 验证（真实数字）：Build.bat `Result: Succeeded`（`Saved/Logs/RpgBuild28f.log`）；定向 `Automation RunTests AkUGC.Core.Rpg.LobbyDualPeer` **3/3** 通过；全量 `Automation RunTests AkUGC` **253** 项全部通过、0 失败（上一轮基线 250 + 本轮 3，`Saved/Logs/RpgFull7.log`）；`python Tools/Tests/verify_rpg_lobby.py` **passed=true、20/20 检查通过、耗时 50.0 秒**（`Saved/Acceptance/RpgLobby/20261209_172954/lobby_result.json`）；`Tools/Tests/verify_rpg_boundary.py` 通过。
+- 已知限制：这套验收需要两个编辑器进程（本机约 50 秒，冷启动更久），只能在同一台机器上跑，**不是跨设备验证**；`-nullrhi`，所以验的是"面板显示/隐藏与行内容"，不是鼠标点在按钮上的像素路径（真实点击仍靠 F8/PIE 手测）；端口是临时取的自由端口，没有防火墙/跨网段场景；只覆盖两人房，3~12 座与关位/换座/洗牌的多端表现仍是 Core 单进程断言；客人不能模拟（见上），因此"两端画面一致"这一步现在还证不了；探针是产品代码里的一个命令开关，`-RpgLobbyProbe=` 之外的分支不受影响，但它是本轮唯一"为测试而存在"的代码，后续如果接入真正的自动化框架应该把它搬走。
+- 仍未实现（对照 War3 编辑器）：客户端侧的世界模拟（guest 真正跑起来）；服务器权威校验与防作弊；观战与回放播放器 UI；动态帧长与远端插值；跨设备/跨网络的多端验收。

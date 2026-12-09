@@ -1,6 +1,7 @@
 #include "Rpg/AkUGCRpgNetSubsystem.h"
 #include "Rpg/AkUGCRpgPlayerController.h"
 #include "Rpg/AkUGCRpgDocument.h"
+#include "Rpg/AkUGCRpgLobbyView.h"
 #include "Rpg/AkUGCRpgRuntime.h"
 #include "Rpg/AkUGCRpgPackage.h"
 #include "Rpg/AkUGCRpgWorldSubsystem.h"
@@ -23,6 +24,22 @@ namespace AkUGCRpgNetRecipe
     inline constexpr int32 MaxDrainPerTick = AkUGCRpgNetRoomLimits::MaxFramesPerTick;
     /** Archive file name pattern; the timestamp keeps every finished match instead of overwriting the last one. */
     inline constexpr const TCHAR* ReplayFilePrefix = TEXT("Match_");
+}
+
+bool UAkUGCRpgNetSubsystem::LobbyProbeRequested()
+{
+    // A static local keeps the parse out of every frame path and out of the subsystem's lifetime rules: the
+    // command line cannot change while the process runs.
+    static const bool bRequested = []
+    {
+        FString Value;
+        if (!FParse::Value(FCommandLine::Get(), TEXT("RpgLobbyProbe="), Value))
+        {
+            return false;
+        }
+        return !Value.IsEmpty() && Value != TEXT("0") && !Value.Equals(TEXT("off"), ESearchCase::IgnoreCase);
+    }();
+    return bRequested;
 }
 
 EAkUGCRpgRoomRole UAkUGCRpgNetSubsystem::RequestedRole()
@@ -70,7 +87,8 @@ bool UAkUGCRpgNetSubsystem::DoesSupportWorldType(const EWorldType::Type WorldTyp
 
 bool UAkUGCRpgNetSubsystem::IsTickable() const
 {
-    return Role != EAkUGCRpgRoomRole::None && !IsTemplate() && GetWorld() != nullptr;
+    // The probe runs before any room exists (the host has to open the lobby first), so it is its own reason to tick.
+    return (Role != EAkUGCRpgRoomRole::None || LobbyProbeRequested()) && !IsTemplate() && GetWorld() != nullptr;
 }
 
 TStatId UAkUGCRpgNetSubsystem::GetStatId() const
@@ -314,6 +332,10 @@ bool UAkUGCRpgNetSubsystem::SendGuestCommand(const FAkUGCRpgNetCommand& Command)
 
 void UAkUGCRpgNetSubsystem::Tick(float DeltaTime)
 {
+    if (LobbyProbeRequested())
+    {
+        LobbyProbeTick(DeltaTime);
+    }
     if (Role == EAkUGCRpgRoomRole::Host)
     {
         HostTick(DeltaTime);
@@ -901,7 +923,10 @@ const FAkUGCRpgLobby& UAkUGCRpgNetSubsystem::GetActiveLobby() const
 
 FName UAkUGCRpgNetSubsystem::GetLocalLobbyName() const
 {
-    if (Role == EAkUGCRpgRoomRole::Host)
+    // Authority owns the lobby from the moment it opens, which is before Role becomes Host: the relay is only
+    // configured at frame 0, so keying off Role would leave a hosting machine anonymous for the whole lobby phase.
+    const UWorld* World = GetWorld();
+    if (Role == EAkUGCRpgRoomRole::Host || (World && World->GetNetMode() != NM_Client && Lobby.IsOpen()))
     {
         return Lobby.GetHost();
     }
@@ -930,7 +955,7 @@ bool UAkUGCRpgNetSubsystem::ResolveMapChoice(const FString& Arg, FGuid& OutId, F
     return false;
 }
 
-bool UAkUGCRpgNetSubsystem::OpenLobby(FString& Error)
+bool UAkUGCRpgNetSubsystem::OpenLobby(FString& Error, int32 RequestedSeats)
 {
     auto* RpgSubsystem = Rpg();
     if (!RpgSubsystem)
@@ -950,8 +975,9 @@ bool UAkUGCRpgNetSubsystem::OpenLobby(FString& Error)
         Teams = FMath::Max(Teams, Player.Team + 1);
     }
     Teams = FMath::Clamp(Teams, AkUGCRpgLobbyLimits::MinTeams, AkUGCRpgLobbyLimits::MaxTeams);
-    const int32 Seats = FMath::Clamp(FMath::Max(Document.Players.Num(), AkUGCRpgLobbyLimits::MinSeats),
-        AkUGCRpgLobbyLimits::MinSeats, AkUGCRpgLobbyLimits::MaxSeats);
+    const int32 Authored = Document.Players.Num();
+    const int32 Seats = FMath::Clamp(FMath::Max(RequestedSeats > 0 ? RequestedSeats : Authored,
+        AkUGCRpgLobbyLimits::MinSeats), AkUGCRpgLobbyLimits::MinSeats, AkUGCRpgLobbyLimits::MaxSeats);
     const FName HostName = ResolveHostName();
     if (!Lobby.Open(HostName, Seats, Teams, &Error))
     {
@@ -1266,4 +1292,146 @@ bool UAkUGCRpgNetSubsystem::HostLobbyIntentFrom(AAkUGCRpgPlayerController* PC, c
     UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobby] %s: %s -> %s"), *Actor.ToString(), *Op,
         bApplied ? TEXT("ok") : *OutMessage);
     return bApplied;
+}
+
+void UAkUGCRpgNetSubsystem::LobbyProbeLogSnapshot(const TCHAR* RoleLabel)
+{
+    FAkUGCRpgLobbyView View;
+    FString ViewError;
+    const bool bBuilt = FAkUGCRpgLobbyView::Build(GetActiveLobby(), GetLocalLobbyName(), View, &ViewError);
+    AAkUGCRpgPlayerController* PC = LocalController();
+    UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=%s snapshot=%s view=%s panel=%d players=%d self=%s"),
+        RoleLabel, *GetActiveLobby().Signature(), bBuilt ? *View.RowsSignature() : TEXT("none"),
+        (PC && PC->IsLobbyPanelVisible()) ? 1 : 0, GetActiveLobby().GetPlayerCount(),
+        *GetLocalLobbyName().ToString());
+}
+
+void UAkUGCRpgNetSubsystem::LobbyProbeTick(float DeltaTime)
+{
+    UWorld* World = GetWorld();
+    if (!World)
+    {
+        return;
+    }
+    LobbyProbeElapsed += DeltaTime;
+    AAkUGCRpgPlayerController* PC = LocalController();
+    const bool bAuthority = World->GetNetMode() != NM_Client;
+
+    if (bAuthority)
+    {
+        // The host waits one second before opening: the world has to have started its document first, which is the
+        // same ordering a player gets after the level finishes loading.
+        if (!bLobbyProbeOpened && !Lobby.IsOpen() && !Lobby.IsClosed() && LobbyProbeElapsed >= 1.0)
+        {
+            bLobbyProbeOpened = true;
+            // A probe room is explicitly two-seated: the demo documents author one player, and a one-seat room can
+            // never prove that two machines agree about anything. -RpgLobbyProbeSeats=N overrides it.
+            FString SeatsValue;
+            int32 ProbeSeats = 2;
+            if (FParse::Value(FCommandLine::Get(), TEXT("RpgLobbyProbeSeats="), SeatsValue))
+            {
+                ProbeSeats = FMath::Clamp(FCString::Atoi(*SeatsValue), AkUGCRpgLobbyLimits::MinSeats,
+                    AkUGCRpgLobbyLimits::MaxSeats);
+            }
+            FString OpenError;
+            const bool bOpened = OpenLobby(OpenError, ProbeSeats);
+            if (bOpened && PC)
+            {
+                // Same panel a player sees after `RpgLobby open`; the probe never draws anything different.
+                PC->ShowLobbyPanel(true);
+            }
+            UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=host open ok=%d seats=%d maps=%d%s%s"),
+                bOpened ? 1 : 0, Lobby.GetSeatCount(), Lobby.GetMapChoices().Num(),
+                bOpened ? TEXT("") : TEXT(" error="), bOpened ? TEXT("") : *OpenError);
+            LobbyProbeLogSnapshot(TEXT("host"));
+            // Remember what was just printed, so the tick below does not print the very same snapshot twice.
+            LobbyProbeHostSig = Lobby.Signature();
+        }
+        if (Lobby.IsOpen())
+        {
+            const FString Sig = Lobby.Signature();
+            if (Sig != LobbyProbeHostSig)
+            {
+                LobbyProbeHostSig = Sig;
+                LobbyProbeLogSnapshot(TEXT("host"));
+            }
+            // Start only once the lobby itself says it may: that is the guest's ready flag arriving over the wire,
+            // not a local assumption. bForce is what the UE entry uses, so the rule under test is CanStart's.
+            FString Refusal;
+            const bool bReadyToStart = Lobby.GetPlayerCount() >= 2 && Lobby.CanStart(&Refusal);
+            if (!bLobbyProbeStarted && !Lobby.IsStarted() && bReadyToStart && LobbyProbeElapsed >= 2.0)
+            {
+                bLobbyProbeStarted = true;
+                if (PC)
+                {
+                    PC->SubmitLobbyOp(TEXT("start"), FString());
+                }
+                else
+                {
+                    FString StartError;
+                    StartMatchFromLobby(StartError);
+                }
+                UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=host start started=%d players=%d"),
+                    Lobby.IsStarted() ? 1 : 0, Lobby.GetPlayerCount());
+                LobbyProbeHostSig.Reset();
+            }
+            if (!bLobbyProbeStarted && !bLobbyProbeWarned && LobbyProbeElapsed >= 20.0)
+            {
+                bLobbyProbeWarned = true;
+                UE_LOG(LogTemp, Warning,
+                    TEXT("[AkUGCRpgLobbyProbe] role=host start blocked: players=%d canstart=%d reason=%s"),
+                    Lobby.GetPlayerCount(), bReadyToStart ? 1 : 0, *Refusal);
+            }
+        }
+        if (Role == EAkUGCRpgRoomRole::Host && !bLobbyProbeFrameLogged && Relay.GetSession().GetFrame() > 0)
+        {
+            bLobbyProbeFrameLogged = true;
+            UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=host frame=%d players=%d"),
+                Relay.GetSession().GetFrame(), Relay.GetConnectionCount());
+        }
+        return;
+    }
+
+    // Guest: everything it knows arrives in snapshots, so its probe is a reader plus one legal intent.
+    if (GuestLobby.IsOpen() || GuestLobby.IsClosed())
+    {
+        const FString Sig = GuestLobby.Signature();
+        if (Sig != LobbyProbeGuestSig)
+        {
+            LobbyProbeGuestSig = Sig;
+            LobbyProbeLogSnapshot(TEXT("guest"));
+        }
+        // Ready up through the same path a click takes: intent to the host, answer as a new snapshot.
+        FAkUGCRpgLobbyView SelfView;
+        FString ViewError;
+        const bool bHasView = FAkUGCRpgLobbyView::Build(GuestLobby, GetLocalLobbyName(), SelfView, &ViewError);
+        const FAkUGCRpgLobbySeatRow* SelfRow = nullptr;
+        for (const FAkUGCRpgLobbySeatRow& Row : SelfView.Seats)
+        {
+            if (Row.bSelf)
+            {
+                SelfRow = &Row;
+                break;
+            }
+        }
+        const bool bNeedsReady = bHasView && SelfRow && !SelfRow->bReady && !SelfView.bStarted && !SelfView.bClosed;
+        if (PC && bNeedsReady && !bLobbyProbeReadySent && LobbyProbeElapsed >= LobbyProbeNextReadyAt)
+        {
+            bLobbyProbeReadySent = true;
+            LobbyProbeNextReadyAt = LobbyProbeElapsed + 2.0;
+            PC->SubmitLobbyOp(TEXT("ready"), TEXT("1"));
+            UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=guest ready sent seat=%d"), SelfRow->Slot);
+        }
+        if (!bNeedsReady && bHasView)
+        {
+            // A refused intent comes back as the same snapshot, so the retry window reopens on the next change.
+            bLobbyProbeReadySent = false;
+        }
+    }
+    if (Role == EAkUGCRpgRoomRole::Guest && !bLobbyProbeFrameLogged && Client.GetFrame() > 0)
+    {
+        bLobbyProbeFrameLogged = true;
+        UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=guest frame=%d buffered=%d"),
+            Client.GetFrame(), Client.GetBufferedFrames());
+    }
 }

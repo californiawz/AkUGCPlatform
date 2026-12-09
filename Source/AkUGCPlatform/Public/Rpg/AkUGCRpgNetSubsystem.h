@@ -39,6 +39,12 @@ public:
     /** -RpgNet=host starts a room, -RpgNet=join joins one; anything else (or nothing) is standalone. */
     static EAkUGCRpgRoomRole RequestedRole();
     static const TCHAR* RoleName(EAkUGCRpgRoomRole InRole);
+    /**
+     * -RpgLobbyProbe=<dir|1> turns this process into one half of the two-process lobby acceptance run: the host
+     * opens the room and starts it once everybody is ready, the guest readies itself, and both log their snapshot
+     * and panel digests so Tools/Tests/verify_rpg_lobby.py can compare two machines without XR.
+     */
+    static bool LobbyProbeRequested();
 
     virtual void Deinitialize() override;
     virtual void Tick(float DeltaTime) override;
@@ -98,9 +104,12 @@ public:
 
     // --- 房间大厅 (war3 lobby). Every rule lives in FAkUGCRpgLobby; this is the seam that turns exec text and
     // RPCs into calls on it and turns its snapshot into something a player can read.
-    /** Host: opens a lobby with this machine seated in slot 1 and the installed maps as its map list. */
+    /**
+     * Host: opens a lobby with this machine seated in slot 1 and the installed maps as its map list.
+     * `RequestedSeats` overrides the document's own player count; 0 means "as many seats as the map authors".
+     */
     UFUNCTION(BlueprintCallable, Category = "UGC|RPG|Net")
-    bool OpenLobby(FString& Error);
+    bool OpenLobby(FString& Error, int32 RequestedSeats = 0);
     /** True while this machine owns a room: either a running relay or a lobby that has not started yet. */
     UFUNCTION(BlueprintPure, Category = "UGC|RPG|Net")
     bool IsHosting() const;
@@ -164,6 +173,19 @@ private:
     void RefreshLobbyJson();
     /** Host: turns a map argument (1-based index, title or id) into a package id from the lobby's own list. */
     bool ResolveMapChoice(const FString& Arg, FGuid& OutId, FString& OutError) const;
+    /** One probe step; only ever called when LobbyProbeRequested() said so. */
+    void LobbyProbeTick(float DeltaTime);
+    /** Probe evidence: the lobby digest plus the panel digest, in one line a script can parse. */
+    void LobbyProbeLogSnapshot(const TCHAR* RoleLabel);
+    bool bLobbyProbeOpened = false;
+    bool bLobbyProbeStarted = false;
+    bool bLobbyProbeFrameLogged = false;
+    bool bLobbyProbeReadySent = false;
+    bool bLobbyProbeWarned = false;
+    double LobbyProbeElapsed = 0.0;
+    double LobbyProbeNextReadyAt = 0.0;
+    FString LobbyProbeHostSig;
+    FString LobbyProbeGuestSig;
 
     FAkUGCRpgRoomRelay Relay;
     FAkUGCRpgRoomClient Client;
