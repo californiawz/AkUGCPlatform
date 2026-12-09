@@ -342,6 +342,39 @@ void UAkUGCRpgWorldSubsystem::RebuildHeightmapMesh()
         }
     }
     const TArray<EAkUGCRpgTerrainKind>* Surfaces = Map.Surfaces.Num() == Map.Columns * Map.Rows ? &Map.Surfaces : nullptr;
+    const bool bLayers = AkUGCRpgHeightmapHasLayers(Map);
+    // Cell layers are resolved once: a layered cell may hold a floor plus a blended overlay texture.
+    TArray<uint8> CellFloor;
+    TArray<uint8> CellOverlay;
+    TArray<uint8> CellBlend;
+    CellFloor.Init(static_cast<uint8>(EAkUGCRpgTerrainKind::Grass), Map.Columns * Map.Rows);
+    CellOverlay.Init(static_cast<uint8>(EAkUGCRpgTerrainKind::Grass), Map.Columns * Map.Rows);
+    CellBlend.Init(0, Map.Columns * Map.Rows);
+    for (int32 Row = 0; Row < Map.Rows; ++Row)
+    {
+        for (int32 Column = 0; Column < Map.Columns; ++Column)
+        {
+            const int32 Index = Row * Map.Columns + Column;
+            if (bLayers)
+            {
+                EAkUGCRpgTerrainKind Floor = EAkUGCRpgTerrainKind::Grass;
+                EAkUGCRpgTerrainKind Overlay = EAkUGCRpgTerrainKind::Grass;
+                int32 Blend = 0;
+                AkUGCRpgHeightmapCellLayer(Map, Column, Row, Floor, Overlay, Blend);
+                CellFloor[Index] = static_cast<uint8>(Floor);
+                CellOverlay[Index] = static_cast<uint8>(Overlay);
+                CellBlend[Index] = static_cast<uint8>(Blend);
+            }
+            else
+            {
+                CellFloor[Index] = static_cast<uint8>(Surfaces ? (*Surfaces)[Index] : EAkUGCRpgTerrainKind::Grass);
+                CellOverlay[Index] = CellFloor[Index];
+            }
+        }
+    }
+    // Ordered dither that decides which sub-quads of a blended cell take the overlay texture.
+    constexpr int32 Splat = 3;
+    constexpr int32 SplatRank[Splat * Splat] = { 0, 4, 8, 2, 6, 1, 5, 3, 7 };
     for (uint8 KindIndex = 0; KindIndex < 4; ++KindIndex)
     {
         TArray<FVector> Verts; TArray<int32> Tris; TArray<FVector> Normals; TArray<FVector2D> UVs; TArray<FProcMeshTangent> Tangents;
@@ -349,22 +382,47 @@ void UAkUGCRpgWorldSubsystem::RebuildHeightmapMesh()
         {
             for (int32 Column = 0; Column + 1 < GridX; ++Column)
             {
-                const EAkUGCRpgTerrainKind Kind = Surfaces
-                    ? (*Surfaces)[FMath::Min(Row, Map.Rows - 1) * Map.Columns + FMath::Min(Column, Map.Columns - 1)]
-                    : EAkUGCRpgTerrainKind::Grass;
-                if (static_cast<uint8>(Kind) != KindIndex) { continue; }
-                const int32 Base = Verts.Add(Lattice[Row * GridX + Column]);
-                Verts.Add(Lattice[Row * GridX + Column + 1]);
-                Verts.Add(Lattice[(Row + 1) * GridX + Column + 1]);
-                Verts.Add(Lattice[(Row + 1) * GridX + Column]);
-                Tris.Append({ Base, Base + 3, Base + 1, Base + 3, Base + 2, Base + 1 });
-                // Flat normals per quad keep the faceted, hand-painted look of a war3 heightmap.
-                const FVector Normal = FVector::CrossProduct(Verts[Base + 3] - Verts[Base], Verts[Base + 1] - Verts[Base]).GetSafeNormal();
-                const FVector Up = Normal.Z < 0.0 ? -Normal : Normal;
-                for (int32 Corner = 0; Corner < 4; ++Corner) { Normals.Add(Up); }
-                UVs.Append({ FVector2D(Verts[Base].X, Verts[Base].Y) / 256.0, FVector2D(Verts[Base + 1].X, Verts[Base + 1].Y) / 256.0,
-                    FVector2D(Verts[Base + 2].X, Verts[Base + 2].Y) / 256.0, FVector2D(Verts[Base + 3].X, Verts[Base + 3].Y) / 256.0 });
-                for (int32 Corner = 0; Corner < 4; ++Corner) { Tangents.Add(FProcMeshTangent(1.0, 0.0, 0.0)); }
+                const int32 Cell = FMath::Min(Row, Map.Rows - 1) * Map.Columns + FMath::Min(Column, Map.Columns - 1);
+                const uint8 Floor = CellFloor[Cell];
+                const uint8 Overlay = CellOverlay[Cell];
+                const int32 Blend = CellBlend[Cell];
+                if (Floor != KindIndex && (Overlay != KindIndex || Blend <= 0)) { continue; }
+                const FVector& L00 = Lattice[Row * GridX + Column];
+                const FVector& L10 = Lattice[Row * GridX + Column + 1];
+                const FVector& L11 = Lattice[(Row + 1) * GridX + Column + 1];
+                const FVector& L01 = Lattice[(Row + 1) * GridX + Column];
+                // A blended cell is splatted into 3x3 patches by weight, which reads as a soft war3 texture
+                // transition without needing a per-vertex blend material.
+                const int32 Steps = Blend > 0 && Floor != Overlay ? Splat : 1;
+                const int32 OverlayPatches = FMath::RoundToInt(Blend / 255.0 * (Splat * Splat));
+                const auto Corner = [&](double U, double V)
+                {
+                    const FVector Bottom = FMath::Lerp(L00, L10, U);
+                    const FVector Top = FMath::Lerp(L01, L11, U);
+                    return FMath::Lerp(Bottom, Top, V);
+                };
+                for (int32 SubY = 0; SubY < Steps; ++SubY)
+                {
+                    for (int32 SubX = 0; SubX < Steps; ++SubX)
+                    {
+                        const bool bOverlayPatch = Steps > 1 && SplatRank[SubY * Splat + SubX] < OverlayPatches;
+                        if ((bOverlayPatch ? Overlay : Floor) != KindIndex) { continue; }
+                        const double U0 = static_cast<double>(SubX) / Steps; const double U1 = static_cast<double>(SubX + 1) / Steps;
+                        const double V0 = static_cast<double>(SubY) / Steps; const double V1 = static_cast<double>(SubY + 1) / Steps;
+                        const int32 Base = Verts.Add(Corner(U0, V0));
+                        Verts.Add(Corner(U1, V0));
+                        Verts.Add(Corner(U1, V1));
+                        Verts.Add(Corner(U0, V1));
+                        Tris.Append({ Base, Base + 3, Base + 1, Base + 3, Base + 2, Base + 1 });
+                        // Flat normals per quad keep the faceted, hand-painted look of a war3 heightmap.
+                        const FVector Normal = FVector::CrossProduct(Verts[Base + 3] - Verts[Base], Verts[Base + 1] - Verts[Base]).GetSafeNormal();
+                        const FVector Up = Normal.Z < 0.0 ? -Normal : Normal;
+                        for (int32 Corner2 = 0; Corner2 < 4; ++Corner2) { Normals.Add(Up); }
+                        UVs.Append({ FVector2D(Verts[Base].X, Verts[Base].Y) / 256.0, FVector2D(Verts[Base + 1].X, Verts[Base + 1].Y) / 256.0,
+                            FVector2D(Verts[Base + 2].X, Verts[Base + 2].Y) / 256.0, FVector2D(Verts[Base + 3].X, Verts[Base + 3].Y) / 256.0 });
+                        for (int32 Corner2 = 0; Corner2 < 4; ++Corner2) { Tangents.Add(FProcMeshTangent(1.0, 0.0, 0.0)); }
+                    }
+                }
             }
         }
         if (Tris.IsEmpty() || !GetWorld()) { continue; }

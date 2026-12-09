@@ -76,6 +76,8 @@ namespace AkUGCRpgLimits
     inline constexpr int32 MinHeightmapCellsPerAxis = 4;
     inline constexpr int32 MaxHeightmapCellsPerAxis = 64;
     inline constexpr int32 MaxHeightmapCells = 4096;
+    /** Ground-texture palette entries of one layered heightmap (war3 tileset is a handful of textures). */
+    inline constexpr int32 MaxHeightmapPalette = 4;
     /** World size of one heightmap cell in centimetres. */
     inline constexpr double MinHeightmapCellSize = 50.0;
     inline constexpr double MaxHeightmapCellSize = 2000.0;
@@ -618,9 +620,23 @@ struct AKUGCCORE_API FAkUGCRpgHeightmap
     /** Exactly Columns*Rows heights relative to Origin.Z, row-major (index = Row*Columns + Column). */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
     TArray<double> Heights;
-    /** Optional Columns*Rows surface kinds; empty means every cell is Grass. */
+    /** Optional Columns*Rows surface kinds; empty means every cell is Grass.
+     * Legacy single-layer paint: forbidden together with Palette. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
     TArray<EAkUGCRpgTerrainKind> Surfaces;
+    /** Optional ground-texture palette (1..4 unique kinds), the tileset of a war3-style layered map.
+     * When set, per-cell layers below replace Surfaces. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    TArray<EAkUGCRpgTerrainKind> Palette;
+    /** Columns*Rows palette indices for the cell floor; empty means every cell uses Palette[0]. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    TArray<uint8> BaseLayers;
+    /** Columns*Rows palette indices blended over the floor; empty means no cell has an overlay. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    TArray<uint8> OverlayLayers;
+    /** Columns*Rows weights (0..255) of the overlay layer; 0 means the cell shows only its floor. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    TArray<uint8> BlendWeights;
 };
 
 USTRUCT(BlueprintType)
@@ -786,8 +802,31 @@ AKUGCCORE_API double AkUGCRpgHeightmapHeightAt(const FAkUGCRpgHeightmap& Map, co
 /** Highest walkable surface at XY: the heightmap sample, or the taller authored patch top (never below 0). */
 AKUGCCORE_API double AkUGCRpgGroundHeight(const FAkUGCRpgDocument& Document, const FVector2D& XY);
 
-/** Surface kind of the nearest heightmap cell; Grass when the document has no heightmap or XY is outside it. */
+/** Surface kind of the nearest heightmap cell; Grass when the document has no heightmap or XY is outside it.
+ * Layered maps report the dominant layer: the overlay when its blend weight is at least half, else the floor. */
 AKUGCCORE_API EAkUGCRpgTerrainKind AkUGCRpgSurfaceAt(const FAkUGCRpgDocument& Document, const FVector2D& XY);
+
+/** True when the heightmap carries a palette, i.e. it is painted with per-cell layers instead of Surfaces. */
+AKUGCCORE_API bool AkUGCRpgHeightmapHasLayers(const FAkUGCRpgHeightmap& Map);
+
+/** Palette index of Kind, or INDEX_NONE when the palette does not contain it. */
+AKUGCCORE_API int32 AkUGCRpgHeightmapPaletteIndex(const FAkUGCRpgHeightmap& Map, EAkUGCRpgTerrainKind Kind);
+
+/** Appends Kind to the palette and returns its index; returns the existing index, or INDEX_NONE when the
+ * palette is full. Adding the first kind turns the heightmap into a layered map. */
+AKUGCCORE_API int32 AkUGCRpgAddHeightmapPaletteKind(FAkUGCRpgHeightmap& Map, EAkUGCRpgTerrainKind Kind);
+
+/** Layers of one cell; always safe (missing arrays read as floor Palette[0] with no overlay).
+ * OutBlend is 0..255 and OutOverlay is meaningless when it is 0. */
+AKUGCCORE_API void AkUGCRpgHeightmapCellLayer(const FAkUGCRpgHeightmap& Map, int32 Column, int32 Row,
+    EAkUGCRpgTerrainKind& OutBase, EAkUGCRpgTerrainKind& OutOverlay, int32& OutBlend);
+
+/** War3 texture brush: blends Kind over the floor in a soft circular stroke, or erases it when bErase is set.
+ * Opacity is the peak weight (1..255). Painting the floor kind, or painting outside the grid, changes nothing.
+ * Kinds missing from the palette are appended while there is room. Returns the number of touched cells.
+ */
+AKUGCCORE_API int32 AkUGCRpgPaintTerrainLayer(FAkUGCRpgDocument& Document, const FVector2D& Center, double RadiusCm,
+    EAkUGCRpgTerrainKind Kind, int32 Opacity, bool bErase);
 
 /** Heightmap sculpting modes: Raise/Lower add Strength, Flatten pulls toward the centre height, Paint recolours. */
 UENUM(BlueprintType)
@@ -805,7 +844,8 @@ AKUGCCORE_API void AkUGCRpgInitHeightmap(FAkUGCRpgDocument& Document, int32 Colu
 
 /** Applies one circular brush stroke around Center (world XY) and returns the number of affected cells.
  * Falloff is smooth (1 at the centre, 0 at RadiusCm); heights clamp to +/-MaxTerrainHeight.
- * Paint only writes the surface kind, so it ignores StrengthCm. Heavily invalid input affects nothing.
+ * Paint writes the floor layer (palette index of Surface) and clears the overlay, so it ignores StrengthCm.
+ * Heavily invalid input affects nothing.
  */
 AKUGCCORE_API int32 AkUGCRpgApplyTerrainBrush(FAkUGCRpgDocument& Document, const FVector2D& Center, double RadiusCm,
     double StrengthCm, EAkUGCRpgTerrainBrush Brush, EAkUGCRpgTerrainKind Surface = EAkUGCRpgTerrainKind::Grass);

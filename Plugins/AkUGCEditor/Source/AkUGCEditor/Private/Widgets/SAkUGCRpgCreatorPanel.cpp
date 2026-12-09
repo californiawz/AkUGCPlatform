@@ -121,7 +121,7 @@ void SAkUGCRpgCreatorPanel::Construct(const FArguments&,UAkUGCRpgCreatorSubsyste
                 +SVerticalBox::Slot().AutoHeight()[SAssignNew(JsonBox,SMultiLineEditableTextBox)]
                 +SVerticalBox::Slot().AutoHeight()[SNew(SButton).Text(FText::FromString(TEXT("校验并应用JSON（一次撤销）"))).OnClicked_Lambda([this](){FString E;Status=Subsystem->ApplyDocumentJson(JsonBox->GetText().ToString(),E)?TEXT("已应用JSON。"):E;return FReply::Handled();})]
             ]]
-        +SVerticalBox::Slot().AutoHeight().Padding(8)[SNew(STextBlock).AutoWrapText(true).Text(FText::FromString(TEXT("试玩：/Game/Maps/RPG_CreatorDemo。保存后重新Play读取文档。I交互；点击地面移动；近距离空格攻击；Enter重置。数字键1-4施放英雄技能，5-0使用物品栏。命令行-RpgExample=BountyHunt、TotemTrial、GnollRaid、ArcaneSkirmish、LootRun、QuestRun、TerrainRun、HeightmapRun或GatherRun试玩示例。已支持表达式、控制流、函数触发器、创建单位、单位命令、警戒AI、技能与Buff、物品栏/装备/掉落、任务与任务日志、地形块与装饰物（含2D阻挡与沿墙绕行）、高度图刷子与网格A*寻路、可破坏装饰物与采集；纹理刷子、玩家自定义UI布局及公开Mod发布仍待建设。")))]
+        +SVerticalBox::Slot().AutoHeight().Padding(8)[SNew(STextBlock).AutoWrapText(true).Text(FText::FromString(TEXT("试玩：/Game/Maps/RPG_CreatorDemo。保存后重新Play读取文档。I交互；点击地面移动；近距离空格攻击；Enter重置。数字键1-4施放英雄技能，5-0使用物品栏。命令行-RpgExample=BountyHunt、TotemTrial、GnollRaid、ArcaneSkirmish、LootRun、QuestRun、TerrainRun、HeightmapRun、GatherRun或PaintRun试玩示例。已支持表达式、控制流、函数触发器、创建单位、单位命令、警戒AI、技能与Buff、物品栏/装备/掉落、任务与任务日志、地形块与装饰物（含2D阻挡与沿墙绕行）、高度图刷子与网格A*寻路、可破坏装饰物与采集、调色板分层地表纹理（混合/擦除笔刷）；玩家自定义UI布局、触发器调试器及公开Mod发布仍待建设。")))]
     ]];
     if(Subsystem.IsValid()&&!Subsystem->HasProject())
     {FString E;if(!Subsystem->LoadProject(UAkUGCRpgCreatorSubsystem::DefaultPath(),E)){Subsystem->NewExample(E);}}
@@ -444,23 +444,50 @@ void SAkUGCRpgCreatorPanel::BuildHeightmap()
     const FAkUGCRpgHeightmap& Map=D.Heightmap;
     HeightmapBox->AddSlot().AutoHeight().Padding(4)[SNew(STextBlock).Text(FText::FromString(FString::Printf(
         TEXT("格网：%d × %d，格宽 %.0f 厘米，原点 (%.0f, %.0f)"),Map.Columns,Map.Rows,Map.CellSize,Map.Origin.X,Map.Origin.Y)))];
-    int32 Water=0;for(const auto& S:Map.Surfaces){if(S==EAkUGCRpgTerrainKind::Water){++Water;}}
+    int32 Water=0,Blended=0;
+    for(int32 Row=0;Row<Map.Rows;++Row)
+    {
+        for(int32 Column=0;Column<Map.Columns;++Column)
+        {
+            if(AkUGCRpgSurfaceAt(D,AkUGCRpgHeightmapCellCenter(Map,Column,Row))==EAkUGCRpgTerrainKind::Water){++Water;}
+            EAkUGCRpgTerrainKind Floor,Overlay;int32 Blend;
+            AkUGCRpgHeightmapCellLayer(Map,Column,Row,Floor,Overlay,Blend);
+            if(Blend>0){++Blended;}
+        }
+    }
     HeightmapBox->AddSlot().AutoHeight().Padding(4)[SNew(STextBlock).Text(FText::FromString(FString::Printf(TEXT("水面单元：%d"),Water)))];
+    FString PaletteText=TEXT("调色板：未启用（每格只有一种地面纹理）");
+    if(AkUGCRpgHeightmapHasLayers(Map))
+    {
+        TArray<FString> Names;
+        for(const EAkUGCRpgTerrainKind Kind:Map.Palette){Names.Add(TerrainKinds[static_cast<uint8>(Kind)]);}
+        PaletteText=FString::Printf(TEXT("调色板：%s；混合单元：%d"),*FString::Join(Names,TEXT("、")),Blended);
+    }
+    HeightmapBox->AddSlot().AutoHeight().Padding(4)[SNew(STextBlock).AutoWrapText(true).Text(FText::FromString(PaletteText))];
 
     const TArray<FString> Brushes{TEXT("抬高"),TEXT("降低"),TEXT("平整"),TEXT("上色")};
     const auto Apply=[this](EAkUGCRpgTerrainBrush Brush,double Radius,double Strength,int32 Surface){
         Mutate([this,Brush,Radius,Strength,Surface](auto& X){
             AkUGCRpgApplyTerrainBrush(X,FVector2D(BrushCenterX,BrushCenterY),Radius,Strength,Brush,static_cast<EAkUGCRpgTerrainKind>(Surface));});};
+    const auto PaintLayer=[this](bool bErase){
+        Mutate([this,bErase](auto& X){
+            AkUGCRpgPaintTerrainLayer(X,FVector2D(BrushCenterX,BrushCenterY),BrushRadius,
+                static_cast<EAkUGCRpgTerrainKind>(BrushSurface),BrushOpacity,bErase);});};
     HeightmapBox->AddSlot().AutoHeight()[NumberField(TEXT("中心 X（厘米）"),BrushCenterX,-10000,10000,[this](double V){BrushCenterX=V;})];
     HeightmapBox->AddSlot().AutoHeight()[NumberField(TEXT("中心 Y（厘米）"),BrushCenterY,-10000,10000,[this](double V){BrushCenterY=V;})];
     HeightmapBox->AddSlot().AutoHeight()[NumberField(TEXT("半径（厘米）"),BrushRadius,AkUGCRpgLimits::MinHeightmapCellSize,6000,[this](double V){BrushRadius=V;})];
     HeightmapBox->AddSlot().AutoHeight()[NumberField(TEXT("强度（厘米）"),BrushStrength,1,AkUGCRpgLimits::MaxTerrainHeight,[this](double V){BrushStrength=V;})];
     HeightmapBox->AddSlot().AutoHeight()[Choice(TEXT("表面：")+TerrainKinds[BrushSurface],TerrainKinds,[this](int32 V){BrushSurface=V;})];
+    HeightmapBox->AddSlot().AutoHeight()[NumberField(TEXT("纹理笔刷不透明度（1..255）"),BrushOpacity,1,255,[this](double V){BrushOpacity=FMath::Clamp(FMath::RoundToInt(V),1,255);})];
     HeightmapBox->AddSlot().AutoHeight().Padding(2)[SNew(SHorizontalBox)
         +SHorizontalBox::Slot().AutoWidth().Padding(2)[SNew(SButton).Text(FText::FromString(TEXT("抬高"))).OnClicked_Lambda([this,Apply](){Apply(EAkUGCRpgTerrainBrush::Raise,BrushRadius,BrushStrength,BrushSurface);return FReply::Handled();})]
         +SHorizontalBox::Slot().AutoWidth().Padding(2)[SNew(SButton).Text(FText::FromString(TEXT("降低"))).OnClicked_Lambda([this,Apply](){Apply(EAkUGCRpgTerrainBrush::Lower,BrushRadius,BrushStrength,BrushSurface);return FReply::Handled();})]
         +SHorizontalBox::Slot().AutoWidth().Padding(2)[SNew(SButton).Text(FText::FromString(TEXT("平整"))).OnClicked_Lambda([this,Apply](){Apply(EAkUGCRpgTerrainBrush::Flatten,BrushRadius,0.0,BrushSurface);return FReply::Handled();})]
         +SHorizontalBox::Slot().AutoWidth().Padding(2)[SNew(SButton).Text(FText::FromString(TEXT("上色"))).OnClicked_Lambda([this,Apply](){Apply(EAkUGCRpgTerrainBrush::Paint,BrushRadius,0.0,BrushSurface);return FReply::Handled();})]
+    ];
+    HeightmapBox->AddSlot().AutoHeight().Padding(2)[SNew(SHorizontalBox)
+        +SHorizontalBox::Slot().AutoWidth().Padding(2)[SNew(SButton).Text(FText::FromString(TEXT("混合纹理"))).OnClicked_Lambda([this,PaintLayer](){PaintLayer(false);return FReply::Handled();})]
+        +SHorizontalBox::Slot().AutoWidth().Padding(2)[SNew(SButton).Text(FText::FromString(TEXT("擦除纹理"))).OnClicked_Lambda([this,PaintLayer](){PaintLayer(true);return FReply::Handled();})]
     ];
 }
 void SAkUGCRpgCreatorPanel::BuildTerrain()

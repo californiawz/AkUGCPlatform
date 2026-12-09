@@ -345,7 +345,7 @@ namespace AkUGCRpgDocumentPrivate
         const FValue Value = Field(O, Key, EJson::Object);
         if (!Value.IsValid()
             || !Fields(Value->AsObject(), { TEXT("origin"), TEXT("cellSize"), TEXT("columns"), TEXT("rows"), TEXT("heights") },
-                E, { TEXT("surfaces") }))
+                E, { TEXT("surfaces"), TEXT("palette"), TEXT("base"), TEXT("overlay"), TEXT("blend") }))
         {
             return Fail(E, TEXT("heightmap must be an object with origin/cellSize/columns/rows/heights."));
         }
@@ -374,23 +374,108 @@ namespace AkUGCRpgDocumentPrivate
             }
         }
         Out.Surfaces.Reset();
-        if (!Has(H, TEXT("surfaces"))) { return true; }
-        TArray<double> Raw;
-        if (!NumberArray(H, TEXT("surfaces"), Raw, AkUGCRpgLimits::MaxHeightmapCells, E)) { return false; }
-        if (Raw.Num() != Cells) { return Fail(E, TEXT("heightmap surfaces must contain exactly columns*rows entries.")); }
-        bool bAnySurface = false;
-        Out.Surfaces.SetNum(Cells);
-        for (int32 Index = 0; Index < Cells; ++Index)
+        Out.Palette.Reset();
+        Out.BaseLayers.Reset();
+        Out.OverlayLayers.Reset();
+        Out.BlendWeights.Reset();
+        const bool bHasSurfaces = Has(H, TEXT("surfaces"));
+        const bool bHasPalette = Has(H, TEXT("palette"));
+        const bool bHasOverlay = Has(H, TEXT("overlay"));
+        const bool bHasBlend = Has(H, TEXT("blend"));
+        if (!bHasPalette && (bHasOverlay || bHasBlend || Has(H, TEXT("base"))))
         {
-            const double Value2 = Raw[Index];
+            return Fail(E, TEXT("heightmap base/overlay/blend require a palette."));
+        }
+        if (bHasSurfaces && bHasPalette)
+        {
+            return Fail(E, TEXT("heightmap must not mix surfaces with a layered palette."));
+        }
+        if (bHasSurfaces)
+        {
+            TArray<double> RawSurfaces;
+            if (!NumberArray(H, TEXT("surfaces"), RawSurfaces, AkUGCRpgLimits::MaxHeightmapCells, E)) { return false; }
+            if (RawSurfaces.Num() != Cells) { return Fail(E, TEXT("heightmap surfaces must contain exactly columns*rows entries.")); }
+            bool bAnySurface = false;
+            Out.Surfaces.SetNum(Cells);
+            for (int32 Index = 0; Index < Cells; ++Index)
+            {
+                const double Value2 = RawSurfaces[Index];
+                if (Value2 < 0.0 || Value2 > 3.0 || FMath::TruncToDouble(Value2) != Value2)
+                {
+                    return Fail(E, TEXT("heightmap surfaces must be integer indices 0..3."));
+                }
+                Out.Surfaces[Index] = static_cast<EAkUGCRpgTerrainKind>(static_cast<uint8>(Value2));
+                bAnySurface = bAnySurface || Out.Surfaces[Index] != EAkUGCRpgTerrainKind::Grass;
+            }
+            return bAnySurface || Fail(E, TEXT("surfaces must be omitted when every cell is Grass."));
+        }
+        if (!bHasPalette) { return true; }
+        TArray<double> RawPalette;
+        if (!NumberArray(H, TEXT("palette"), RawPalette, AkUGCRpgLimits::MaxHeightmapPalette, E)) { return false; }
+        if (RawPalette.IsEmpty()) { return Fail(E, TEXT("heightmap palette must list 1..4 ground kinds.")); }
+        for (const double Value2 : RawPalette)
+        {
             if (Value2 < 0.0 || Value2 > 3.0 || FMath::TruncToDouble(Value2) != Value2)
             {
-                return Fail(E, TEXT("heightmap surfaces must be integer indices 0..3."));
+                return Fail(E, TEXT("heightmap palette must contain integer indices 0..3."));
             }
-            Out.Surfaces[Index] = static_cast<EAkUGCRpgTerrainKind>(static_cast<uint8>(Value2));
-            bAnySurface = bAnySurface || Out.Surfaces[Index] != EAkUGCRpgTerrainKind::Grass;
+            const auto Kind = static_cast<EAkUGCRpgTerrainKind>(static_cast<uint8>(Value2));
+            if (Out.Palette.Contains(Kind)) { return Fail(E, TEXT("heightmap palette must not repeat a ground kind.")); }
+            Out.Palette.Add(Kind);
         }
-        return bAnySurface || Fail(E, TEXT("surfaces must be omitted when every cell is Grass."));
+        const auto ReadLayer = [&H, Cells, E](const TCHAR* Key, int32 MaxValue, TArray<uint8>& Out)
+        {
+            TArray<double> Raw;
+            if (!NumberArray(H, Key, Raw, AkUGCRpgLimits::MaxHeightmapCells, E)) { return false; }
+            if (Raw.Num() != Cells)
+            {
+                return Fail(E, FString::Printf(TEXT("heightmap %s must contain exactly columns*rows entries."), Key));
+            }
+            bool bNonZero = false;
+            Out.SetNum(Cells);
+            for (int32 Index = 0; Index < Cells; ++Index)
+            {
+                const double Value2 = Raw[Index];
+                if (Value2 < 0.0 || Value2 > static_cast<double>(MaxValue) || FMath::TruncToDouble(Value2) != Value2)
+                {
+                    return Fail(E, FString::Printf(TEXT("heightmap %s values must be integers 0..%d."), Key, MaxValue));
+                }
+                Out[Index] = static_cast<uint8>(Value2);
+                bNonZero = bNonZero || Out[Index] != 0;
+            }
+            return bNonZero || Fail(E, FString::Printf(TEXT("%s must be omitted when no cell differs from its default."), Key));
+        };
+        const int32 KindMax = Out.Palette.Num() - 1;
+        if (Has(H, TEXT("base")) && !ReadLayer(TEXT("base"), KindMax, Out.BaseLayers)) { return false; }
+        if (bHasOverlay != bHasBlend)
+        {
+            return Fail(E, TEXT("heightmap overlay and blend must be written together."));
+        }
+        if (bHasOverlay)
+        {
+            if (!ReadLayer(TEXT("overlay"), KindMax, Out.OverlayLayers)
+                || !ReadLayer(TEXT("blend"), 255, Out.BlendWeights))
+            {
+                return false;
+            }
+            for (int32 Index = 0; Index < Cells; ++Index)
+            {
+                const int32 FloorSlot = Out.BaseLayers.IsValidIndex(Index) ? Out.BaseLayers[Index] : 0;
+                if (Out.BlendWeights[Index] == 0)
+                {
+                    if (Out.OverlayLayers[Index] != 0)
+                    {
+                        return Fail(E, TEXT("heightmap overlay must be omitted where blend is 0."));
+                    }
+                    continue;
+                }
+                if (Out.OverlayLayers[Index] == FloorSlot)
+                {
+                    return Fail(E, TEXT("heightmap overlay must differ from the floor layer of its cell."));
+                }
+            }
+        }
+        return true;
     }
 
     bool ReadDocument(const FObject& O, FAkUGCRpgDocument& D, FString* E)
@@ -838,6 +923,31 @@ namespace AkUGCRpgDocumentPrivate
                 }
                 Map->SetArrayField(TEXT("surfaces"), Surfaces);
             }
+            if (!H.Palette.IsEmpty())
+            {
+                TArray<FValue> Palette;
+                for (const EAkUGCRpgTerrainKind Kind : H.Palette)
+                {
+                    Palette.Add(MakeShared<FJsonValueNumber>(static_cast<uint8>(Kind)));
+                }
+                Map->SetArrayField(TEXT("palette"), Palette);
+                const auto WriteLayer = [&Map](const TCHAR* Key, const TArray<uint8>& Array, bool bAnyNonZero)
+                {
+                    if (!bAnyNonZero) { return; }
+                    TArray<FValue> Values;
+                    for (const uint8 Value : Array) { Values.Add(MakeShared<FJsonValueNumber>(Value)); }
+                    Map->SetArrayField(Key, Values);
+                };
+                const auto AnyNonZero = [](const TArray<uint8>& Array)
+                {
+                    return Array.ContainsByPredicate([](uint8 Value) { return Value != 0; });
+                };
+                WriteLayer(TEXT("base"), H.BaseLayers, AnyNonZero(H.BaseLayers));
+                // Overlay and blend are a pair: a texture that never shows is not written at all.
+                const bool bAnyBlend = AnyNonZero(H.BlendWeights);
+                WriteLayer(TEXT("overlay"), H.OverlayLayers, bAnyBlend);
+                WriteLayer(TEXT("blend"), H.BlendWeights, bAnyBlend);
+            }
             O->SetObjectField(TEXT("heightmap"), Map);
         }
         return O;
@@ -950,7 +1060,7 @@ bool FAkUGCRpgDocumentCodec::Validate(const FAkUGCRpgDocument& D, FString* Error
     }
     // Heights are the source of truth: a present-but-broken grid must fail instead of silently vanishing.
     const FAkUGCRpgHeightmap& Heightmap = D.Heightmap;
-    const bool bDeclaredHeightmap = !Heightmap.Heights.IsEmpty() || !Heightmap.Surfaces.IsEmpty();
+    const bool bDeclaredHeightmap = !Heightmap.Heights.IsEmpty() || !Heightmap.Surfaces.IsEmpty() || !Heightmap.Palette.IsEmpty();
     if (bDeclaredHeightmap)
     {
         const FAkUGCRpgHeightmap& H = D.Heightmap;
@@ -981,6 +1091,68 @@ bool FAkUGCRpgDocumentCodec::Validate(const FAkUGCRpgDocument& D, FString* Error
             {
                 return Fail(Error, TEXT("Invalid RPG heightmap: surfaces must match columns*rows and never be all Grass."));
             }
+        }
+        if (!H.Palette.IsEmpty())
+        {
+            if (!H.Surfaces.IsEmpty())
+            {
+                return Fail(Error, TEXT("Invalid RPG heightmap: surfaces and palette cannot be combined."));
+            }
+            if (H.Palette.Num() > AkUGCRpgLimits::MaxHeightmapPalette)
+            {
+                return Fail(Error, TEXT("Invalid RPG heightmap: palette holds at most 4 kinds."));
+            }
+            for (int32 Slot = 0; Slot < H.Palette.Num(); ++Slot)
+            {
+                if (H.Palette.FindLast(H.Palette[Slot]) != Slot)
+                {
+                    return Fail(Error, TEXT("Invalid RPG heightmap: palette must not repeat a ground kind."));
+                }
+            }
+            for (const EAkUGCRpgTerrainKind Kind : H.Palette)
+            {
+                if (static_cast<uint8>(Kind) >= UE_ARRAY_COUNT(TerrainKinds)) { return Fail(Error, TEXT("Invalid RPG heightmap palette kind.")); }
+            }
+            if (H.BaseLayers.Num() != H.Heights.Num() && !H.BaseLayers.IsEmpty())
+            {
+                return Fail(Error, TEXT("Invalid RPG heightmap: base must match columns*rows."));
+            }
+            // Overlay and blend are optional as a pair: an empty pair means every cell shows only its floor.
+            if (H.OverlayLayers.IsEmpty() != H.BlendWeights.IsEmpty())
+            {
+                return Fail(Error, TEXT("Invalid RPG heightmap: overlay and blend must match columns*rows."));
+            }
+            const bool bLayered = !H.OverlayLayers.IsEmpty();
+            if (bLayered && (H.OverlayLayers.Num() != H.Heights.Num() || H.BlendWeights.Num() != H.Heights.Num()))
+            {
+                return Fail(Error, TEXT("Invalid RPG heightmap: overlay and blend must match columns*rows."));
+            }
+            for (int32 Index = 0; Index < H.Heights.Num(); ++Index)
+            {
+                const int32 FloorSlot = H.BaseLayers.IsValidIndex(Index) ? H.BaseLayers[Index] : 0;
+                if (FloorSlot >= H.Palette.Num())
+                {
+                    return Fail(Error, TEXT("Invalid RPG heightmap: layer indices must point into the palette."));
+                }
+                if (!bLayered) { continue; }
+                if (H.OverlayLayers[Index] >= H.Palette.Num())
+                {
+                    return Fail(Error, TEXT("Invalid RPG heightmap: layer indices must point into the palette."));
+                }
+                if (H.BlendWeights[Index] == 0)
+                {
+                    if (H.OverlayLayers[Index] != 0) { return Fail(Error, TEXT("Invalid RPG heightmap: overlay needs a non-zero blend.")); }
+                    continue;
+                }
+                if (H.OverlayLayers[Index] == FloorSlot)
+                {
+                    return Fail(Error, TEXT("Invalid RPG heightmap: overlay must differ from the floor layer."));
+                }
+            }
+        }
+        else if (!H.BaseLayers.IsEmpty() || !H.OverlayLayers.IsEmpty() || !H.BlendWeights.IsEmpty())
+        {
+            return Fail(Error, TEXT("Invalid RPG heightmap: layer arrays require a palette."));
         }
     }
     if (D.Abilities.Num() > AkUGCRpgLimits::MaxAbilities || D.Buffs.Num() > AkUGCRpgLimits::MaxBuffs)
@@ -1603,16 +1775,82 @@ double AkUGCRpgGroundHeight(const FAkUGCRpgDocument& Document, const FVector2D& 
     return Height;
 }
 
+bool AkUGCRpgHeightmapHasLayers(const FAkUGCRpgHeightmap& Map)
+{
+    return !Map.Palette.IsEmpty();
+}
+
+int32 AkUGCRpgHeightmapPaletteIndex(const FAkUGCRpgHeightmap& Map, EAkUGCRpgTerrainKind Kind)
+{
+    return Map.Palette.IndexOfByKey(Kind);
+}
+
+int32 AkUGCRpgAddHeightmapPaletteKind(FAkUGCRpgHeightmap& Map, EAkUGCRpgTerrainKind Kind)
+{
+    const int32 Cells = Map.Columns * Map.Rows;
+    if (Map.Palette.IsEmpty() && Map.Surfaces.Num() == Cells)
+    {
+        // Legacy per-cell paint converts into floor layers, so the two models never coexist in one map.
+        // There are exactly four terrain kinds and the palette holds four, so conversion cannot overflow.
+        TArray<uint8> Floors;
+        Floors.SetNumUninitialized(Cells);
+        for (int32 Index = 0; Index < Cells; ++Index)
+        {
+            int32 Slot = Map.Palette.IndexOfByKey(Map.Surfaces[Index]);
+            if (Slot == INDEX_NONE) { Slot = Map.Palette.Add(Map.Surfaces[Index]); }
+            Floors[Index] = static_cast<uint8>(Slot);
+        }
+        Map.BaseLayers = MoveTemp(Floors);
+        Map.Surfaces.Reset();
+    }
+    const int32 Existing = AkUGCRpgHeightmapPaletteIndex(Map, Kind);
+    // A layered map keeps enough state for every paint stroke to write full per-cell arrays, even when the
+    // document only declared a palette and let every cell default.
+    if (Map.BaseLayers.Num() != Cells) { Map.BaseLayers.Init(0, Cells); }
+    if (Map.OverlayLayers.Num() != Cells) { Map.OverlayLayers.Init(0, Cells); }
+    if (Map.BlendWeights.Num() != Cells) { Map.BlendWeights.Init(0, Cells); }
+    if (Existing != INDEX_NONE) { return Existing; }
+    if (Map.Palette.Num() >= AkUGCRpgLimits::MaxHeightmapPalette) { return INDEX_NONE; }
+    return Map.Palette.Add(Kind);
+}
+
+void AkUGCRpgHeightmapCellLayer(const FAkUGCRpgHeightmap& Map, int32 Column, int32 Row,
+    EAkUGCRpgTerrainKind& OutBase, EAkUGCRpgTerrainKind& OutOverlay, int32& OutBlend)
+{
+    OutBase = Map.Palette.IsEmpty() ? EAkUGCRpgTerrainKind::Grass : Map.Palette[0];
+    OutOverlay = OutBase;
+    OutBlend = 0;
+    if (Column < 0 || Column >= Map.Columns || Row < 0 || Row >= Map.Rows || Map.Palette.IsEmpty()) { return; }
+    const int32 Index = Row * Map.Columns + Column;
+    const auto At = [Index](const TArray<uint8>& Array, int32 Fallback)
+    {
+        return Array.IsValidIndex(Index) ? static_cast<int32>(Array[Index]) : Fallback;
+    };
+    const auto KindAt = [&Map](int32 PaletteIndex, EAkUGCRpgTerrainKind Fallback)
+    {
+        return Map.Palette.IsValidIndex(PaletteIndex) ? Map.Palette[PaletteIndex] : Fallback;
+    };
+    OutBase = KindAt(At(Map.BaseLayers, 0), Map.Palette[0]);
+    OutBlend = FMath::Clamp(At(Map.BlendWeights, 0), 0, 255);
+    OutOverlay = KindAt(At(Map.OverlayLayers, 0), OutBase);
+}
+
+
 EAkUGCRpgTerrainKind AkUGCRpgSurfaceAt(const FAkUGCRpgDocument& Document, const FVector2D& XY)
 {
     const FAkUGCRpgHeightmap& Map = Document.Heightmap;
-    if (Map.Surfaces.Num() != Map.Columns * Map.Rows || !AkUGCRpgHeightmapContains(Map, XY))
-    {
-        return EAkUGCRpgTerrainKind::Grass;
-    }
+    if (!AkUGCRpgHeightmapContains(Map, XY)) { return EAkUGCRpgTerrainKind::Grass; }
+    const bool bLayers = AkUGCRpgHeightmapHasLayers(Map);
+    if (!bLayers && Map.Surfaces.Num() != Map.Columns * Map.Rows) { return EAkUGCRpgTerrainKind::Grass; }
     const int32 Column = FMath::Clamp(FMath::RoundToInt((XY.X - Map.Origin.X) / Map.CellSize), 0, Map.Columns - 1);
     const int32 Row = FMath::Clamp(FMath::RoundToInt((XY.Y - Map.Origin.Y) / Map.CellSize), 0, Map.Rows - 1);
-    return Map.Surfaces[Row * Map.Columns + Column];
+    if (!bLayers) { return Map.Surfaces[Row * Map.Columns + Column]; }
+    // Layered maps answer with the dominant texture, so blocking and footstep rules read the painted ground.
+    EAkUGCRpgTerrainKind Base = EAkUGCRpgTerrainKind::Grass;
+    EAkUGCRpgTerrainKind Overlay = EAkUGCRpgTerrainKind::Grass;
+    int32 Blend = 0;
+    AkUGCRpgHeightmapCellLayer(Map, Column, Row, Base, Overlay, Blend);
+    return Blend >= 128 ? Overlay : Base;
 }
 
 void AkUGCRpgInitHeightmap(FAkUGCRpgDocument& Document, int32 Columns, int32 Rows, double CellSize, const FVector2D& Origin)
@@ -1650,8 +1888,20 @@ int32 AkUGCRpgApplyTerrainBrush(FAkUGCRpgDocument& Document, const FVector2D& Ce
             const int32 Index = Row * Map.Columns + Column;
             if (Brush == EAkUGCRpgTerrainBrush::Paint)
             {
-                if (Map.Surfaces.Num() != Map.Heights.Num()) { Map.Surfaces.Init(EAkUGCRpgTerrainKind::Grass, Map.Heights.Num()); }
-                Map.Surfaces[Index] = Surface;
+                if (AkUGCRpgHeightmapHasLayers(Map))
+                {
+                    const int32 Slot = AkUGCRpgAddHeightmapPaletteKind(Map, Surface);
+                    if (Slot == INDEX_NONE) { continue; }
+                    // A floor stroke always clears the overlay: painting ground replaces whatever blended on it.
+                    Map.BaseLayers[Index] = static_cast<uint8>(Slot);
+                    Map.OverlayLayers[Index] = 0;
+                    Map.BlendWeights[Index] = 0;
+                }
+                else
+                {
+                    if (Map.Surfaces.Num() != Map.Heights.Num()) { Map.Surfaces.Init(EAkUGCRpgTerrainKind::Grass, Map.Heights.Num()); }
+                    Map.Surfaces[Index] = Surface;
+                }
             }
             else
             {
@@ -1661,6 +1911,48 @@ int32 AkUGCRpgApplyTerrainBrush(FAkUGCRpgDocument& Document, const FVector2D& Ce
                 else { Height = FMath::Lerp(Height, Basis, FMath::Clamp(Falloff, 0.0, 1.0)); }
                 Height = FMath::Clamp(Height, -AkUGCRpgLimits::MaxTerrainHeight, AkUGCRpgLimits::MaxTerrainHeight);
             }
+            ++Affected;
+        }
+    }
+    return Affected;
+}
+
+int32 AkUGCRpgPaintTerrainLayer(FAkUGCRpgDocument& Document, const FVector2D& Center, double RadiusCm,
+    EAkUGCRpgTerrainKind Kind, int32 Opacity, bool bErase)
+{
+    FAkUGCRpgHeightmap& Map = Document.Heightmap;
+    if (!AkUGCRpgHasHeightmap(Document) || Map.Heights.Num() != Map.Columns * Map.Rows
+        || !FMath::IsFinite(Center.X) || !FMath::IsFinite(Center.Y)
+        || !FMath::IsFinite(RadiusCm) || RadiusCm <= 0.0
+        || static_cast<uint8>(Kind) >= 4 || Opacity < 1 || Opacity > 255)
+    {
+        return 0;
+    }
+    // Erasing a texture that was never painted cannot touch anything; painting always grows the palette.
+    if (bErase && !AkUGCRpgHeightmapHasLayers(Map) && Map.Surfaces.IsEmpty()) { return 0; }
+    const int32 Slot = AkUGCRpgAddHeightmapPaletteKind(Map, Kind);
+    if (Slot == INDEX_NONE || Map.BaseLayers.Num() != Map.Heights.Num()
+        || Map.OverlayLayers.Num() != Map.Heights.Num() || Map.BlendWeights.Num() != Map.Heights.Num())
+    {
+        return 0;
+    }
+    int32 Affected = 0;
+    for (int32 Row = 0; Row < Map.Rows; ++Row)
+    {
+        for (int32 Column = 0; Column < Map.Columns; ++Column)
+        {
+            const double Distance = FVector2D::Distance(AkUGCRpgHeightmapCellCenter(Map, Column, Row), Center);
+            if (Distance > RadiusCm) { continue; }
+            const int32 Index = Row * Map.Columns + Column;
+            if (Map.BaseLayers[Index] == Slot) { continue; }  // already the floor texture
+            // Same smooth falloff as the height brushes, so a stroke fades out exactly like a war3 texture brush.
+            const double Falloff = FMath::Cos(Distance / RadiusCm * HALF_PI);
+            const int32 Delta = FMath::Clamp(FMath::RoundToInt(Falloff * Opacity), 0, 255);
+            // A new stroke replaces whatever texture sat there instead of averaging two overlays together.
+            const int32 Previous = Map.OverlayLayers[Index] == Slot ? Map.BlendWeights[Index] : 0;
+            const int32 Weight = bErase ? FMath::Max(0, Previous - Delta) : FMath::Max(Previous, Delta);
+            Map.OverlayLayers[Index] = Weight > 0 ? static_cast<uint8>(Slot) : 0;
+            Map.BlendWeights[Index] = static_cast<uint8>(Weight);
             ++Affected;
         }
     }
