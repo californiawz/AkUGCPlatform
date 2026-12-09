@@ -107,9 +107,9 @@ public:
     /** Host -> guest: one slice of the replay, so a long rejoin has visible progress instead of one big payload. */
     UFUNCTION(Client, Reliable)
     void ClientRpgRejoinChunk(int32 Index, int32 ChunkCount, const TArray<FString>& Frames);
-    /** Guest -> host: "chunk Index is applied". The next chunk is only sent because of this. */
+    /** Guest -> host: which chunks it holds, highest first. Bit i of Bitmap means (Highest - i) is held. */
     UFUNCTION(Server, Reliable)
-    void ServerRpgRejoinAck(int32 Index);
+    void ServerRpgRejoinAck(int32 Highest, int32 Bitmap);
     /** Host -> guest: the match has already diverged; stop pretending the two worlds still agree. */
     UFUNCTION(Client, Reliable)
     void ClientRpgDesync(const FString& Detail);

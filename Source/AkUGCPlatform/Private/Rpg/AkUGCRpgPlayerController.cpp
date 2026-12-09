@@ -372,12 +372,12 @@ void AAkUGCRpgPlayerController::ClientRpgRejoin_Implementation(int32 Slot, const
     }
 }
 
-void AAkUGCRpgPlayerController::ServerRpgRejoinAck_Implementation(int32 Index)
+void AAkUGCRpgPlayerController::ServerRpgRejoinAck_Implementation(int32 Highest, int32 Bitmap)
 {
     if (auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr)
     {
         FString Message;
-        Net->HostRejoinAck(this, Index, Message);
+        Net->HostRejoinAck(this, Highest, static_cast<uint32>(Bitmap), Message);
     }
 }
 

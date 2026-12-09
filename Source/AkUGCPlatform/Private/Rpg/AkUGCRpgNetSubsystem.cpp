@@ -917,6 +917,7 @@ void UAkUGCRpgNetSubsystem::GuestRejoin(int32 Slot, FName PlayerId, const TArray
     }
     // The replay arrives in chunks (see GuestRejoinChunk): the header only says how much is coming.
     RejoinProgress.Begin(TotalFrames);
+    RejoinReceived.Reset();
     PendingRejoinChunks = 0;
     Link.NoteRejoinProgress(0, TotalFrames);
     UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] rejoin header: %d recorded frame(s) incoming"), TotalFrames);
@@ -952,10 +953,25 @@ void UAkUGCRpgNetSubsystem::GuestRejoinChunk(int32 Index, int32 ChunkCount, cons
     Link.NoteRejoinProgress(RejoinProgress.GetApplied(), RejoinProgress.GetTotal());
     UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] REJOIN chunk %d/%d applied=%d/%d frame=%d"), Index + 1, ChunkCount,
         RejoinProgress.GetApplied(), RejoinProgress.GetTotal(), Client.GetFrame());
-    if (AAkUGCRpgPlayerController* PC = LocalController())
+    if (RejoinReceived.Num() <= Index)
+    {
+        RejoinReceived.SetNum(Index + 1);
+    }
+    RejoinReceived[Index] = true;
+    // Report what this machine actually holds, not just where it got to: a hole in the middle must not hide the
+    // chunks behind it, or the host would resend chunks that already arrived.
+    int32 Highest = INDEX_NONE;
+    for (int32 Held = 0; Held < RejoinReceived.Num(); ++Held)
+    {
+        if (RejoinReceived[Held])
+        {
+            Highest = Held;
+        }
+    }
+    if (AAkUGCRpgPlayerController* PC = LocalController(); Highest != INDEX_NONE)
     {
         // The host sends the next chunk only because of this line.
-        PC->ServerRpgRejoinAck(Index);
+        PC->ServerRpgRejoinAck(Highest, static_cast<int32>(AkUGCRpgEncodeSack(RejoinReceived, Highest)));
     }
     if (Index + 1 < ChunkCount)
     {
@@ -1837,16 +1853,19 @@ void UAkUGCRpgNetSubsystem::PumpRejoinChunks()
     }
 }
 
-void UAkUGCRpgNetSubsystem::HostRejoinAck(AAkUGCRpgPlayerController* PC, int32 Index, FString& OutMessage)
+void UAkUGCRpgNetSubsystem::HostRejoinAck(AAkUGCRpgPlayerController* PC, int32 Highest, uint32 Bitmap,
+    FString& OutMessage)
 {
     UWorld* World = GetWorld();
-    if (!World || Index == INDEX_NONE)
+    if (!World || Highest == INDEX_NONE)
     {
         OutMessage = TEXT("no chunk was acknowledged");
         return;
     }
     FString Error;
-    if (!RejoinSender.Ack(Index, World->GetTimeSeconds(), &Error))
+    // Selective: the bitmap says which chunks behind `Highest` the guest also holds, so the host can skip them
+    // instead of resending everything up to the hole.
+    if (!RejoinSender.AckSelective(Highest, Bitmap, World->GetTimeSeconds(), &Error))
     {
         OutMessage = Error;
         UE_LOG(LogTemp, Warning, TEXT("[AkUGCRpgNet] rejoin ACK refused: %s"), *Error);
@@ -1854,6 +1873,8 @@ void UAkUGCRpgNetSubsystem::HostRejoinAck(AAkUGCRpgPlayerController* PC, int32 I
     }
     UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] REJOIN ACK %d/%d (frames %d/%d)"), RejoinSender.GetAcked(),
         RejoinChunks.Num(), RejoinSender.GetAckedFrames(), RejoinSender.GetTotalFrames());
+    UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] REJOIN SACK highest=%d/%d bitmap=0x%08x held_above=%d skipped=%d"),
+        Highest + 1, RejoinChunks.Num(), Bitmap, RejoinSender.GetReceivedAbove(), RejoinSender.GetSkippedResends());
     if (RejoinSender.IsComplete())
     {
         OutMessage = FString::Printf(TEXT("all %d chunk(s) acknowledged, %d frames"), RejoinChunks.Num(),
@@ -1863,7 +1884,8 @@ void UAkUGCRpgNetSubsystem::HostRejoinAck(AAkUGCRpgPlayerController* PC, int32 I
         RejoinTarget.Reset();
         return;
     }
-    OutMessage = FString::Printf(TEXT("chunk %d acknowledged"), Index + 1);
+    OutMessage = FString::Printf(TEXT("chunk %d acknowledged (frontier %d)"), Highest + 1,
+        RejoinSender.GetAcked());
     // The next chunk is due right now, and this is the only thing that sends it.
     PumpRejoinChunks();
 }

@@ -149,7 +149,7 @@ public:
     /** Guest: one chunk of the replay; when the last one lands the guest is back in the match. */
     void GuestRejoinChunk(int32 Index, int32 ChunkCount, const TArray<FString>& Frames);
     /** Host: the guest applied chunk `Index`; the next one goes out only because of this. */
-    void HostRejoinAck(AAkUGCRpgPlayerController* PC, int32 Index, FString& OutMessage);
+    void HostRejoinAck(AAkUGCRpgPlayerController* PC, int32 Highest, uint32 Bitmap, FString& OutMessage);
     int32 GetRejoinChunkIndex() const { return RejoinChunkIndex; }
     int32 GetRejoinChunkCount() const { return RejoinSender.GetChunks(); }
     /** How many chunks are allowed in flight at once (sliding window). */
@@ -261,6 +261,8 @@ private:
     TArray<FAkUGCRpgRejoinChunk> RejoinChunks;
     TWeakObjectPtr<AAkUGCRpgPlayerController> RejoinTarget;
     int32 RejoinChunkIndex = INDEX_NONE;
+    /** Guest: which rejoin chunks this machine actually holds, so it can report a SACK instead of a bare index. */
+    TArray<bool> RejoinReceived;
     /** Last link phase the probe reported, so only real transitions are logged. */
     int32 LastProbeLinkPhase = -1;
     double TransportDropPercent = 0.0;

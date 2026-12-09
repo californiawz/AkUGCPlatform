@@ -289,6 +289,18 @@ public:
     void TakeDueChunks(double NowSeconds, TArray<int32>& OutIndices);
     /** The guest applied `Index` (cumulative: everything up to it is applied too). */
     bool Ack(int32 Index, double NowSeconds, FString* Error = nullptr);
+    /**
+     * Selective acknowledgement: `Highest` is the highest chunk the guest holds, and bit i of `Bitmap` means
+     * (Highest - i) is held too. This is what lets the host skip the blocks it does not need to resend: with a plain
+     * cumulative ACK, one lost chunk hides every chunk behind it, so the host either waits or resends them all.
+     */
+    bool AckSelective(int32 Highest, uint32 Bitmap, double NowSeconds, FString* Error = nullptr);
+    /** Has the guest confirmed holding this chunk (by any means)? */
+    bool IsReceived(int32 Index) const;
+    int32 GetReceivedAbove() const;
+    int32 GetSackReports() const { return SackReports; }
+    /** Chunks the host deliberately did not resend because the guest already had them. */
+    int32 GetSkippedResends() const { return SkippedResends; }
 
 private:
     struct FSlot
@@ -298,8 +310,14 @@ private:
         int32 Attempts = 0;
     };
     void Fail(const FString& Reason);
+    /** Moves `Acked` over every chunk the guest already holds, oldest first. */
+    void AdvanceFrontier();
     TArray<FAkUGCRpgRejoinChunk> Chunks;
     TArray<FSlot> Slots;
+    /** Received-but-not-yet-contiguous chunks: the hole is at `Acked`, everything before it is confirmed. */
+    TArray<bool> Received;
+    int32 SackReports = 0;
+    int32 SkippedResends = 0;
     int32 Window = AkUGCRpgLinkLimits::ChunkWindow;
     int32 Acked = 0;
     int32 TotalFrames = 0;
@@ -315,3 +333,7 @@ private:
     int32 WindowShrinks = 0;
     FString FailReason;
 };
+
+/** Bitmap helpers for a selective acknowledgement of at most 32 chunks behind `Highest`. */
+AKUGCCORE_API uint32 AkUGCRpgEncodeSack(const TArray<bool>& Received, int32 Highest);
+AKUGCCORE_API bool AkUGCRpgDecodeSack(uint32 Bitmap, int32 Highest, int32 Index);

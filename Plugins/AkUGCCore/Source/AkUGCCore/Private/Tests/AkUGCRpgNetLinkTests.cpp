@@ -534,4 +534,76 @@ bool FAkUGCRpgRejoinAdaptiveTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("...and the window never moves"), Fixed.GetWindow(), 3);
     return true;
 }
+/**
+ * Selective acknowledgement: one lost chunk must not drag the whole window back.
+ *
+ * With cumulative ACKs a single hole hides every chunk behind it, so the host either waits for the retransmission
+ * timeout or resends good chunks. A SACK bitmap tells the host exactly what the guest holds, so it can skip those and
+ * resend only the hole - which is the difference between "one chunk lost" and "the replay stalled".
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgRejoinSackTest,"AkUGC.Core.Rpg.RejoinSack",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgRejoinSackTest::RunTest(const FString& Parameters)
+{
+    using namespace AkUGCRpgLinkTestsPrivate;
+    FAkUGCRpgRejoinBuffer Plan;
+    Plan.Begin();
+    FString Error;
+    for (int32 Index = 0; Index < 20; ++Index)
+    {
+        Plan.AddFrame(Frame(Index), &Error);
+    }
+    const TArray<FAkUGCRpgRejoinChunk> Chunks = AkUGCRpgSplitRejoinChunks(Plan, 2);
+    TestEqual(TEXT("Twenty frames make ten chunks"), Chunks.Num(), 10);
+
+    // Bitmap round trip: highest first, then the ones behind it.
+    TArray<bool> Held;
+    Held.Init(false, 10);
+    Held[0] = true;
+    Held[1] = true;
+    Held[3] = true;
+    const uint32 Bitmap = AkUGCRpgEncodeSack(Held, 3);
+    TestTrue(TEXT("The highest chunk is always set"), AkUGCRpgDecodeSack(Bitmap, 3, 3));
+    TestTrue(TEXT("...and the ones behind it that are held"), AkUGCRpgDecodeSack(Bitmap, 3, 1));
+    TestFalse(TEXT("...but not the hole"), AkUGCRpgDecodeSack(Bitmap, 3, 2));
+    TestFalse(TEXT("...and nothing beyond the highest"), AkUGCRpgDecodeSack(Bitmap, 3, 4));
+
+    // Receive 0 and 1, then 3 and 4 with 2 missing: the frontier stops at 2 but 3 and 4 are known-held.
+    FAkUGCRpgRejoinWindow Window;
+    Window.Begin(Chunks, 10.0, 4, false);
+    TArray<int32> Due;
+    Window.TakeDueChunks(10.0, Due);
+    TestEqual(TEXT("The window fills"), Due.Num(), 4);
+    TestTrue(TEXT("Chunks 0..1 are acknowledged cumulatively"), Window.Ack(1, 10.1, &Error));
+    TestEqual(TEXT("The frontier is at 2"), Window.GetAcked(), 2);
+
+    // The guest holds 3 and 4 but not 2: a SACK says exactly that.
+    TArray<bool> GuestHeld;
+    GuestHeld.Init(false, 10);
+    GuestHeld[0] = true;
+    GuestHeld[1] = true;
+    GuestHeld[3] = true;
+    GuestHeld[4] = true;
+    TestTrue(TEXT("The SACK is accepted"), Window.AckSelective(4, AkUGCRpgEncodeSack(GuestHeld, 4), 10.2, &Error));
+    TestEqual(TEXT("The frontier stays at the hole"), Window.GetAcked(), 2);
+    TestEqual(TEXT("Two chunks are known-held above it"), Window.GetReceivedAbove(), 2);
+    TestEqual(TEXT("The SACK is counted"), Window.GetSackReports(), 1);
+
+    // After the retransmission timeout only the hole is due: 3 and 4 are skipped, not resent.
+    Window.TakeDueChunks(10.2 + AkUGCRpgLinkLimits::RtoMaxSeconds + 0.01, Due);
+    TestTrue(TEXT("The hole is resent"), Due.Contains(2));
+    TestFalse(TEXT("A held chunk is not resent"), Due.Contains(3));
+    TestFalse(TEXT("...neither is the one after it"), Due.Contains(4));
+    TestTrue(TEXT("The skip is counted"), Window.GetSkippedResends() >= 1);
+
+    // When the hole finally lands, the frontier jumps over everything that was already held.
+    TestTrue(TEXT("The hole is acknowledged"), Window.Ack(2, 10.4, &Error));
+    TestEqual(TEXT("The frontier jumps to the first real hole"), Window.GetAcked(), 5);
+    TestEqual(TEXT("...counting every frame on the way"), Window.GetAckedFrames(), 10);
+
+    // A SACK for a chunk that does not exist is refused rather than folded in.
+    TestFalse(TEXT("A SACK for a missing chunk is refused"), Window.AckSelective(99, 0xFFFFFFFF, 10.5, &Error));
+    TestTrue(TEXT("...and says so"), Error.Contains(TEXT("does not exist")));
+    return true;
+}
 #endif

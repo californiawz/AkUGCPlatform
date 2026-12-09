@@ -662,3 +662,19 @@
 - 验证（真实数字）：Build.bat `Result: Succeeded`；定向 `RunTests AkUGC.Core.Rpg.Rejoin` **6/6**（新增 `RejoinAdaptive`：无样本时 RTO = 固定常数、100 ms 往返后 srtt≈0.1 且 RTO ≥ srtt、连续干净 ACK 让窗口逐次 +1 且不越上限、超时让窗口折半并标记退避且不破下限、10 秒的荒谬 RTT 也只把 RTO 顶到 2.0、关闭自适应后 RTO 与窗口纹丝不动）；全量 `Automation RunTests AkUGC` **277** 项全部通过、0 失败（上一轮 276 + 本轮 1，`Saved/Logs/RpgFull21.log`）；`python Tools/Tests/verify_rpg_lobby.py --rejoin --forged-ticket` **50/50 通过、51.4 秒**；健康链路 31/31 仍绿；`Tools/Tests/verify_rpg_boundary.py` 通过。
 - 已知限制：RTT 样本只来自 ACK，一天里没有 ACK 就没有新样本（超时期间 RTO 不会退化，这一点比 TCP 简单也比 TCP 弱）；窗口只有"一涨一折半"，没有慢启动阶段，短重连（3 块）根本涨不到上限；折半只发生一次/一次超时，连续丢块会连折到 1 但不会通知客机；`RtoMinSeconds=0.05` 在真机 loopback 上等于"几乎立刻重发"，高延迟链路上没问题，但极低延迟 + 极高抖动的链路上可能产生多余重发（重发只浪费带宽，不影响正确性，因为客机的进度检查会拒掉重复块）。
 - 仍未实现（对照 War3 编辑器）：慢启动/拥塞避免的完整环路；SACK；状态快照式长局重连；重连后补播中断画面；账号级身份；不可靠通道 + 序号/确认的完整传输层；服务器权威校验与防作弊；回放播放器 UI；跨设备/跨网络的多端验收。
+
+## 第四十三轮：SACK（选择性确认，只补真正的洞）
+
+- 目标：累积 ACK 有个固有代价——一个洞挡住它后面所有块的确认，主机只能等重传超时，或者干脆把洞后面的好块也重发一遍。本轮让客机回报**选择性确认位图**：它到底握着哪些块，主机照着跳过，只补真正的洞。
+- Core（`FAkUGCRpgRejoinWindow` + 两个自由函数）：
+  - `AkUGCRpgEncodeSack(Received, Highest)` / `AkUGCRpgDecodeSack(Bitmap, Highest, Index)`：`Highest` 是客机握着的最高块，位 `i` 表示 `Highest - i` 也握着，最多回看 32 块（足够覆盖最大窗口 16）。
+  - `AckSelective(Highest, Bitmap, now)`：把位图里为真的块标记为 `Received`，前沿（`Acked`）只沿着**连续已收**前进；不连续的已收块留在 `ReceivedAbove` 里等洞补上后一次性跳过。非法情形仍拒：`Highest` 越界或落在窗口外。
+  - `TakeDueChunks` 的两条新规则：补窗口时**跳过已收块**（它们不需要再发）；找洞时**先跳过已收的**并把它们的 `bSent` 清掉、累加 `SkippedResends`，只重发真正没被收下的那一块。
+  - RTT 采样也顺带修了一个真 bug：标记 `Received` 会清掉 `bSent`，而采样要的是**发送时刻**，原来的顺序让采样永远拿到 `bSent=false`（跑验收时 `srtt` 一直是 0 才暴露）。现在进函数时先把 `bSent/SentAt` 存下来再标记。
+  - 另一处真 bug：帧计数原来在"累积 ACK"和"前沿推进"两处各加一遍，SACK 补洞时会把同一块数两次（验收里 `GetAckedFrames()` 报 6 而不是 10）。现在**只有前沿推进计数**。
+- UE：客机维护 `RejoinReceived` 位图，每应用一块就发 `ServerRpgRejoinAck(Highest, Bitmap)`（RPC 从单个 index 扩成"最高块 + 位图"）；主机 `HostRejoinAck(PC, Highest, Bitmap)` 走 `AckSelective`，日志多打一行 `REJOIN SACK highest=k/n bitmap=0x… held_above=h skipped=s`。
+- 验收（`--rejoin --forged-ticket`）新增三条断言：`guest_reported_a_sack_bitmap`（客机确实回报了位图）、`sack_bitmap_names_the_highest_chunk`、`sack_carried_the_held_chunks`（位图非零）。真跑证据：
+  `SACK highest=1/3 bitmap=0x00000001` → `highest=2/3 bitmap=0x00000003` → `highest=3/3 bitmap=0x00000007`，位图随确认累积，`srtt=0.0109 rto=0.0500` 说明 SACK 路径也喂到了 RTT 估计。
+- 验证（真实数字）：Build.bat `Result: Succeeded`；定向 `RunTests AkUGC.Core.Rpg.Rejoin` **7/7**（新增 `RejoinSack`：位图编解码往返、最高块恒置位、洞不置位、洞后到 3/4 被记为 `ReceivedAbove`、超时只重发洞 2 而不重发 3/4、跳过数递增、洞补上后前沿一次跳到 5 且帧数正好 10、越界 SACK 被拒）；全量 `Automation RunTests AkUGC` **278** 项全部通过、0 失败（上一轮 277 + 本轮 1，`Saved/Logs/RpgFull22.log`）；`python Tools/Tests/verify_rpg_lobby.py --rejoin --forged-ticket` **53/53 通过、25.1 秒**；健康链路 31/31 仍绿；`Tools/Tests/verify_rpg_boundary.py` 通过。
+- 已知限制：**端到端没有真的制造"洞"**——本机 loopback 上块从不丢，所以双进程只验证到"位图被回报、被接受、RTT 照常"，`held_above` 与 `skipped` 始终为 0；真正的"只补洞"行为由 Core 的 `RejoinSack` 测试逐条钉住（想端到端看到它，需要在块级别注入丢块，下一轮候选）。位图只有 32 位，窗口上限 16 所以够用，但如果将来把窗口放大到 32 以上就得换变长编码。SACK 不改变累积语义的失败判定（仍是"某块累计重发超过 5 次"）。
+- 仍未实现（对照 War3 编辑器）：端到端的块级丢块注入；慢启动；状态快照式长局重连；重连后补播中断画面；账号级身份；不可靠通道 + 序号/确认的完整传输层；服务器权威校验与防作弊；回放播放器 UI；跨设备/跨网络的多端验收。

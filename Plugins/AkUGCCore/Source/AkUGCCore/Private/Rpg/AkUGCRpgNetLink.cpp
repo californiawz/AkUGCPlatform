@@ -417,6 +417,9 @@ void FAkUGCRpgRejoinWindow::Reset()
 {
     Chunks.Reset();
     Slots.Reset();
+    Received.Reset();
+    SackReports = 0;
+    SkippedResends = 0;
     Acked = 0;
     TotalFrames = 0;
     AckedFrames = 0;
@@ -450,6 +453,7 @@ void FAkUGCRpgRejoinWindow::Begin(const TArray<FAkUGCRpgRejoinChunk>& InChunks, 
     Window = FMath::Max(1, InWindow);
     bAdaptive = bInAdaptive;
     Slots.Init(FSlot(), Chunks.Num());
+    Received.Init(false, Chunks.Num());
     for (const FAkUGCRpgRejoinChunk& Chunk : Chunks)
     {
         TotalFrames += Chunk.Frames.Num();
@@ -486,7 +490,7 @@ void FAkUGCRpgRejoinWindow::TakeDueChunks(double NowSeconds, TArray<int32>& OutI
     const int32 Limit = FMath::Min(Chunks.Num(), Acked + Window);
     for (int32 Index = Acked; Index < Limit; ++Index)
     {
-        if (!Slots[Index].bSent)
+        if (!Slots[Index].bSent && !(Received.IsValidIndex(Index) && Received[Index]))
         {
             Slots[Index].bSent = true;
             Slots[Index].SentAtSeconds = NowSeconds;
@@ -498,6 +502,16 @@ void FAkUGCRpgRejoinWindow::TakeDueChunks(double NowSeconds, TArray<int32>& OutI
     for (int32 Index = Acked; Index < Limit; ++Index)
     {
         FSlot& Slot = Slots[Index];
+        if (Received.IsValidIndex(Index) && Received[Index])
+        {
+            // The guest already holds this one: resending it would only waste a chunk of the window.
+            if (Slot.bSent)
+            {
+                ++SkippedResends;
+                Slot.bSent = false;
+            }
+            continue;
+        }
         if (!Slot.bSent || NowSeconds - Slot.SentAtSeconds < GetRtoSeconds())
         {
             continue;
@@ -596,10 +610,154 @@ bool FAkUGCRpgRejoinWindow::Ack(int32 Index, double NowSeconds, FString* Error)
     // Cumulative: everything up to and including Index is confirmed.
     for (int32 Filled = Acked; Filled <= Index; ++Filled)
     {
-        AckedFrames += Chunks[Filled].Frames.Num();
-        Slots[Filled] = FSlot();
+        if (Received.IsValidIndex(Filled))
+        {
+            Received[Filled] = true;
+        }
     }
-    Acked = Index + 1;
+    AdvanceFrontier();
     (void)NowSeconds;
     return true;
+}
+
+void FAkUGCRpgRejoinWindow::AdvanceFrontier()
+{
+    // The frontier is the only place frames are counted: whatever path marks a chunk received, the frontier moving
+    // over it is what "confirmed" means. Counting in two places double-counted whenever a SACK filled a hole.
+    while (Acked < Chunks.Num() && Received.IsValidIndex(Acked) && Received[Acked])
+    {
+        AckedFrames += Chunks[Acked].Frames.Num();
+        Slots[Acked] = FSlot();
+        ++Acked;
+    }
+}
+
+bool FAkUGCRpgRejoinWindow::IsReceived(int32 Index) const
+{
+    return Received.IsValidIndex(Index) && Received[Index];
+}
+
+int32 FAkUGCRpgRejoinWindow::GetReceivedAbove() const
+{
+    int32 Count = 0;
+    for (int32 Index = Acked; Index < Received.Num(); ++Index)
+    {
+        if (Received[Index])
+        {
+            ++Count;
+        }
+    }
+    return Count;
+}
+
+bool FAkUGCRpgRejoinWindow::AckSelective(int32 Highest, uint32 Bitmap, double NowSeconds, FString* Error)
+{
+    if (bFailed)
+    {
+        if (Error)
+        {
+            *Error = FailReason;
+        }
+        return false;
+    }
+    if (Highest == INDEX_NONE || Highest < 0)
+    {
+        if (Error)
+        {
+            *Error = TEXT("no chunk was acknowledged");
+        }
+        return false;
+    }
+    if (Highest >= Chunks.Num())
+    {
+        if (Error)
+        {
+            *Error = FString::Printf(TEXT("chunk %d does not exist (there are %d)"), Highest, Chunks.Num());
+        }
+        return false;
+    }
+    if (Highest >= Acked + Window)
+    {
+        if (Error)
+        {
+            *Error = FString::Printf(TEXT("chunk %d is outside the window [%d..%d)"), Highest, Acked, Acked + Window);
+        }
+        return false;
+    }
+    ++SackReports;
+    // Read the send state *before* marking anything received: the marking clears bSent, and an RTT sample needs the
+    // moment the chunk actually left.
+    const bool bHighestWasSent = Slots.IsValidIndex(Highest) && Slots[Highest].bSent;
+    const double HighestSentAt = bHighestWasSent ? Slots[Highest].SentAtSeconds : 0.0;
+    bool bNew = false;
+    for (int32 Index = Acked; Index <= Highest; ++Index)
+    {
+        if (AkUGCRpgDecodeSack(Bitmap, Highest, Index) && Received.IsValidIndex(Index) && !Received[Index])
+        {
+            Received[Index] = true;
+            bNew = true;
+            if (Slots.IsValidIndex(Index) && Slots[Index].bSent)
+            {
+                // The guest has it: take it out of flight so it can never be picked for a resend.
+                Slots[Index].bSent = false;
+                ++SkippedResends;
+            }
+        }
+    }
+    // An RTT sample only makes sense for a chunk that was actually sent; otherwise there is nothing to measure.
+    if (bAdaptive && bHighestWasSent)
+    {
+        const double Sample = FMath::Max(0.0, NowSeconds - HighestSentAt);
+        if (RttSamples == 0)
+        {
+            Srtt = Sample;
+            RttVar = Sample * 0.5;
+        }
+        else
+        {
+            RttVar = 0.75 * RttVar + 0.25 * FMath::Abs(Srtt - Sample);
+            Srtt = 0.875 * Srtt + 0.125 * Sample;
+        }
+        ++RttSamples;
+    }
+    AdvanceFrontier();
+    if (bNew && bAdaptive)
+    {
+        const int32 Limit = FMath::Min(Chunks.Num(), AkUGCRpgLinkLimits::ChunkWindowMax);
+        if (Window < Limit)
+        {
+            ++Window;
+            ++WindowGrowths;
+            bBackedOff = false;
+        }
+    }
+    return true;
+}
+
+uint32 AkUGCRpgEncodeSack(const TArray<bool>& Received, int32 Highest)
+{
+    uint32 Bitmap = 0;
+    if (Highest < 0)
+    {
+        return Bitmap;
+    }
+    for (int32 Offset = 0; Offset < 32 && Offset <= Highest; ++Offset)
+    {
+        const int32 Index = Highest - Offset;
+        if (Received.IsValidIndex(Index) && Received[Index])
+        {
+            Bitmap |= (1u << Offset);
+        }
+    }
+    return Bitmap;
+}
+
+bool AkUGCRpgDecodeSack(uint32 Bitmap, int32 Highest, int32 Index)
+{
+    if (Highest < 0 || Index < 0 || Index > Highest)
+    {
+        return false;
+    }
+    const int32 Offset = Highest - Index;
+    return Offset < 32 && (Bitmap & (1u << Offset)) != 0;
 }

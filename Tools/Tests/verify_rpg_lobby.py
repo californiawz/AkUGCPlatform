@@ -374,6 +374,14 @@ def verify(args):
             check("window_sent_parallel_chunks", parallel >= 2, f"sent_before_first_ack={parallel}")
             check("window_stayed_within_its_size", parallel <= args.rejoin_window,
                   f"sent_before_first_ack={parallel} window={args.rejoin_window}")
+            sacks = re.findall(r"REJOIN SACK highest=(\d+)/(\d+) bitmap=0x([0-9a-f]+) held_above=(\d+) skipped=(\d+)",
+                               host_only)
+            check("guest_reported_a_sack_bitmap", bool(sacks), f"sacks={len(sacks)}")
+            check("sack_bitmap_names_the_highest_chunk",
+                  bool(sacks) and all(int(high) >= 1 for high, _, _, _, _ in sacks), f"sacks={sacks[:2]}")
+            check("sack_carried_the_held_chunks",
+                  bool(sacks) and any(int(bitmap, 16) != 0 for _, _, bitmap, _, _ in sacks),
+                  f"bitmaps={[b for _, _, b, _, _ in sacks][:3]}")
             srtt = re.findall(r"srtt=([\d.]+) rto=([\d.]+)", host_only)
             check("rtt_was_measured", bool(srtt) and any(float(value) > 0.0 for value, _ in srtt),
                   f"srtt={srtt}")
