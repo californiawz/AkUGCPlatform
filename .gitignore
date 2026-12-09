@@ -47,3 +47,12 @@ __pycache__/
 # Local PostgreSQL test cluster residue
 Services/ReleaseRegistry/.pgtest/
 Services/ReleaseRegistry/.pgtest.log
+
+# Local third-party plugins and agent tooling kept out of the project history
+Plugins/SparkUEPlugin
+.agents/
+.claude/
+.codebuddy/
+.codex/
+.cursor/
+*.aiagent-bak
