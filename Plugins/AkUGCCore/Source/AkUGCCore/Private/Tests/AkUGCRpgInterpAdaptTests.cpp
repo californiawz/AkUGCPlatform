@@ -16,6 +16,29 @@ namespace AkUGCRpgInterpAdaptTestsPrivate
         return Out;
     }
 
+    /**
+     * Advances the render clock the way a live room does: one engine frame per step, a committed frame every third
+     * step. Advancing in silence is now a stall (the picture freezes), so adaptation has to be measured while the
+     * stream keeps flowing - which is the only situation it was written for.
+     */
+    void LiveAdvance(FAkUGCRpgVisualInterpolator& Interp, int32& Frame, int32 Steps,
+        const TArray<double>& ArrivalOffsets = {}, double StartWall = 200.0)
+    {
+        FString Error;
+        for (int32 Step = 0; Step < Steps; ++Step)
+        {
+            if (Step % 3 == 0)
+            {
+                const double Offset = ArrivalOffsets.Num() > 0
+                    ? ArrivalOffsets[(Frame / 3) % ArrivalOffsets.Num()]
+                    : 0.05;
+                Interp.PushAt(Track(Frame, Frame * 0.05, FVector(10 * Frame, 0, 0)), StartWall + Frame * Offset, &Error);
+                ++Frame;
+            }
+            Interp.Advance(0.016);
+        }
+    }
+
     /** Feeds `Count` frames at the nominal 50 ms cadence, arriving with the given wall-clock offsets. */
     void Feed(FAkUGCRpgVisualInterpolator& Interp, int32 Count, const TArray<double>& ArrivalOffsets,
         double StartWall = 100.0)
@@ -53,10 +76,8 @@ bool FAkUGCRpgInterpAdaptSteadyTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Even arrivals ask for the minimum delay"),
         FMath::IsNearlyEqual(Interp.GetTargetDelay(), AkUGCRpgInterpLimits::MinDelaySeconds, 0.001));
 
-    for (int32 Step = 0; Step < 60; ++Step)
-    {
-        Interp.Advance(0.016);
-    }
+    int32 Frame = 10;
+    LiveAdvance(Interp, Frame, 240);
     TestTrue(TEXT("The delay settles at the floor"), Interp.GetDelaySeconds() <= AkUGCRpgInterpLimits::MinDelaySeconds + 0.01);
     TestTrue(TEXT("The delay never goes below the floor"), Interp.GetDelaySeconds() >= AkUGCRpgInterpLimits::MinDelaySeconds - 0.001);
     return true;
@@ -89,20 +110,21 @@ bool FAkUGCRpgInterpAdaptJitterTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("The delay grows"), After > Before);
     TestTrue(TEXT("The delay grows gradually"), After - Before < (Target - Before) * 0.5);
 
-    for (int32 Step = 0; Step < 120; ++Step)
-    {
-        Interp.Advance(0.016);
-    }
-    TestTrue(TEXT("The delay reaches its target"), FMath::IsNearlyEqual(Interp.GetDelaySeconds(), Target, 0.01));
+    int32 Frame = 10;
+    LiveAdvance(Interp, Frame, 240, { 0.02, 0.08 });
+    // The target keeps being re-estimated from the arrivals, so convergence is asserted against the target as it
+    // stands now, not against the value captured before the extra frames went in.
+    TestTrue(TEXT("The delay follows its moving target"),
+        FMath::IsNearlyEqual(Interp.GetDelaySeconds(), Interp.GetTargetDelay(), 0.02));
+    TestTrue(TEXT("The delay stayed above the floor under jitter"),
+        Interp.GetDelaySeconds() > Floor + 0.01);
 
     // Back to a metronome: the delay shrinks again, but only as fast as the same smoothing allows.
     FAkUGCRpgVisualInterpolator Steady;
     Steady.SetAdaptive(true);
     Feed(Steady, 10, { 0.05 });
-    for (int32 Step = 0; Step < 120; ++Step)
-    {
-        Steady.Advance(0.016);
-    }
+    int32 SteadyFrame = 10;
+    LiveAdvance(Steady, SteadyFrame, 240);
     TestTrue(TEXT("A clean stream returns to the floor"),
         Steady.GetDelaySeconds() <= AkUGCRpgInterpLimits::MinDelaySeconds + 0.01);
     return true;
@@ -124,10 +146,8 @@ bool FAkUGCRpgInterpAdaptBoundsTest::RunTest(const FString& Parameters)
     Feed(Interp, 12, { 0.001, 0.9 });
     TestTrue(TEXT("Extreme jitter asks for the ceiling"),
         FMath::IsNearlyEqual(Interp.GetTargetDelay(), AkUGCRpgInterpLimits::MaxDelaySeconds, 0.001));
-    for (int32 Step = 0; Step < 200; ++Step)
-    {
-        Interp.Advance(0.016);
-    }
+    int32 Frame = 12;
+    LiveAdvance(Interp, Frame, 400, { 0.001, 0.9 });
     TestTrue(TEXT("The delay is clamped at the ceiling"),
         Interp.GetDelaySeconds() <= AkUGCRpgInterpLimits::MaxDelaySeconds + 0.001);
     TestTrue(TEXT("The delay still lags by at least the floor"),

@@ -1495,12 +1495,13 @@ void UAkUGCRpgNetSubsystem::LobbyProbeTick(float DeltaTime)
         {
             bLobbyProbeInterpLogged = true;
             UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=guest interp=1 frames=%d linear=%d snapped=%d "
-                "teleport=%d lag=%.3f delay=%.3f jitter=%.3f target=%.3f adaptive=%d"),
+                "teleport=%d lag=%.3f delay=%.3f jitter=%.3f target=%.3f adaptive=%d state=%d gaps=%d stalls=%d"),
                 RpgSubsystem->GetInterpolatedFrames(), RpgSubsystem->GetInterpolatedSamples(),
                 RpgSubsystem->GetSnappedSamples(), RpgSubsystem->GetTeleportSamples(),
                 RpgSubsystem->GetInterpolationLag(), RpgSubsystem->GetInterpolationDelay(),
                 RpgSubsystem->GetInterpolationJitter(), RpgSubsystem->GetInterpolationTargetDelay(),
-                RpgSubsystem->IsInterpolationAdaptive() ? 1 : 0);
+                RpgSubsystem->IsInterpolationAdaptive() ? 1 : 0, RpgSubsystem->GetInterpolationState(),
+                RpgSubsystem->GetInterpolationGaps(), RpgSubsystem->GetInterpolationStalls());
         }
     }
 }

@@ -90,6 +90,13 @@ public:
     double GetInterpolationJitter() const { return Interpolator.GetArrivalJitter(); }
     double GetInterpolationTargetDelay() const { return Interpolator.GetTargetDelay(); }
     bool IsInterpolationAdaptive() const { return Interpolator.IsAdaptive(); }
+    /** Idle / Running / Gapped / Stalled, as an int for logs and probes. */
+    int32 GetInterpolationState() const { return static_cast<int32>(Interpolator.GetState()); }
+    /** Frames lost in transit since the room started (holes in the committed stream). */
+    int32 GetInterpolationGaps() const { return Interpolator.GetGapCount(); }
+    /** Times the stream went quiet long enough to freeze the picture. */
+    int32 GetInterpolationStalls() const { return Interpolator.GetStallCount(); }
+    double GetSecondsSinceFrame() const { return Interpolator.GetSecondsSinceArrival(); }
     /** Re-renders the current snapshot without advancing time; external clock drivers call this each tick. */
     void RefreshPresentation() { UpdateVisuals(); PlayPendingSounds(); }
     /** Trigger debugger switch: while on, every executed action is appended to the snapshot's DebugTrace. */

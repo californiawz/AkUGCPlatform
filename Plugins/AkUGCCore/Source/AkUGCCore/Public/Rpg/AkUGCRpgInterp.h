@@ -22,7 +22,28 @@ namespace AkUGCRpgInterpLimits
     inline constexpr double JitterSafety = 2.0;
     /** How fast the delay chases its target, in units of the full distance per second. */
     inline constexpr double DelayAdaptRate = 6.0;
+    /**
+     * A simulation-time jump larger than this between two committed frames means frames were lost: at the 50 ms
+     * cadence it is three frames. The unknown stretch is never smoothed over, because the path through it was never
+     * observed.
+     */
+    inline constexpr double GapSeconds = 0.15;
+    /** No frame for this long means the stream stopped, not that it wobbled: drawing freezes and says so. */
+    inline constexpr double StallSeconds = 0.5;
 }
+
+/** What the guest's visual pipeline is currently doing, in the words a bug report needs. */
+enum class EAkUGCRpgInterpState : uint8
+{
+    /** Fewer than two frames: nothing to interpolate between, draw the committed positions. */
+    Idle,
+    /** Two or more contiguous frames: smooth motion, lagging by the delay. */
+    Running,
+    /** The newest pair of frames has a hole in it; the unknown stretch is held, not invented. */
+    Gapped,
+    /** No frame has arrived for StallSeconds: the picture is frozen where it was. */
+    Stalled
+};
 
 /** Where one unit was in one committed frame. */
 struct AKUGCCORE_API FAkUGCRpgInterpSample
@@ -37,6 +58,11 @@ struct AKUGCCORE_API FAkUGCRpgInterpTrack
     int32 Frame = 0;
     double TimeSeconds = 0.0;
     TArray<FAkUGCRpgInterpSample> Units;
+    /**
+     * True when this frame is not the immediate successor of the one before it in simulation time: frames were lost
+     * in between. Set by the interpolator, never by the caller.
+     */
+    bool bGapBefore = false;
 };
 
 /** How a sample was produced, so a bug report can tell "smooth" from "snapped". */
@@ -113,6 +139,16 @@ public:
     int32 GetBufferedFrames() const { return Tracks.Num(); }
     /** True once two frames are known: below that there is nothing to interpolate between. */
     bool IsRunning() const { return Tracks.Num() >= 2; }
+    /** Idle / Running / Gapped / Stalled: what the picture is doing right now. */
+    EAkUGCRpgInterpState GetState() const;
+    /** How many times a simulation-time hole was detected since the last Reset. */
+    int32 GetGapCount() const { return GapCount; }
+    /** How many times the stream went quiet long enough to freeze. */
+    int32 GetStallCount() const { return StallCount; }
+    /** Wall-clock seconds since the last frame arrived. */
+    double GetSecondsSinceArrival() const { return SecondsSinceArrival; }
+    /** True while the newest pair of frames has a hole in it. */
+    bool IsNewestPairGapped() const;
     double GetRenderTime() const { return RenderTime; }
     /** Wall-clock seconds the render clock trails the newest committed frame by. */
     double GetLagSeconds() const;
@@ -140,6 +176,10 @@ private:
     double ArrivalJitter = 0.0;
     double TargetDelay = AkUGCRpgInterpLimits::DefaultDelaySeconds;
     bool bAdaptive = false;
+    /** Wall-clock seconds since the last arrival, accumulated by Advance. */
+    double SecondsSinceArrival = 0.0;
+    int32 GapCount = 0;
+    int32 StallCount = 0;
     mutable int32 SnappedSamples = 0;
     mutable int32 TeleportSamples = 0;
     mutable int32 LinearSamples = 0;

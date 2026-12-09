@@ -6,6 +6,9 @@ void FAkUGCRpgVisualInterpolator::Reset()
     Tracks.Reset();
     RenderTime = 0.0;
     LastArrivalWall = -1.0;
+    SecondsSinceArrival = 0.0;
+    GapCount = 0;
+    StallCount = 0;
     ArrivalDeltas.Reset();
     ArrivalJitter = 0.0;
     TargetDelay = DelaySeconds;
@@ -51,8 +54,22 @@ bool FAkUGCRpgVisualInterpolator::PushAt(const FAkUGCRpgInterpTrack& Track, doub
         }
         return false;
     }
+    // A hole in simulation time means frames were lost in transit. The stretched interval is recorded on the newer
+    // frame so nothing downstream can pretend to know the path through it.
+    bool bGapped = false;
+    if (Tracks.Num() > 0)
+    {
+        bGapped = Track.TimeSeconds - Tracks.Last().TimeSeconds > AkUGCRpgInterpLimits::GapSeconds;
+        if (bGapped)
+        {
+            ++GapCount;
+        }
+    }
     NoteArrival(ArrivalWallSeconds);
-    Tracks.Add(Track);
+    SecondsSinceArrival = 0.0;
+    FAkUGCRpgInterpTrack Stored = Track;
+    Stored.bGapBefore = bGapped;
+    Tracks.Add(Stored);
     while (Tracks.Num() > AkUGCRpgInterpLimits::MaxSamples)
     {
         Tracks.RemoveAt(0);
@@ -140,6 +157,19 @@ void FAkUGCRpgVisualInterpolator::Advance(double DeltaSeconds)
     {
         return;
     }
+    const double Step = FMath::Max(0.0, DeltaSeconds);
+    const bool bWasStalled = SecondsSinceArrival > AkUGCRpgInterpLimits::StallSeconds;
+    SecondsSinceArrival += Step;
+    if (SecondsSinceArrival > AkUGCRpgInterpLimits::StallSeconds)
+    {
+        if (!bWasStalled)
+        {
+            ++StallCount;
+        }
+        // The stream stopped. Freezing is the honest picture: moving the render clock would drag every unit through
+        // a stretch nobody described, and extrapolating would be pure invention.
+        return;
+    }
     AdaptDelay(DeltaSeconds);
     const FAkUGCRpgInterpTrack& Newest = Tracks.Last();
     // Never draw the future: the newest committed frame is the last thing that actually happened.
@@ -195,6 +225,16 @@ void FAkUGCRpgVisualInterpolator::Bracket(double InRenderTime, const FAkUGCRpgIn
         const FAkUGCRpgInterpTrack& B = Tracks[Index + 1];
         if (InRenderTime < B.TimeSeconds)
         {
+            if (B.bGapBefore)
+            {
+                // Frames were lost between A and B: the path through the hole was never observed, so the picture
+                // holds A until the render clock reaches B and then steps. Inventing the middle would draw units
+                // walking through walls at whatever speed the hole happened to be.
+                OutOlder = &A;
+                OutNewer = &A;
+                OutAlpha = 0.0;
+                return;
+            }
             OutOlder = &A;
             OutNewer = &B;
             const double Span = B.TimeSeconds - A.TimeSeconds;
@@ -257,4 +297,26 @@ EAkUGCRpgInterpMode FAkUGCRpgVisualInterpolator::SampleAt(FName UnitId, double I
     OutLocation = FMath::Lerp(PrevSample->Location, NextSample->Location, Alpha);
     ++LinearSamples;
     return EAkUGCRpgInterpMode::Linear;
+}
+
+bool FAkUGCRpgVisualInterpolator::IsNewestPairGapped() const
+{
+    return Tracks.Num() >= 2 && Tracks.Last().bGapBefore;
+}
+
+EAkUGCRpgInterpState FAkUGCRpgVisualInterpolator::GetState() const
+{
+    if (Tracks.Num() == 0)
+    {
+        return EAkUGCRpgInterpState::Idle;
+    }
+    if (SecondsSinceArrival > AkUGCRpgInterpLimits::StallSeconds)
+    {
+        return EAkUGCRpgInterpState::Stalled;
+    }
+    if (Tracks.Num() < 2)
+    {
+        return EAkUGCRpgInterpState::Idle;
+    }
+    return IsNewestPairGapped() ? EAkUGCRpgInterpState::Gapped : EAkUGCRpgInterpState::Running;
 }

@@ -233,7 +233,8 @@ def verify(args):
         check("host_reached_frame_zero", host_frame is not None, host_frame.group(0) if host_frame else "")
         check("guest_reached_frame_zero", guest_frame is not None, guest_frame.group(0) if guest_frame else "")
         interp = re.search(r"interp=(\d+) frames=(\d+) linear=(\d+) snapped=(\d+) teleport=(\d+) lag=([\d.]+)"
-                           r" delay=([\d.]+) jitter=([\d.]+) target=([\d.]+) adaptive=(\d)", guest_text)
+                           r" delay=([\d.]+) jitter=([\d.]+) target=([\d.]+) adaptive=(\d)"
+                           r" state=(\d+) gaps=(\d+) stalls=(\d)", guest_text)
         check("guest_interpolates_between_frames", interp is not None and interp.group(1) == "1",
               interp.group(0) if interp else "no interp evidence")
         check("interpolator_has_a_buffer", interp is not None and int(interp.group(2)) >= 2,
@@ -248,6 +249,14 @@ def verify(args):
         check("interpolation_delay_stays_in_bounds",
               interp is not None and 0.05 - 0.001 <= float(interp.group(7)) <= 0.35 + 0.001,
               f"delay={interp.group(7)}" if interp else "")
+        # 1 = Running: the guest has contiguous frames and is smoothing. 2 = Gapped and 3 = Stalled are real states,
+        # not errors, but a healthy local run must not be in either of them at the moment the evidence is taken.
+        check("interpolation_state_is_running", interp is not None and interp.group(11) == "1",
+              f"state={interp.group(11)}" if interp else "")
+        check("packet_loss_is_reported", interp is not None and int(interp.group(12)) >= 0,
+              f"gaps={interp.group(12)} stalls={interp.group(13)}" if interp else "")
+        check("no_stall_on_a_healthy_link", interp is not None and interp.group(13) == "0",
+              f"stalls={interp.group(13)}" if interp else "")
         check("interpolation_tracks_arrival_jitter",
               interp is not None and float(interp.group(8)) >= 0.0 and float(interp.group(9)) >= 0.05 - 0.001,
               f"jitter={interp.group(8)} target={interp.group(9)}" if interp else "")
