@@ -245,3 +245,13 @@
 - 验证：新增 `AkUGC.Core.Rpg.DebugTrace`（默认关闭、开/关结果一致、条目数==ExecutedActions、动作下标/类型/深度、watch 是执行前值、DescribeDebugStep 文案、清空后开关保留且规则状态不变）、`AkUGC.Core.Rpg.DebugTraceBounded`（100 次循环只留最新 64 条、尾条仍是循环体动作、观察变量仍在）与 `AkUGC.Editor.RpgCreator.DebugTraceRun`（轨迹非空、摘要含"调试运行完成"、文档 JSON/Revision/撤销栈不变、每步指向真实触发器、轨迹不超上限）。回归：Automation RunTests AkUGC 共 211 项全部通过（0 失败）；Tools/Tests/verify_rpg_boundary.py 通过。
 - 已知限制：只有"记录 + 回看"，没有真正的断点、暂停运行与单步推进（要暂停就得让运行时被外部逐动作驱动，届时 `Dispatch/AdvanceTime` 需要可挂起）；轨迹只保留最近 64 步，长时间的 PIE 会话会丢掉开头；观察变量上限 16 个，变量多的文档只能看到前若干项；数组只显示第 0 格（与 `{数组变量}` 占位符一致）；作者面板的调试运行固定用内置示例场景，不能选自己的场景；叠加层与页签只做过自动化验证，没有逐控件人手点测。
 - 仍未实现（对照 War3 编辑器）：地图可视化拖放与区域画布、玩家槽位与阵营、音效层、自定义 UI 布局框架、多人同步与地图打包分发。
+
+## 第十八轮：地图调色板拖放、点选与视野适配
+
+- 目标：把"地图可视化"从"能拖已经存在的方块"补成 War3 地图编辑器里那套基本手感 —— 左侧单位调色板拖到地图上就落一个新单位实例，点一下能选中、Delete 能删、F 能一屏看全地图，光标位置以厘米读出。上一轮的画布只能移动/缩放已有元素，新增元素要靠右侧列表按钮，落点永远是原点。
+- 作者侧单一事务：新增 `UAkUGCRpgCreatorSubsystem::PlaceElement(Kind, TemplateId, WorldLocation, OutId, Error)`。它把"创建"和"定位"合成一次 `ApplyDocument`，所以一次拖放 = 一个撤销步（旧路径要两步：新增，再拖/改坐标）。落点按 50cm 网格吸附，吸附写在子系统而不是只在控件里，这样拖放、键盘放置和脚本调用得到同一套网格。支持两种元素：`Entity`（`TemplateId` 指定单位定义，None 时取第一个定义）与 `Region`（固定 6m 见方、半尺寸 300×300×100，落地后可拖黄角改大小）；其它种类返回"画布只接受单位实例与区域"。
+- 调色板：新增 `SAkUGCRpgMapPalette`（及其行控件 `SAkUGCRpgMapPaletteRow`），位于"世界与变量"页签画布左侧 190px。行按文档里的单位定义生成（"单位 · <显示名>"）外加一行"区域 · 6m 方框"；按住拖动会 `BeginDragDrop(FAkUGCRpgMapDragOp)`，按下即松开则放到原点（`PlaceAtOrigin`），两者都走同一个 `PlaceElement`，状态行显示结果。拖放载荷 `FAkUGCRpgMapDragOp` 只带 `Kind/TemplateId/Label` 三个字段，不持有文档或控件指针，所以可被回放与测试直接断言。
+- 画布：`SAkUGCRpgMapCanvas` 新增 `OnDragOver/OnDragLeave/OnDrop` —— 悬停时在 50cm 网格格心画一个白色放置幽灵（12px 方块 + 十字 + 厘米坐标），松手按该点提交并自动选中新元素；新增 `SelectedId/bSelectedRegion` 选中态（被选中元素用 3px 亮黄描边、标签前缀 `▶`），左键点空处清选中但保留键盘焦点，`Delete/Backspace` 删除选中元素（一次撤销），`F` 调 `FitView` 按所有单位实例与区域的包围盒适配中心与缩放，`Esc` 取消选择；状态行改为三段（操作提示 / 选中项 + 光标厘米坐标 / 上一次结果或错误）。光标坐标只在跨过 5cm 档位时重绘，避免每次移动都整块重画。`Tick` 在 Revision 变化后校验选中 id 是否仍存在，撤销/重载不会留下悬空选中。
+- 测试：新增 `AkUGC.Editor.RpgCreator.MapPlacement`，覆盖拖放单位实例（模板写入 UnitId、(127,-333) → (150,-350) 网格吸附）、一次撤销回到逐字节相同的文档、区域拖放的默认半尺寸与吸附、未知单位模板被拒且不报 id、变量等不可拖放种类被拒且文档数量不变、文档仍通过 `Validate`，以及 `FAkUGCRpgMapDragOp` 载荷字段。回归：Build.bat `Result: Succeeded`；Automation RunTests AkUGC 212 项全部通过（0 失败）；Tools/Tests/verify_rpg_boundary.py 通过。
+- 已知限制：只有矩形区域，没有圆形/多边形区域，也没有多选与框选；调色板只列单位定义与"区域"两族，不能拖技能、物品、装饰物或地形补丁（这些仍走右侧列表按钮）；拖动过程没有"非法落点"提示（区域重叠、越界都允许落地）；幽灵与选中描边只按 2D 平面绘制，Z 高度靠右侧数字框；`FitView` 只按包围盒算，不避开左侧调色板遮挡区；拖放与键盘交互只做过自动化验证与编译验证，没有在编辑器里逐手势人手点测。
+- 仍未实现（对照 War3 编辑器）：玩家槽位与阵营、音效层、自定义 UI 布局框架、多人同步与地图打包分发。

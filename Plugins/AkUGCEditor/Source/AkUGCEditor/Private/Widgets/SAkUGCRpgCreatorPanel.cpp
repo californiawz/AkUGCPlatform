@@ -12,6 +12,7 @@
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SWidgetSwitcher.h"
 #include "Widgets/SAkUGCRpgMapCanvas.h"
+#include "Widgets/SAkUGCRpgMapPalette.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/Text/STextBlock.h"
@@ -433,7 +434,11 @@ void SAkUGCRpgCreatorPanel::BuildUnits()
 void SAkUGCRpgCreatorPanel::BuildWorld()
 {
     using namespace AkUGCRpgPanelPrivate;WorldBox->ClearChildren();const auto D=Subsystem->GetDocument();
-    WorldBox->AddSlot().AutoHeight()[SNew(SBox).HeightOverride(380)[SNew(SAkUGCRpgMapCanvas,Subsystem.Get())]];
+    // Palette beside the canvas: drag a template onto the map (single undo step) or click to place at the origin.
+    WorldBox->AddSlot().AutoHeight()[SNew(SBox).HeightOverride(380)
+        [SNew(SHorizontalBox)
+            +SHorizontalBox::Slot().AutoWidth().Padding(0,0,4,0)[SNew(SBox).WidthOverride(190)[SNew(SAkUGCRpgMapPalette,Subsystem.Get())]]
+            +SHorizontalBox::Slot().FillWidth(1.0f)[SNew(SAkUGCRpgMapCanvas,Subsystem.Get())]]];
     WorldBox->AddSlot().AutoHeight()[AddButton(EAkUGCRpgAuthorElement::Entity,TEXT("新增单位实例"))];
     for(const auto& E:D.Entities)
     {

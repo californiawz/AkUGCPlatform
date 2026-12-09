@@ -4,6 +4,7 @@
 #include "Rpg/AkUGCRpgRuntime.h"
 #include "Misc/Paths.h"
 #include "Widgets/SAkUGCRpgMapCanvas.h"
+#include "Widgets/SAkUGCRpgMapPalette.h"
 #include "InputCoreTypes.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -413,6 +414,56 @@ bool FAkUGCRpgAuthorDebugRunTest::RunTest(const FString& Parameters)
     {return C->GetDocument().Triggers.ContainsByPredicate([&Step](const FAkUGCRpgTriggerDefinition& T){return T.Id==Step.TriggerId;});}));
     TestTrue(TEXT("Steps carry watched values"),Trace.ContainsByPredicate([](const FAkUGCRpgDebugStep& Step){return Step.Watch.Num()>0;}));
     TestTrue(TEXT("Steps are capped for the panel"),Trace.Num()<=AkUGCRpgLimits::MaxDebugTraceSteps);
+    C->NewExample(E);return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgMapPlacementTest,"AkUGC.Editor.RpgCreator.MapPlacement",EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgMapPlacementTest::RunTest(const FString& Parameters)
+{
+    auto* C=GEditor?GEditor->GetEditorSubsystem<UAkUGCRpgCreatorSubsystem>():nullptr;
+    if(!TestNotNull(TEXT("Creator"),C)){return false;}
+    FString E;if(!C->NewExample(E)){AddError(E);return false;}
+    const auto Doc=C->GetDocument();
+    if(!TestTrue(TEXT("Example has a unit type to place"),Doc.Units.Num()>0)){return false;}
+    const FName Template=Doc.Units[0].Id;
+    const int32 Entities=Doc.Entities.Num(),Regions=Doc.Regions.Num();
+    const FString Before=C->ExportDocumentJson();
+
+    // A drop is one author action: create and position land in a single undo step, snapped to the 50cm grid.
+    FName Dropped;
+    TestTrue(TEXT("Drop a unit onto the map"),C->PlaceElement(EAkUGCRpgAuthorElement::Entity,Template,FVector(127,-333,0),Dropped,E));
+    TestFalse(TEXT("Drop minted an id"),Dropped.IsNone());
+    TestEqual(TEXT("One entity was added"),C->GetDocument().Entities.Num(),Entities+1);
+    const FAkUGCRpgEntityDefinition* Placed=C->GetDocument().Entities.FindByPredicate([&Dropped](const auto& V){return V.Id==Dropped;});
+    if(!TestNotNull(TEXT("Placed entity exists"),Placed)){return false;}
+    TestEqual(TEXT("Template drives the unit type"),Placed->UnitId,Template);
+    TestEqual(TEXT("Drop X snaps to the grid"),Placed->Location.X,150.0);
+    TestEqual(TEXT("Drop Y snaps to the grid"),Placed->Location.Y,-350.0);
+    TestTrue(TEXT("One undo reverts the whole drop"),C->Undo());
+    TestEqual(TEXT("Undo removed the entity"),C->GetDocument().Entities.Num(),Entities);
+    TestEqual(TEXT("Undo restored the exact document"),C->ExportDocumentJson(),Before);
+
+    // A region drop gets a usable 6m footprint and the same grid snap, so it is immediately draggable.
+    FName Zone;
+    TestTrue(TEXT("Drop a region"),C->PlaceElement(EAkUGCRpgAuthorElement::Region,NAME_None,FVector(-99,41,0),Zone,E));
+    TestEqual(TEXT("One region was added"),C->GetDocument().Regions.Num(),Regions+1);
+    const FAkUGCRpgRegionDefinition* Region=C->GetDocument().Regions.FindByPredicate([&Zone](const auto& V){return V.Id==Zone;});
+    if(!TestNotNull(TEXT("Placed region exists"),Region)){return false;}
+    TestEqual(TEXT("Region default half extent"),Region->Extent.X,300.0);
+    TestEqual(TEXT("Region center snaps to the grid"),Region->Center.X,-100.0);
+    TestTrue(TEXT("Placed document still validates"),FAkUGCRpgDocumentCodec::Validate(C->GetDocument(),&E));
+
+    // Rejections: unknown template, and element kinds that have no place on a map.
+    FName Rejected;
+    TestFalse(TEXT("Unknown unit template is rejected"),C->PlaceElement(EAkUGCRpgAuthorElement::Entity,TEXT("no_such_unit"),FVector::ZeroVector,Rejected,E));
+    TestFalse(TEXT("Id is not reported for a rejected drop"),!Rejected.IsNone());
+    TestFalse(TEXT("Variables are not droppable"),C->PlaceElement(EAkUGCRpgAuthorElement::Variable,NAME_None,FVector::ZeroVector,Rejected,E));
+    TestEqual(TEXT("Rejected drops leave entities alone"),C->GetDocument().Entities.Num(),Entities);
+    TestEqual(TEXT("Rejected drops leave regions alone"),C->GetDocument().Regions.Num(),Regions+1);
+
+    // The palette payload is plain data, so a drop can be replayed without a live widget.
+    const TSharedRef<FAkUGCRpgMapDragOp> Op=FAkUGCRpgMapDragOp::New(EAkUGCRpgAuthorElement::Entity,Template,TEXT("单位"));
+    TestTrue(TEXT("Payload keeps the kind"),Op->Kind==EAkUGCRpgAuthorElement::Entity);
+    TestEqual(TEXT("Payload keeps the template"),Op->TemplateId,Template);
     C->NewExample(E);return true;
 }
 #endif

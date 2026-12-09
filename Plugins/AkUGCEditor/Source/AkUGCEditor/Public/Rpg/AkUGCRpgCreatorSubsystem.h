@@ -78,6 +78,12 @@ public:
     bool SetEntityLocation(FName Id,const FVector& Location,FString& Error);
     UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
     bool SetRegionBounds(FName Id,const FVector& Center,const FVector& Extent,FString& Error);
+    /** Creates a unit instance or a region already positioned at WorldLocation, snapped to the 50cm map grid.
+     * TemplateId selects the unit definition for an entity and is ignored for a region. Create and position are
+     * one undo step, because a drop is one author action, not two.
+     */
+    UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
+    bool PlaceElement(EAkUGCRpgAuthorElement Kind,FName TemplateId,const FVector& WorldLocation,FName& OutId,FString& Error);
     bool ApplyDocument(const FAkUGCRpgDocument& Candidate,FString& Error);
     const FAkUGCRpgDocument& GetDocument() const {return Document;}
     bool CanUndo() const {return !UndoHistory.IsEmpty();}

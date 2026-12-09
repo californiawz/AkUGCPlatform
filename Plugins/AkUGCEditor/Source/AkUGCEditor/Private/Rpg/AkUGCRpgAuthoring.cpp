@@ -444,6 +444,30 @@ bool UAkUGCRpgCreatorSubsystem::SetRegionBounds(FName Id,const FVector& Center,c
     R->Center=Center;R->Extent=Extent;return ApplyDocument(D,Error);
 }
 
+bool UAkUGCRpgCreatorSubsystem::PlaceElement(EAkUGCRpgAuthorElement Kind,FName TemplateId,const FVector& WorldLocation,FName& OutId,FString& Error)
+{
+    using namespace AkUGCRpgAuthoringPrivate;
+    if(!bOpen){return Fail(Error,TEXT("请先创建或加载项目。"));}
+    // The canvas hands us centimetres; snapping here (not only in the widget) keeps drag, keyboard and scripted
+    // placement on the same grid, so a dropped unit never lands on a half-cell.
+    const FVector Snapped(FMath::GridSnap(WorldLocation.X,50.0),FMath::GridSnap(WorldLocation.Y,50.0),WorldLocation.Z);
+    auto D=Document;FName Id;
+    switch(Kind)
+    {
+    case EAkUGCRpgAuthorElement::Entity:{
+        if(D.Units.IsEmpty()){return Fail(Error,TEXT("请先创建单位定义，再把单位实例拖到地图上。"));}
+        const FName UnitId=TemplateId.IsNone()?D.Units[0].Id:TemplateId;
+        if(!D.Units.ContainsByPredicate([UnitId](const auto& U){return U.Id==UnitId;})){return Fail(Error,TEXT("拖放来源的单位定义不存在。"));}
+        FAkUGCRpgEntityDefinition E;Id=NewId(D,TEXT("entity"));E.Id=Id;E.UnitId=UnitId;E.Location=Snapped;D.Entities.Add(E);break;}
+    case EAkUGCRpgAuthorElement::Region:{
+        FAkUGCRpgRegionDefinition E;Id=NewId(D,TEXT("region"));E.Id=Id;E.Center=Snapped;
+        // A dropped region is a 6m square until the author drags the yellow corner handle.
+        E.Extent=FVector(300,300,100);D.Regions.Add(E);break;}
+    default:return Fail(Error,TEXT("画布只接受单位实例与区域；其它元素请在列表里新增。"));
+    }
+    if(!ApplyDocument(D,Error)){return false;}OutId=Id;return true;
+}
+
 bool UAkUGCRpgCreatorSubsystem::SetActionType(FName Id,int32 Index,EAkUGCRpgActionType Type,FString& Error)
 {
     auto D=Document;auto* T=D.Triggers.FindByPredicate([Id](const auto& V){return V.Id==Id;});
