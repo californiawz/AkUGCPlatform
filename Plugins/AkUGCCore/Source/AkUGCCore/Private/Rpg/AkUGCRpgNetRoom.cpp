@@ -291,6 +291,54 @@ bool FAkUGCRpgRoomRelay::Join(int32 ConnectionId, FAkUGCRpgRoomSlot& OutSlot, FS
     return false;
 }
 
+bool FAkUGCRpgRoomRelay::Reconnect(int32 ConnectionId, FName Player, FAkUGCRpgRoomSlot& OutSlot, FString* Error)
+{
+    if (!bConfigured)
+    {
+        Fail(Error, TEXT("room is not configured"));
+        return false;
+    }
+    if (bClosed)
+    {
+        Fail(Error, TEXT("room is closed"));
+        return false;
+    }
+    if (ConnectionId == INDEX_NONE)
+    {
+        Fail(Error, TEXT("connection id is invalid"));
+        return false;
+    }
+    const int32 Slot = Players.IndexOfByKey(Player);
+    if (Slot == INDEX_NONE)
+    {
+        Fail(Error, FString::Printf(TEXT("'%s' is not a seat in this room"), *Player.ToString()));
+        return false;
+    }
+    const FPeer* Existing = FindPeer(Player);
+    if (Existing && !Existing->bDropped)
+    {
+        Fail(Error, FString::Printf(TEXT("'%s' is still connected as connection %d"), *Player.ToString(),
+            Existing->ConnectionId));
+        return false;
+    }
+    if (FindPeer(ConnectionId))
+    {
+        Fail(Error, FString::Printf(TEXT("connection %d already joined"), ConnectionId));
+        return false;
+    }
+    // The seat is reclaimed, not reassigned: same slot index, same units, clean lag state.
+    Peers.RemoveAll([Player](const FPeer& Candidate) { return Candidate.Player == Player; });
+    FPeer Peer;
+    Peer.ConnectionId = ConnectionId;
+    Peer.Player = Player;
+    Peers.Add(Peer);
+    OutSlot.Slot = Slot;
+    OutSlot.Player = Player;
+    AddEvent(EAkUGCRpgRoomEventType::PeerReconnected, ConnectionId, Player, INDEX_NONE,
+        FString::Printf(TEXT("connection %d reclaimed slot %d"), ConnectionId, Slot));
+    return true;
+}
+
 bool FAkUGCRpgRoomRelay::Leave(int32 ConnectionId, FString* Error)
 {
     if (!bConfigured)
@@ -619,6 +667,27 @@ void FAkUGCRpgRoomClient::Fail(FString* Error, const FString& Message) const
     {
         *Error = Message;
     }
+}
+
+bool FAkUGCRpgRoomClient::VerifyMapHash(const FString& HostMapHash, FString* Error) const
+{
+    if (HostMapHash.IsEmpty())
+    {
+        Fail(Error, TEXT("host did not send a map hash"));
+        return false;
+    }
+    if (LocalMapHash.IsEmpty())
+    {
+        Fail(Error, TEXT("local map hash is unknown; cannot verify the host's map"));
+        return false;
+    }
+    if (!HostMapHash.Equals(LocalMapHash, ESearchCase::IgnoreCase))
+    {
+        Fail(Error, FString::Printf(TEXT("map hash mismatch: host %s, local %s"),
+            *HostMapHash, *LocalMapHash));
+        return false;
+    }
+    return true;
 }
 
 bool FAkUGCRpgRoomClient::HasPendingGap() const

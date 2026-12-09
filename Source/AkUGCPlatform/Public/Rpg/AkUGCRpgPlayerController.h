@@ -41,18 +41,23 @@ public:
     void RpgNet(const FString& Mode);
 
     // --- Lockstep transport. The protocol itself lives in AkUGCCore; these calls only carry it over the wire.
-    /** Guest -> host: take a seat in the room. */
+    /**
+     * Guest -> host: take a seat in the room. RequestedSlot names the seat this client wants back after a drop;
+     * empty means "any free seat". The host reclaims a released seat instead of seating the guest elsewhere,
+     * because a player's inventory and hero live on the slot the relay gave up.
+     */
     UFUNCTION(Server, Reliable)
-    void ServerRpgJoin();
+    void ServerRpgJoin(const FString& RequestedSlot);
     /** Guest -> host: the intent this guest stamped for a given frame. */
     UFUNCTION(Server, Reliable)
     void ServerRpgCommand(const FString& CommandJson);
     /** Guest -> host: the state hash of a frame it just applied, so the host can catch a divergence. */
     UFUNCTION(Server, Reliable)
     void ServerRpgHash(int32 Frame, const FString& Hash);
-    /** Host -> guest: your seat, and the map document everyone must replay. */
+    /** Host -> guest: your seat, the map document everyone must replay, and the hash it must produce. */
     UFUNCTION(Client, Reliable)
-    void ClientRpgJoined(int32 Slot, const FString& PlayerId, const FString& DocumentJson);
+    void ClientRpgJoined(int32 Slot, const FString& PlayerId, const FString& DocumentJson,
+        const FString& MapHash);
     /** Host -> guest: a committed frame with one command per slot. */
     UFUNCTION(Client, Reliable)
     void ClientRpgFrame(const FString& FrameJson);
@@ -70,6 +75,8 @@ private:
     void UseSlot5() { RpgUseItem(5); }
     void UseSlot6() { RpgUseItem(6); }
     FName UnitUnderCursor() const;
+    /** -RpgPlayer=player_2 asks the host for that authored seat; empty means any free one. */
+    static FString RequestedSlotName();
     /** Ability id behind a quick-cast slot, resolved off the authored document so every peer agrees. */
     FName AbilityForSlot(int32 Slot) const;
     /** The room, but only while it is actually running: standalone play keeps calling the runtime directly. */

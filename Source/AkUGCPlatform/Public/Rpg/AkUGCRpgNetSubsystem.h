@@ -4,6 +4,7 @@
 #include "Subsystems/WorldSubsystem.h"
 #include "Rpg/AkUGCRpgNet.h"
 #include "Rpg/AkUGCRpgNetRoom.h"
+#include "Rpg/AkUGCRpgReplay.h"
 #include "AkUGCRpgNetSubsystem.generated.h"
 
 class AAkUGCRpgPlayerController;
@@ -46,8 +47,12 @@ public:
 
     UFUNCTION(BlueprintCallable, Category = "UGC|RPG|Net")
     bool StartHost(FString& Error);
+    /**
+     * Joins as one authored slot. The two hashes are the map consistency gate: an empty host hash means "the
+     * host did not tell us what it runs", which is not verified here (standalone local start).
+     */
     UFUNCTION(BlueprintCallable, Category = "UGC|RPG|Net")
-    bool StartGuest(FName PlayerId, FString& Error);
+    bool StartGuest(FName PlayerId, const FString& LocalMapHash, const FString& HostMapHash, FString& Error);
     void StopRoom(const FString& Reason);
 
     UFUNCTION(BlueprintPure, Category = "UGC|RPG|Net")
@@ -61,19 +66,28 @@ public:
     /** Authored slot this machine drives; None until the room assigned a seat. */
     UFUNCTION(BlueprintPure, Category = "UGC|RPG|Net")
     FName GetLocalPlayerSlot() const { return LocalPlayer; }
+    /** Canonical document hash of the map this machine plays; the value peers compare before frame 0. */
+    UFUNCTION(BlueprintPure, Category = "UGC|RPG|Net")
+    FString GetMapHash() const { return MapHash; }
+    /** Where the last finished match was archived, empty when nothing has been written yet. */
+    UFUNCTION(BlueprintPure, Category = "UGC|RPG|Net")
+    FString GetLastReplayPath() const { return LastReplayPath; }
+    UFUNCTION(BlueprintPure, Category = "UGC|RPG|Net")
+    int32 GetRecordedFrames() const { return Recorder.GetFrameCount(); }
 
     /** Local player intent for the next frame the room will run; false leaves standalone handling in charge. */
     bool SubmitLocalInput(EAkUGCRpgNetCommandType Type, FName Actor, FName Key, FName Target,
         const FVector& Location, int32 SlotInInventory);
 
     // --- server side, driven by AAkUGCRpgPlayerController's Server RPCs.
-    bool HostAccept(AAkUGCRpgPlayerController* PC);
+    /** RequestedSlot names the seat the guest asks for; a seat the relay already gave up is reclaimed. */
+    bool HostAccept(AAkUGCRpgPlayerController* PC, const FString& RequestedSlot = FString());
     void HostDrop(AAkUGCRpgPlayerController* PC);
     bool HostSubmit(AAkUGCRpgPlayerController* PC, const FString& CommandJson);
     bool HostReportHash(AAkUGCRpgPlayerController* PC, int32 Frame, const FString& Hash);
 
     // --- client side, driven by the Client RPCs.
-    void GuestJoined(int32 Slot, FName PlayerId, const FString& DocumentJson);
+    void GuestJoined(int32 Slot, FName PlayerId, const FString& DocumentJson, const FString& HostMapHash);
     void GuestReceiveFrame(const FString& FrameJson);
     void GuestDesync(const FString& Detail);
     void GuestClosed(const FString& Reason);
@@ -96,9 +110,16 @@ private:
     bool SendGuestCommand(const FAkUGCRpgNetCommand& Command);
     void DrainEvents();
     void NoteStatus(const FString& InStatus);
+    /** Archives the recorded command log; a match that never released a frame writes nothing. */
+    void FinishRecording(const FString& Reason);
+    bool ComputeMapHash(const FString& DocumentJson, FString& OutHash) const;
 
     FAkUGCRpgRoomRelay Relay;
     FAkUGCRpgRoomClient Client;
+    /** Host-side command log of the running match; archived when the room stops. */
+    FAkUGCRpgReplayRecorder Recorder;
+    FString MapHash;
+    FString LastReplayPath;
     TMap<TWeakObjectPtr<AAkUGCRpgPlayerController>, int32> ConnectionIds;
     /** Latest intent that has not been stamped into a frame yet; consumed exactly once. */
     FAkUGCRpgNetCommand PendingInput;

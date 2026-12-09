@@ -2,10 +2,12 @@
 #include "Rpg/AkUGCRpgPlayerController.h"
 #include "Rpg/AkUGCRpgDocument.h"
 #include "Rpg/AkUGCRpgRuntime.h"
+#include "Rpg/AkUGCRpgPackage.h"
 #include "Rpg/AkUGCRpgWorldSubsystem.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 #include "Misc/CommandLine.h"
+#include "Misc/DateTime.h"
 #include "Misc/Parse.h"
 #include "Stats/Stats.h"
 
@@ -19,6 +21,8 @@ namespace AkUGCRpgNetRecipe
     inline constexpr int32 GuestLeadFrames = 2;
     /** Relay tick is drained at most this many times per engine tick, matching the core catch-up cap. */
     inline constexpr int32 MaxDrainPerTick = AkUGCRpgNetRoomLimits::MaxFramesPerTick;
+    /** Archive file name pattern; the timestamp keeps every finished match instead of overwriting the last one. */
+    inline constexpr const TCHAR* ReplayFilePrefix = TEXT("Match_");
 }
 
 EAkUGCRpgRoomRole UAkUGCRpgNetSubsystem::RequestedRole()
@@ -51,6 +55,7 @@ const TCHAR* UAkUGCRpgNetSubsystem::RoleName(EAkUGCRpgRoomRole InRole)
 
 void UAkUGCRpgNetSubsystem::Deinitialize()
 {
+    FinishRecording(TEXT("shutdown"));
     Relay.CloseRoom();
     Super::Deinitialize();
 }
@@ -134,13 +139,36 @@ bool UAkUGCRpgNetSubsystem::StartHost(FString& Error)
     }
     LocalPlayer = Slot.Player;
     Role = EAkUGCRpgRoomRole::Host;
+    // The map hash peers compare is the canonical document hash, the same value a map package publishes, so a
+    // guest can never be a different build of the same map without everyone noticing before frame 0.
+    MapHash = FString();
+    {
+        FString DocumentJson;
+        FString HashError;
+        if (FAkUGCRpgDocumentCodec::ToJson(RpgSubsystem->GetDocument(), DocumentJson, &HashError))
+        {
+            MapHash = FAkUGCRpgPackageCodec::ComputeContentHash(DocumentJson, &HashError);
+        }
+        if (MapHash.IsEmpty())
+        {
+            NoteStatus(FString::Printf(TEXT("map hash unavailable: %s"), *HashError));
+        }
+    }
+    // Recording must never be able to stop a match, so a refusal is a warning and the room runs on.
+    FString RecordError;
+    if (!Recorder.Begin(Players, MapHash, AkUGCRpgNetRecipe::FrameMilliseconds, &RecordError))
+    {
+        UE_LOG(LogTemp, Warning, TEXT("[AkUGCRpgNet] recording disabled: %s"), *RecordError);
+        Recorder.Reset();
+    }
     RpgSubsystem->SetExternalClock(true);
     NoteStatus(FString::Printf(TEXT("hosting '%s' as '%s' for %d slots"),
         *RpgSubsystem->GetDocument().DisplayName, *LocalPlayer.ToString(), Players.Num()));
     return true;
 }
 
-bool UAkUGCRpgNetSubsystem::StartGuest(FName PlayerId, FString& Error)
+bool UAkUGCRpgNetSubsystem::StartGuest(FName PlayerId, const FString& LocalMapHash, const FString& HostMapHash,
+    FString& Error)
 {
     auto* RpgSubsystem = Rpg();
     if (!RpgSubsystem)
@@ -155,6 +183,15 @@ bool UAkUGCRpgNetSubsystem::StartGuest(FName PlayerId, FString& Error)
     }
     if (!Client.Configure(Players, PlayerId, AkUGCRpgNetRecipe::FrameMilliseconds, &Error))
     {
+        return false;
+    }
+    // Map consistency, before a single frame: war3 refuses to start when the peers' maps differ, because the same
+    // command list applied to different worlds desyncs on frame 0 and looks like a network bug.
+    MapHash = LocalMapHash.IsEmpty() ? HostMapHash : LocalMapHash;
+    Client.SetMapHash(MapHash);
+    if (!HostMapHash.IsEmpty() && !Client.VerifyMapHash(HostMapHash, &Error))
+    {
+        Client = FAkUGCRpgRoomClient();
         return false;
     }
     LocalPlayer = PlayerId;
@@ -173,6 +210,7 @@ void UAkUGCRpgNetSubsystem::StopRoom(const FString& Reason)
         return;
     }
     NoteStatus(FString::Printf(TEXT("stopped: %s"), *Reason));
+    FinishRecording(Reason);
     Role = EAkUGCRpgRoomRole::None;
     bHasPendingInput = false;
     Client = FAkUGCRpgRoomClient();
@@ -313,6 +351,16 @@ void UAkUGCRpgNetSubsystem::HostTick(float DeltaTime)
         {
             BroadcastFrame(Frame);
         }
+        if (Recorder.IsRecording())
+        {
+            FString RecordError;
+            if (!Recorder.AppendAll(Released, &RecordError))
+            {
+                // A recorder that lost the log must not silently produce a replay of a different match.
+                UE_LOG(LogTemp, Warning, TEXT("[AkUGCRpgNet] recording stopped: %s"), *RecordError);
+                Recorder.Reset();
+            }
+        }
         RpgSubsystem->RefreshPresentation();
         HostFlushInput();
     }
@@ -395,7 +443,7 @@ FName UAkUGCRpgNetSubsystem::PlayerFor(AAkUGCRpgPlayerController* PC) const
     return Found ? Relay.GetPlayerForConnection(*Found) : NAME_None;
 }
 
-bool UAkUGCRpgNetSubsystem::HostAccept(AAkUGCRpgPlayerController* PC)
+bool UAkUGCRpgNetSubsystem::HostAccept(AAkUGCRpgPlayerController* PC, const FString& RequestedSlot)
 {
     if (Role != EAkUGCRpgRoomRole::Host || !PC)
     {
@@ -409,7 +457,12 @@ bool UAkUGCRpgNetSubsystem::HostAccept(AAkUGCRpgPlayerController* PC)
     }
     FAkUGCRpgRoomSlot Slot;
     FString Error;
-    if (!Relay.Join(ConnectionId, Slot, &Error))
+    // A guest that names its seat is either a stranger asking for an occupied slot or a player coming back after
+    // the lag guard gave up on them. The relay decides which; both cases end up in the same seat map.
+    const FName Requested = RequestedSlot.IsEmpty() ? NAME_None : FName(*RequestedSlot);
+    const bool bReclaim = !Requested.IsNone() && Relay.FindConnection(Requested) != INDEX_NONE;
+    if (bReclaim ? !Relay.Reconnect(ConnectionId, Requested, Slot, &Error)
+        : !Relay.Join(ConnectionId, Slot, &Error))
     {
         NoteStatus(FString::Printf(TEXT("join refused: %s"), *Error));
         PC->ClientRpgClosed(Error);
@@ -422,7 +475,7 @@ bool UAkUGCRpgNetSubsystem::HostAccept(AAkUGCRpgPlayerController* PC)
     {
         FAkUGCRpgDocumentCodec::ToJson(RpgSubsystem->GetDocument(), DocumentJson, &Error);
     }
-    PC->ClientRpgJoined(Slot.Slot, Slot.Player.ToString(), DocumentJson);
+    PC->ClientRpgJoined(Slot.Slot, Slot.Player.ToString(), DocumentJson, MapHash);
     NoteStatus(FString::Printf(TEXT("'%s' joined on connection %d slot %d"),
         *Slot.Player.ToString(), ConnectionId, Slot.Slot));
     DrainEvents();
@@ -490,7 +543,8 @@ bool UAkUGCRpgNetSubsystem::HostReportHash(AAkUGCRpgPlayerController* PC, int32 
     return true;
 }
 
-void UAkUGCRpgNetSubsystem::GuestJoined(int32 Slot, FName PlayerId, const FString& DocumentJson)
+void UAkUGCRpgNetSubsystem::GuestJoined(int32 Slot, FName PlayerId, const FString& DocumentJson,
+    const FString& HostMapHash)
 {
     auto* RpgSubsystem = Rpg();
     if (!RpgSubsystem)
@@ -505,7 +559,14 @@ void UAkUGCRpgNetSubsystem::GuestJoined(int32 Slot, FName PlayerId, const FStrin
         NoteStatus(FString::Printf(TEXT("join refused by the local document: %s"), *Error));
         return;
     }
-    if (!StartGuest(PlayerId, Error))
+    // Hash the document this machine just loaded, not the one it had before: the comparison has to be about the
+    // world that will actually be simulated here.
+    FString LocalMapHash;
+    if (!DocumentJson.IsEmpty())
+    {
+        ComputeMapHash(DocumentJson, LocalMapHash);
+    }
+    if (!StartGuest(PlayerId, LocalMapHash, HostMapHash, Error))
     {
         NoteStatus(FString::Printf(TEXT("cannot start guest: %s"), *Error));
         return;
@@ -569,6 +630,64 @@ void UAkUGCRpgNetSubsystem::BroadcastClosed(const FString& Reason)
     }
 }
 
+bool UAkUGCRpgNetSubsystem::ComputeMapHash(const FString& DocumentJson, FString& OutHash) const
+{
+    OutHash.Reset();
+    FString Error;
+    FAkUGCRpgDocument Parsed;
+    if (!FAkUGCRpgDocumentCodec::FromJson(DocumentJson, Parsed, &Error))
+    {
+        UE_LOG(LogTemp, Warning, TEXT("[AkUGCRpgNet] map hash skipped: %s"), *Error);
+        return false;
+    }
+    FString Canonical;
+    if (!FAkUGCRpgDocumentCodec::ToJson(Parsed, Canonical, &Error))
+    {
+        UE_LOG(LogTemp, Warning, TEXT("[AkUGCRpgNet] map hash skipped: %s"), *Error);
+        return false;
+    }
+    OutHash = FAkUGCRpgPackageCodec::ComputeContentHash(Canonical, &Error);
+    if (OutHash.IsEmpty())
+    {
+        UE_LOG(LogTemp, Warning, TEXT("[AkUGCRpgNet] map hash skipped: %s"), *Error);
+        return false;
+    }
+    return true;
+}
+
+void UAkUGCRpgNetSubsystem::FinishRecording(const FString& Reason)
+{
+    if (!Recorder.IsRecording())
+    {
+        return;
+    }
+    const int32 Captured = Recorder.GetFrameCount();
+    if (Captured <= 0)
+    {
+        // Nothing was released, so there is no match to archive; an empty file would only confuse a player.
+        Recorder.Reset();
+        return;
+    }
+    FAkUGCRpgReplay Replay;
+    FString Error;
+    if (!Recorder.Finish(Relay.GetSession().GetFrameHash(), Replay, &Error))
+    {
+        UE_LOG(LogTemp, Warning, TEXT("[AkUGCRpgNet] replay not written: %s"), *Error);
+        Recorder.Reset();
+        return;
+    }
+    const FString FileName = FString::Printf(TEXT("%s%s.rpgrep.json"), AkUGCRpgNetRecipe::ReplayFilePrefix,
+        *FDateTime::Now().ToString(TEXT("%Y%m%d_%H%M%S")));
+    const FString Path = FAkUGCRpgReplay::ReplayDirectory() / FileName;
+    if (!FAkUGCRpgReplay::SaveFile(Replay, Path, &Error))
+    {
+        UE_LOG(LogTemp, Warning, TEXT("[AkUGCRpgNet] replay not written: %s"), *Error);
+        return;
+    }
+    LastReplayPath = Path;
+    UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] replay of %d frames saved to %s (%s)"), Captured, *Path, *Reason);
+}
+
 void UAkUGCRpgNetSubsystem::DrainEvents()
 {
     if (Role != EAkUGCRpgRoomRole::Host)
@@ -581,6 +700,7 @@ void UAkUGCRpgNetSubsystem::DrainEvents()
         {
         case EAkUGCRpgRoomEventType::PeerJoined:
         case EAkUGCRpgRoomEventType::PeerLeft:
+        case EAkUGCRpgRoomEventType::PeerReconnected:
         case EAkUGCRpgRoomEventType::PeerTimedOut:
             UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] peer event %d: %s"), static_cast<int32>(Event.Type),
                 *Event.Detail);

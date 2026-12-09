@@ -47,7 +47,9 @@ enum class EAkUGCRpgRoomEventType : uint8
     PeerTimedOut,
     PeerDropped,
     Desync,
-    RoomClosed
+    RoomClosed,
+    /** A seat that was given up for dead came back; war3 lets the match continue with the same units. */
+    PeerReconnected
 };
 
 struct AKUGCCORE_API FAkUGCRpgRoomEvent
@@ -117,6 +119,15 @@ public:
     /** Gives the connection the lowest free slot; reclaims the same slot when the player rejoins after a drop. */
     bool Join(int32 ConnectionId, FAkUGCRpgRoomSlot& OutSlot, FString* Error = nullptr);
     bool Leave(int32 ConnectionId, FString* Error = nullptr);
+    /**
+     * Gives a seat back to the player who owns it after their connection died.
+     *
+     * Only a seat the relay has already declared dropped can be taken over: a live peer holds its seat until the
+     * lag guard gives up on it, so a stranger can never hijack someone else's units by claiming their name. The
+     * seat keeps its slot index (the application order must not change), the timeout count is cleared and the
+     * old connection id is forgotten.
+     */
+    bool Reconnect(int32 ConnectionId, FName Player, FAkUGCRpgRoomSlot& OutSlot, FString* Error = nullptr);
     int32 GetConnectionCount() const { return Peers.Num(); }
     /** Connection ids in join order, so the adapter can broadcast to exactly the joined peers. */
     TArray<int32> GetConnectionIds() const;
@@ -199,6 +210,15 @@ public:
         int32 InFrameMilliseconds = AkUGCRpgNetLimits::DefaultFrameMilliseconds, FString* Error = nullptr);
     bool IsConfigured() const { return bConfigured; }
     FName GetLocalPlayer() const { return LocalPlayer; }
+
+    /** The hash of the map this peer actually loaded; set it before the welcome arrives. */
+    void SetMapHash(const FString& InMapHash) { LocalMapHash = InMapHash; }
+    const FString& GetMapHash() const { return LocalMapHash; }
+    /**
+     * war3 refuses to start when two players run different versions of a map, because the command list would be
+     * applied to different worlds and every frame would desync. This is that check, done before frame 0.
+     */
+    bool VerifyMapHash(const FString& HostMapHash, FString* Error = nullptr) const;
     /** Next frame to apply; frames below it are already part of this peer's history. */
     int32 GetFrame() const { return Session.GetFrame(); }
     const FString& GetLastHash() const { return Session.GetFrameHash(); }
@@ -224,5 +244,6 @@ private:
     FAkUGCRpgLockstepSession Session;
     TMap<int32, FAkUGCRpgRoomFrame> Buffered;
     FName LocalPlayer;
+    FString LocalMapHash;
     bool bConfigured = false;
 };

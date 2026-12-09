@@ -4,6 +4,8 @@
 #include "Rpg/AkUGCRpgWorldSubsystem.h"
 #include "Engine/World.h"
 #include "InputCoreTypes.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
 
 void AAkUGCRpgPlayerController::SetupInputComponent()
 {
@@ -47,7 +49,7 @@ void AAkUGCRpgPlayerController::BeginPlay()
     // Only the machine that was launched to join opens a connection, and only from its own local seat.
     if (GetNetMode() != NM_Client || !IsLocalController()) { return; }
     if (UAkUGCRpgNetSubsystem::RequestedRole() != EAkUGCRpgRoomRole::Guest) { return; }
-    ServerRpgJoin();
+    ServerRpgJoin(RequestedSlotName());
 }
 
 void AAkUGCRpgPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason)
@@ -71,7 +73,9 @@ void AAkUGCRpgPlayerController::RpgNet(const FString& Mode)
     }
     else if (Mode.Equals(TEXT("join"), ESearchCase::IgnoreCase))
     {
-        UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] join: %s"), Net->StartGuest(Net->GetLocalPlayerSlot(), Error) ? TEXT("ok") : *Error);
+        // A local join has no host to ask, so there is nothing to verify the map against: both hashes are empty.
+        const bool bJoined = Net->StartGuest(Net->GetLocalPlayerSlot(), FString(), FString(), Error);
+        UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] join: %s"), bJoined ? TEXT("ok") : *Error);
     }
     else
     {
@@ -79,9 +83,19 @@ void AAkUGCRpgPlayerController::RpgNet(const FString& Mode)
     }
 }
 
-void AAkUGCRpgPlayerController::ServerRpgJoin_Implementation()
+FString AAkUGCRpgPlayerController::RequestedSlotName()
 {
-    if (auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr) { Net->HostAccept(this); }
+    FString Value;
+    if (!FParse::Value(FCommandLine::Get(), TEXT("RpgPlayer="), Value)) { return FString(); }
+    return Value;
+}
+
+void AAkUGCRpgPlayerController::ServerRpgJoin_Implementation(const FString& RequestedSlot)
+{
+    if (auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr)
+    {
+        Net->HostAccept(this, RequestedSlot);
+    }
 }
 
 void AAkUGCRpgPlayerController::ServerRpgCommand_Implementation(const FString& CommandJson)
@@ -94,11 +108,12 @@ void AAkUGCRpgPlayerController::ServerRpgHash_Implementation(int32 Frame, const 
     if (auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr) { Net->HostReportHash(this, Frame, Hash); }
 }
 
-void AAkUGCRpgPlayerController::ClientRpgJoined_Implementation(int32 Slot, const FString& PlayerId, const FString& DocumentJson)
+void AAkUGCRpgPlayerController::ClientRpgJoined_Implementation(int32 Slot, const FString& PlayerId,
+    const FString& DocumentJson, const FString& MapHash)
 {
     if (auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr)
     {
-        Net->GuestJoined(Slot, FName(*PlayerId), DocumentJson);
+        Net->GuestJoined(Slot, FName(*PlayerId), DocumentJson, MapHash);
     }
 }
 
