@@ -81,6 +81,68 @@ namespace AkUGCRpgRuntimePrivate
         return Result;
     }
 
+    /** Locals never shadow globals (validation forbids it), so the innermost scope is searched first. */
+    const int32* FindScalar(const FAkUGCRpgSnapshot& State, FName Id)
+    {
+        if (State.Scopes.Num() > 0)
+        {
+            for (const FAkUGCRpgVariableValues& Values : State.Scopes.Last().Locals)
+            {
+                if (Values.Id == Id) { return Values.Values.Num() > 0 ? &Values.Values[0] : nullptr; }
+            }
+        }
+        return State.Variables.Find(Id);
+    }
+
+    const FAkUGCRpgVariableValues* FindArray(const FAkUGCRpgSnapshot& State, FName Id)
+    {
+        if (State.Scopes.Num() > 0)
+        {
+            for (const FAkUGCRpgVariableValues& Values : State.Scopes.Last().Locals)
+            {
+                if (Values.Id == Id) { return Values.Values.Num() > 1 ? &Values : nullptr; }
+            }
+        }
+        for (const FAkUGCRpgVariableValues& Values : State.Arrays) { if (Values.Id == Id) { return &Values; } }
+        return nullptr;
+    }
+
+    int32* FindMutableScalar(FAkUGCRpgSnapshot& State, FName Id)
+    {
+        if (State.Scopes.Num() > 0)
+        {
+            for (FAkUGCRpgVariableValues& Values : State.Scopes.Last().Locals)
+            {
+                if (Values.Id == Id && Values.Values.Num() > 0) { return &Values.Values[0]; }
+            }
+        }
+        return State.Variables.Find(Id);
+    }
+
+    FAkUGCRpgVariableValues* FindMutableArray(FAkUGCRpgSnapshot& State, FName Id)
+    {
+        return const_cast<FAkUGCRpgVariableValues*>(FindArray(State, Id));
+    }
+
+    /** Every trigger call gets a fresh scope, so locals start at their declared values and never leak out. */
+    void PushScope(FAkUGCRpgSnapshot& State, const FAkUGCRpgTriggerDefinition& T)
+    {
+        FAkUGCRpgScope Scope; Scope.TriggerId = T.Id;
+        for (const FAkUGCRpgVariableDefinition& Local : T.Locals)
+        {
+            FAkUGCRpgVariableValues Values; Values.Id = Local.Id;
+            Values.Values.Init(Local.InitialValue, Local.ArraySize > 0 ? Local.ArraySize : 1);
+            Scope.Locals.Add(MoveTemp(Values));
+        }
+        State.Scopes.Add(MoveTemp(Scope));
+    }
+
+    /** Out-of-range array indices clamp into the declared bounds instead of failing the trigger. */
+    int32 ClampIndex(int64 Index, int32 Count)
+    {
+        return Count <= 0 ? 0 : static_cast<int32>(FMath::Clamp<int64>(Index, 0, Count - 1));
+    }
+
     FString Interpolate(const FAkUGCRpgSnapshot& State, const FString& Text)
     {
         FString Result;
@@ -88,7 +150,8 @@ namespace AkUGCRpgRuntimePrivate
         FAkUGCRpgDocumentCodec::VisitPlaceholders(Text, [&](int32 Start, int32 Length, FName Id)
         {
             Result += Text.Mid(Cursor, Start - Cursor);
-            Result += FString::FromInt(State.Variables.FindRef(Id));
+            const int32* Found = FindScalar(State, Id);
+            Result += FString::FromInt(Found ? *Found : 0);
             Cursor = Start + Length;
         });
         Result += Text.Mid(Cursor);
@@ -100,7 +163,15 @@ bool FAkUGCRpgRuntime::Load(const FAkUGCRpgDocument& InDocument, FString* Error)
 {
     if (!FAkUGCRpgDocumentCodec::Validate(InDocument, Error)) { return false; }
     FAkUGCRpgSnapshot Candidate;
-    for (const auto& V : InDocument.Variables) { Candidate.Variables.Add(V.Id, V.InitialValue); }
+    for (const auto& V : InDocument.Variables)
+    {
+        if (V.ArraySize > 0)
+        {
+            FAkUGCRpgVariableValues Values; Values.Id = V.Id; Values.Values.Init(V.InitialValue, V.ArraySize);
+            Candidate.Arrays.Add(MoveTemp(Values));
+        }
+        else { Candidate.Variables.Add(V.Id, V.InitialValue); }
+    }
     for (const auto& I : InDocument.Items) { Candidate.Inventory.Add(I.Id, 0); }
     for (const auto& E : InDocument.Entities)
     {
@@ -476,9 +547,23 @@ bool FAkUGCRpgRuntime::ResolveOperand(FAkUGCRpgSnapshot& State, const FAkUGCRpgO
     case EAkUGCRpgOperandType::Literal: Out = O.Value; return true;
     case EAkUGCRpgOperandType::Variable:
     {
-        const int32* Value = State.Variables.Find(O.Key);
+        const int32* Value = FindScalar(State, O.Key);
         if (!Value) { return Fail(Error, TEXT("RPG expression variable is not registered.")); }
         Out = *Value; return true;
+    }
+    case EAkUGCRpgOperandType::IndexedVariable:
+    {
+        const FAkUGCRpgVariableValues* Values = FindArray(State, O.Key);
+        if (!Values || Values->Values.IsEmpty()) { return Fail(Error, TEXT("RPG indexed variable is not a declared array.")); }
+        int64 Index = O.Value;
+        if (!O.IndexKey.IsNone())
+        {
+            const int32* IndexVariable = FindScalar(State, O.IndexKey);
+            if (!IndexVariable) { return Fail(Error, TEXT("RPG array index variable is not registered.")); }
+            Index = *IndexVariable;
+        }
+        Out = Values->Values[ClampIndex(Index, Values->Values.Num())];
+        return true;
     }
     case EAkUGCRpgOperandType::Random: Out = State.Random.RandRange(O.Value, O.MaxValue); return true;
     case EAkUGCRpgOperandType::ItemCount:
@@ -700,7 +785,22 @@ bool FAkUGCRpgRuntime::RunAction(FAkUGCRpgSnapshot& State, const FAkUGCRpgAction
     case EAkUGCRpgActionType::SetVariable:
     case EAkUGCRpgActionType::AddVariable:
     {
-        int32* Current = State.Variables.Find(A.Key);
+        // A declared array always writes through an index; scalars keep the plain path.
+        if (FAkUGCRpgVariableValues* Values = FindMutableArray(State, A.Key))
+        {
+            if (Values->Values.IsEmpty()) { return Fail(Error, TEXT("RPG array variable has no elements.")); }
+            int64 Index = A.Index.Value;
+            if (A.Index.Type == EAkUGCRpgOperandType::Variable)
+            {
+                const int32* IndexVariable = FindScalar(State, A.Index.Key);
+                if (!IndexVariable) { return Fail(Error, TEXT("RPG array index variable is not registered.")); }
+                Index = *IndexVariable;
+            }
+            int32& Element = Values->Values[ClampIndex(Index, Values->Values.Num())];
+            if (A.Type == EAkUGCRpgActionType::SetVariable) { Element = Amount; return true; }
+            return Add(Element, Amount, Element, Error);
+        }
+        int32* Current = FindMutableScalar(State, A.Key);
         if (!Current) { return Fail(Error, TEXT("RPG action variable is not registered.")); }
         if (A.Type == EAkUGCRpgActionType::SetVariable) { *Current = Amount; return true; }
         return Add(*Current, Amount, *Current, Error);
@@ -953,7 +1053,7 @@ bool FAkUGCRpgRuntime::Check(FAkUGCRpgSnapshot& State, const FAkUGCRpgCondition&
     int32 Left = 0, Right = 0;
     if (C.LeftExpression.IsUnused())
     {
-        const int32* Current = State.Variables.Find(C.Variable);
+        const int32* Current = FindScalar(State, C.Variable);
         if (!Current) { return Fail(Error, TEXT("RPG condition variable is not registered.")); }
         Left = *Current;
     }
@@ -978,7 +1078,41 @@ bool FAkUGCRpgRuntime::ExecuteTrigger(FAkUGCRpgSnapshot& State, const FAkUGCRpgT
     }
     TArray<int32> Match;
     if (!FAkUGCRpgDocumentCodec::MatchBlocks(T.Actions, Match, Error)) { return false; }
-    return RunBlock(State, T, Match, 0, T.Actions.Num(), Unit, Budget, Depth, Error);
+    PushScope(State, T);
+    const bool bExecuted = RunBlock(State, T, Match, 0, T.Actions.Num(), Unit, Budget, Depth, Error);
+    State.Scopes.Pop();
+    return bExecuted;
+}
+
+bool FAkUGCRpgRuntime::ExecuteFunction(FAkUGCRpgSnapshot& State, const FAkUGCRpgTriggerDefinition& T,
+    const TArray<int32>& Arguments, FName Unit, int32& Budget, int32 Depth, FString* Error) const
+{
+    using namespace AkUGCRpgRuntimePrivate;
+    if (Arguments.Num() != T.Parameters.Num())
+    {
+        return Fail(Error, TEXT("RPG function call passes the wrong number of arguments."));
+    }
+    if (Depth + 1 > AkUGCRpgLimits::MaxEventDepth)
+    {
+        return Fail(Error, TEXT("RPG nested event depth exceeded; command rolled back."));
+    }
+    TArray<int32> Match;
+    if (!FAkUGCRpgDocumentCodec::MatchBlocks(T.Actions, Match, Error)) { return false; }
+    PushScope(State, T);
+    for (int32 Index = 0; Index < T.Parameters.Num(); ++Index)
+    {
+        int32* Slot = FindMutableScalar(State, T.Parameters[Index]);
+        if (!Slot)
+        {
+            State.Scopes.Pop();
+            return Fail(Error, TEXT("RPG function parameter is not a declared scalar local."));
+        }
+        *Slot = Arguments[Index];
+    }
+    // Conditions are never checked: a function body runs exactly as written.
+    const bool bExecuted = RunBlock(State, T, Match, 0, T.Actions.Num(), Unit, Budget, Depth + 1, Error);
+    State.Scopes.Pop();
+    return bExecuted;
 }
 
 bool FAkUGCRpgRuntime::RunBlock(FAkUGCRpgSnapshot& State, const FAkUGCRpgTriggerDefinition& T, const TArray<int32>& Match,
@@ -1014,7 +1148,7 @@ bool FAkUGCRpgRuntime::RunBlock(FAkUGCRpgSnapshot& State, const FAkUGCRpgTrigger
             {
                 if (!A.Key.IsNone())
                 {
-                    int32* Index = State.Variables.Find(A.Key);
+                    int32* Index = FindMutableScalar(State, A.Key);
                     if (!Index) { return Fail(Error, TEXT("RPG Repeat index variable is not registered.")); }
                     *Index = Iteration;
                 }
@@ -1041,6 +1175,23 @@ bool FAkUGCRpgRuntime::RunBlock(FAkUGCRpgSnapshot& State, const FAkUGCRpgTrigger
             }
             I = Match[I] + 1;
             continue;
+        }
+        case EAkUGCRpgActionType::RunFunction:
+        {
+            const auto* Target = Document.Triggers.FindByPredicate([&A](const FAkUGCRpgTriggerDefinition& Other) { return Other.Id == A.Key; });
+            if (!Target || Target->Event != EAkUGCRpgEventType::Function)
+            {
+                return Fail(Error, TEXT("RPG RunFunction target is not a Function trigger."));
+            }
+            TArray<int32> Arguments;
+            for (const FAkUGCRpgExpression& Argument : A.Arguments)
+            {
+                int32 Value = 0;
+                if (!Resolve(State, Argument, 0, Unit, Value, Error)) { return false; }
+                Arguments.Add(Value);
+            }
+            if (!ExecuteFunction(State, *Target, Arguments, Unit, Budget, Depth, Error)) { return false; }
+            break;
         }
         case EAkUGCRpgActionType::RunTrigger:
         {

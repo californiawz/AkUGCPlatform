@@ -353,4 +353,44 @@ bool FAkUGCRpgAuthorDialogTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("Button ids persisted"),C->GetDocument().Dialogs[0].Buttons.Num(),1);
     C->NewExample(E);return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgAuthorArrayFunctionTest,"AkUGC.Editor.RpgCreator.ArraysLocalsAndFunctions",EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgAuthorArrayFunctionTest::RunTest(const FString& Parameters)
+{
+    auto* C=GEditor?GEditor->GetEditorSubsystem<UAkUGCRpgCreatorSubsystem>():nullptr;
+    if(!TestNotNull(TEXT("Creator"),C)){return false;}
+    FString E;FName Arr;C->NewExample(E);
+    TestTrue(TEXT("Add array variable"),C->AddElement(EAkUGCRpgAuthorElement::Variable,Arr,E));
+    TestTrue(TEXT("Declare the variable as an array"),[&](){auto D=C->GetDocument();D.Variables.FindByPredicate([&Arr](const auto& V){return V.Id==Arr;})->ArraySize=3;return C->ApplyDocument(D,E);}());
+    TestEqual(TEXT("Array size persisted"),C->GetDocument().Variables.FindByPredicate([&Arr](const auto& V){return V.Id==Arr;})->ArraySize,3);
+    FName Fn;TestTrue(TEXT("Add the function trigger"),C->AddElement(EAkUGCRpgAuthorElement::Trigger,Fn,E));
+    TestTrue(TEXT("Function event"),C->SetTriggerEvent(Fn,EAkUGCRpgEventType::Function,NAME_None,E));
+    FName Step;TestTrue(TEXT("Add a local"),C->AddLocalVariable(Fn,Step,E));
+    TestFalse(TEXT("Local ids stay unique"),Step.IsNone());
+    FName Slot;E.Reset();const bool bSecond=C->AddLocalVariable(Fn,Slot,E);
+    TestTrue(FString::Printf(TEXT("Add a second local [%s]"),*E),bSecond);
+    TestTrue(TEXT("Locals validate"),FAkUGCRpgDocumentCodec::Validate(C->GetDocument(),&E));
+    TestTrue(TEXT("Both locals persisted"),[&](){const auto* T=C->GetDocument().Triggers.FindByPredicate([&Fn](const auto& V){return V.Id==Fn;});return T&&T->Locals.Num()==2;}());
+    if(!TestTrue(TEXT("Two locals before binding a parameter"),[&](){const auto* T=C->GetDocument().Triggers.FindByPredicate([&Fn](const auto& V){return V.Id==Fn;});return T&&T->Locals.Num()==2;}())){C->NewExample(E);return false;}
+    TestTrue(TEXT("Bind a parameter"),[&](){auto D=C->GetDocument();auto* T=D.Triggers.FindByPredicate([&Fn](const auto& V){return V.Id==Fn;});if(!T||T->Locals.Num()<2){return false;}T->Parameters={T->Locals[1].Id};return C->ApplyDocument(D,E);}());
+    TestTrue(TEXT("Variable local initial value edits"),[&](){auto D=C->GetDocument();auto* T=D.Triggers.FindByPredicate([&Fn](const auto& V){return V.Id==Fn;});if(!T||T->Locals.Num()<2){return false;}T->Locals[1].InitialValue=7;return C->ApplyDocument(D,E);}());
+    FName Caller;TestTrue(TEXT("Add a caller trigger"),C->AddElement(EAkUGCRpgAuthorElement::Trigger,Caller,E));
+    TestTrue(TEXT("Add RunFunction"),C->AddAction(Caller,EAkUGCRpgActionType::RunFunction,E));
+    const auto* CallerTrigger=C->GetDocument().Triggers.FindByPredicate([&Caller](const auto& T){return T.Id==Caller;});
+    if(!TestNotNull(TEXT("Caller trigger exists"),CallerTrigger)||!TestTrue(TEXT("Caller has actions"),CallerTrigger->Actions.Num()>0)){C->NewExample(E);return false;}
+    const FAkUGCRpgAction Call=CallerTrigger->Actions.Last();
+    TestTrue(TEXT("RunFunction targets the function"),Call.Type==EAkUGCRpgActionType::RunFunction&&Call.Key==Fn);
+    TestEqual(TEXT("One seeded argument per parameter"),Call.Arguments.Num(),1);
+    TestEqual(TEXT("Seeded argument is a literal"),static_cast<uint8>(Call.Arguments[0].Left.Type),static_cast<uint8>(EAkUGCRpgOperandType::Literal));
+    TestTrue(TEXT("Add SetVariable writing one element"),C->AddAction(Caller,EAkUGCRpgActionType::SetVariable,E));
+    TestTrue(TEXT("Array element write"),[&](){auto D=C->GetDocument();auto* T=D.Triggers.FindByPredicate([&Caller](const auto& V){return V.Id==Caller;});T->Actions.Last().Key=Arr;T->Actions.Last().Index.Type=EAkUGCRpgOperandType::Literal;T->Actions.Last().Index.Value=2;return C->ApplyDocument(D,E);}());
+    TestFalse(TEXT("Out-of-range element rejected"),[&](){auto D=C->GetDocument();D.Triggers.FindByPredicate([&Caller](const auto& V){return V.Id==Caller;})->Actions.Last().Index.Value=9;return C->ApplyDocument(D,E);}());
+    TestFalse(TEXT("Unknown trigger has no locals"),C->AddLocalVariable(TEXT("no_such_trigger"),Step,E));
+    const FString File=FPaths::ProjectSavedDir()/TEXT("RpgCreatorTests/ArraysFunctions.json");
+    TestTrue(TEXT("Save"),C->SaveProject(File,E));TestTrue(TEXT("Reload"),C->LoadProject(File,E));
+    const auto& Reloaded=C->GetDocument().Triggers.FindByPredicate([&Fn](const auto& T){return T.Id==Fn;});
+    TestEqual(TEXT("Locals persisted"),Reloaded->Locals.Num(),2);
+    TestEqual(TEXT("Parameters persisted"),Reloaded->Parameters.Num(),1);
+    TestTrue(TEXT("Reloaded document validates"),FAkUGCRpgDocumentCodec::Validate(C->GetDocument(),&E));
+    C->NewExample(E);return true;
+}
 #endif

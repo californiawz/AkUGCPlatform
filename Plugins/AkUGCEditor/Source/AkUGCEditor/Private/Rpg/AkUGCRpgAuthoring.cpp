@@ -14,6 +14,9 @@ namespace AkUGCRpgAuthoringPrivate
         // Dialog button ids share the same global namespace as every other element.
         for(const auto& Dialog:D.Dialogs)
         {for(const auto& Button:Dialog.Buttons){if(Button.Id==Id){return true;}}}
+        // Trigger locals live in that same namespace too, so generated ids must skip them.
+        for(const auto& Trigger:D.Triggers)
+        {for(const auto& Local:Trigger.Locals){if(Local.Id==Id){return true;}}}
         return false;
     }
     FName NewId(const FAkUGCRpgDocument& D,const TCHAR* Prefix)
@@ -50,8 +53,15 @@ namespace AkUGCRpgAuthoringPrivate
             A.Key=D.Items[0].Id;A.Target=D.Regions[0].Id;A.Amount=1;return true;
         case EAkUGCRpgActionType::AddVariable:
         case EAkUGCRpgActionType::SetVariable:
+        {
             if(D.Variables.IsEmpty()){return Fail(Error,TEXT("请先创建变量。"));}
-            A.Key=D.Variables[0].Id;A.Amount=Type==EAkUGCRpgActionType::AddVariable?1:0;return true;
+            // Prefer a scalar variable; a declared array needs an explicit element index.
+            const auto* Scalar=D.Variables.FindByPredicate([](const auto& V){return V.ArraySize==0;});
+            const FAkUGCRpgVariableDefinition& V=Scalar?*Scalar:D.Variables[0];
+            A.Key=V.Id;
+            if(V.ArraySize>0){A.Index.Type=EAkUGCRpgOperandType::Literal;A.Index.Value=0;}
+            A.Amount=Type==EAkUGCRpgActionType::AddVariable?1:0;return true;
+        }
         case EAkUGCRpgActionType::DamageUnit:
         case EAkUGCRpgActionType::HealUnit:
             A.Amount=50;return UnitTarget();
@@ -63,6 +73,22 @@ namespace AkUGCRpgAuthoringPrivate
         case EAkUGCRpgActionType::RunTrigger:
             if(D.Triggers.IsEmpty()){return Fail(Error,TEXT("请先创建触发器。"));}
             A.Key=D.Triggers[0].Id;A.Amount=Type==EAkUGCRpgActionType::RunTrigger?1:0;return true;
+        case EAkUGCRpgActionType::RunFunction:
+        {
+            const auto* Function=D.Triggers.FindByPredicate([](const auto& T){return T.Event==EAkUGCRpgEventType::Function;});
+            if(!Function){return Fail(Error,TEXT("请先创建事件为 Function 的触发器。"));}
+            A.Key=Function->Id;
+            // Seed one constant argument per declared parameter so the action validates immediately.
+            for(const FName& Parameter:Function->Parameters)
+            {
+                const auto* Local=Function->Locals.FindByPredicate([Parameter](const auto& L){return L.Id==Parameter;});
+                FAkUGCRpgExpression Argument;
+                Argument.Left.Type=EAkUGCRpgOperandType::Literal;
+                Argument.Left.Value=Local?Local->InitialValue:0;
+                A.Arguments.Add(Argument);
+            }
+            return true;
+        }
         case EAkUGCRpgActionType::If:
             if(D.Variables.IsEmpty()){return Fail(Error,TEXT("请先创建变量。"));}
             A.Condition.Variable=D.Variables[0].Id;return true;
@@ -301,6 +327,8 @@ bool UAkUGCRpgCreatorSubsystem::RenameIdentifier(FName Id,FName NewId,FString& E
     for(auto& T:D.Triggers)
     {
         if(T.EventKey==Id){T.EventKey=NewId;}
+        for(auto& Local:T.Locals){if(Local.Id==Id){Local.Id=NewId;}}
+        for(FName& Parameter:T.Parameters){if(Parameter==Id){Parameter=NewId;}}
         for(auto& C:T.Conditions)
         {
             if(C.Variable==Id){C.Variable=NewId;}
@@ -313,6 +341,9 @@ bool UAkUGCRpgCreatorSubsystem::RenameIdentifier(FName Id,FName NewId,FString& E
             if(A.Condition.Variable==Id){A.Condition.Variable=NewId;}
             RenameExpression(A.Condition.LeftExpression,Id,NewId);RenameExpression(A.Condition.ValueExpression,Id,NewId);
             RenameExpression(A.AmountExpression,Id,NewId);
+            if(A.Index.Key==Id){A.Index.Key=NewId;}
+            if(A.Index.IndexKey==Id){A.Index.IndexKey=NewId;}
+            for(auto& Argument:A.Arguments){RenameExpression(Argument,Id,NewId);}
             if(A.Type==EAkUGCRpgActionType::Message){A.Text=RenamePlaceholders(A.Text,Id,NewId);}
         }
     }
@@ -346,6 +377,20 @@ bool UAkUGCRpgCreatorSubsystem::DeleteCondition(FName Id,int32 Index,FString& Er
     auto D=Document;auto* T=D.Triggers.FindByPredicate([Id](const auto& V){return V.Id==Id;});
     if(!T||!T->Conditions.IsValidIndex(Index)){return AkUGCRpgAuthoringPrivate::Fail(Error,TEXT("条件不存在。"));}
     T->Conditions.RemoveAt(Index);return ApplyDocument(D,Error);
+}
+bool UAkUGCRpgCreatorSubsystem::AddLocalVariable(FName Id,FName& OutId,FString& Error)
+{
+    using namespace AkUGCRpgAuthoringPrivate;
+    if(!bOpen){return Fail(Error,TEXT("请先加载项目。"));}
+    auto D=Document;auto* T=D.Triggers.FindByPredicate([Id](const auto& V){return V.Id==Id;});
+    if(!T){return Fail(Error,TEXT("找不到触发器。"));}
+    if(T->Locals.Num()>=AkUGCRpgLimits::MaxLocalsPerTrigger){return Fail(Error,TEXT("局部变量已达上限。"));}
+    // Locals share the global id namespace, so renames and references stay unambiguous.
+    const FName Local=NewId(D,TEXT("local"));
+    if(Local.IsNone()){return Fail(Error,TEXT("无法生成局部变量标识。"));}
+    FAkUGCRpgVariableDefinition E;E.Id=Local;T->Locals.Add(E);
+    if(!ApplyDocument(D,Error)){return false;}
+    OutId=Local;return true;
 }
 bool UAkUGCRpgCreatorSubsystem::AddAction(FName Id,EAkUGCRpgActionType Type,FString& Error)
 {

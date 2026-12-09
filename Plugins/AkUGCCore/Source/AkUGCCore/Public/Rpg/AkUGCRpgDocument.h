@@ -58,6 +58,11 @@ namespace AkUGCRpgLimits
     /** Authored modal dialogs (war3 dialogs) and their buttons. */
     inline constexpr int32 MaxDialogs = 16;
     inline constexpr int32 MaxDialogButtons = 8;
+    /** Array variables (war3 variable arrays): element count per variable, and per-trigger locals. */
+    inline constexpr int32 MaxArraySize = 64;
+    inline constexpr int32 MaxLocalsPerTrigger = 8;
+    /** Declared parameters of a Function trigger, and the arguments one RunFunction action passes. */
+    inline constexpr int32 MaxFunctionParameters = 4;
     /** Authored terrain patches (rectangular height platforms) and decorative doodads. */
     inline constexpr int32 MaxTerrainPatches = 64;
     inline constexpr int32 MaxDoodads = 128;
@@ -266,7 +271,11 @@ enum class EAkUGCRpgActionType : uint8
     /** Key is a dialog; hides it again. */
     HideDialog,
     /** Key is a dialog, Target one of its buttons; Amount 1 enables the button, 0 disables (greyed) it. */
-    SetDialogButtonEnabled
+    SetDialogButtonEnabled,
+    /** Key is a Function trigger; Arguments feed its Parameters in order. Conditions are never checked, and
+     * locals of the caller are invisible inside the callee (one fresh scope per call).
+     */
+    RunFunction
 };
 
 UENUM(BlueprintType)
@@ -300,7 +309,12 @@ enum class EAkUGCRpgOperandType : uint8
     /** Key is a dialog; 1 while it is on screen, else 0. */
     DialogVisible,
     /** Key is a dialog button; how many times it has been clicked in this run. */
-    DialogButtonClicks
+    DialogButtonClicks,
+    /** Key is a declared array variable (or a local array): reads one element. IndexKey names a scalar
+     * variable holding the index; when IndexKey is None, Value is the constant index. Out-of-range
+     * indices clamp to the array bounds instead of failing the trigger.
+     */
+    IndexedVariable
 };
 
 UENUM(BlueprintType)
@@ -332,10 +346,16 @@ struct AKUGCCORE_API FAkUGCRpgOperand
     int32 MaxValue = 0;
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
     FName Key;
+    /** IndexedVariable only: scalar variable holding the element index. None means Value is the index.
+     * Stays None everywhere else so every value keeps one canonical encoding.
+     */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FName IndexKey;
 
     bool operator==(const FAkUGCRpgOperand& Other) const
     {
-        return Type == Other.Type && Value == Other.Value && MaxValue == Other.MaxValue && Key == Other.Key;
+        return Type == Other.Type && Value == Other.Value && MaxValue == Other.MaxValue
+            && Key == Other.Key && IndexKey == Other.IndexKey;
     }
 };
 
@@ -697,6 +717,9 @@ struct AKUGCCORE_API FAkUGCRpgVariableDefinition
     FName Id;
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
     int32 InitialValue = 0;
+    /** 0 = scalar variable. 1..MaxArraySize declares an array whose every element starts at InitialValue. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    int32 ArraySize = 0;
 };
 
 USTRUCT(BlueprintType)
@@ -748,6 +771,14 @@ struct AKUGCCORE_API FAkUGCRpgAction
     /** Secondary reference for CreateUnit/OrderMove/OrderAttack; None elsewhere. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
     FName Target;
+    /** SetVariable/AddVariable on an array variable: which element. Stays unused (Literal 0) elsewhere,
+     * which is also the encoding for "element 0 of an array".
+     */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FAkUGCRpgOperand Index;
+    /** RunFunction only: one expression per declared parameter; empty on every other action type. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    TArray<FAkUGCRpgExpression> Arguments;
 };
 
 USTRUCT(BlueprintType)
@@ -775,6 +806,14 @@ struct AKUGCCORE_API FAkUGCRpgTriggerDefinition
     TArray<FAkUGCRpgCondition> Conditions;
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
     TArray<FAkUGCRpgAction> Actions;
+    /** Per-call scoped variables (war3 locals). Each call starts from these initial values and the scope is
+     * dropped on return, so recursive calls never share state. Ids must not shadow a global variable.
+     */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    TArray<FAkUGCRpgVariableDefinition> Locals;
+    /** Function triggers only: local Ids that RunFunction binds positionally from its Arguments. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    TArray<FName> Parameters;
 };
 
 USTRUCT(BlueprintType)

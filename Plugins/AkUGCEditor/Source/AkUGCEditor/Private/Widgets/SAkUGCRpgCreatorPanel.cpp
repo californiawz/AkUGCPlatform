@@ -24,10 +24,10 @@ namespace AkUGCRpgPanelPrivate
         TEXT("如果"),TEXT("否则"),TEXT("结束"),TEXT("重复执行"),TEXT("遍历某类单位"),TEXT("遍历区域内单位"),TEXT("运行触发器"),
         TEXT("创建单位"),TEXT("命令移动"),TEXT("命令攻击"),TEXT("命令停止"),TEXT("施放技能"),TEXT("添加Buff"),TEXT("移除Buff"),
         TEXT("给予单位物品"),TEXT("收回单位物品"),TEXT("放置地面物品"),TEXT("接受任务"),TEXT("完成任务"),TEXT("放弃任务"),TEXT("推进任务目标"),TEXT("破坏装饰物"),
-        TEXT("显示对话"),TEXT("隐藏对话"),TEXT("设置对话按钮可点")};
+        TEXT("显示对话"),TEXT("隐藏对话"),TEXT("设置对话按钮可点"),TEXT("运行函数（带参数）")};
     const TArray<FString> Operands={TEXT("常量"),TEXT("变量"),TEXT("随机整数"),TEXT("物品数量"),TEXT("单位生命"),TEXT("存活单位数"),TEXT("游戏秒数"),TEXT("击杀总数"),
         TEXT("单位法力"),TEXT("当前单位有Buff（1/0）"),TEXT("当前单位携带数"),TEXT("单位空余物品栏"),TEXT("任务状态（0未开始/1进行中/2已完成/3已失败）"),TEXT("任务目标进度"),TEXT("装饰物生命"),
-        TEXT("对话是否显示（1/0）"),TEXT("对话按钮点击次数")};
+        TEXT("对话是否显示（1/0）"),TEXT("对话按钮点击次数"),TEXT("数组元素（按下标取值）")};
     const TArray<FString> ObjectiveKinds={TEXT("手动推进"),TEXT("击杀指定单位后自动计数")};
     const TArray<FString> AbilityTargets={TEXT("敌方单位"),TEXT("友方单位"),TEXT("自身"),TEXT("无目标（以自身为中心）")};
     const TArray<FString> ItemKinds={TEXT("仓库物品（任务/材料，作品全局计数）"),TEXT("装备（占物品栏，提供加成）"),TEXT("消耗品（占物品栏，使用后消失）")};
@@ -61,6 +61,10 @@ namespace AkUGCRpgPanelPrivate
     const TArray<FString> DoodadKinds={TEXT("树"),TEXT("岩石"),TEXT("栅栏"),TEXT("木箱"),TEXT("图腾")};
     template<class T> TArray<FName> Ids(const TArray<T>& List)
     { TArray<FName> Out;for(const auto& E:List){Out.Add(E.Id);}return Out; }
+    TArray<FName> ScalarVariableIds(const FAkUGCRpgDocument& D)
+    { TArray<FName> Out;for(const auto& V:D.Variables){if(V.ArraySize==0){Out.Add(V.Id);}}return Out; }
+    TArray<FName> ArrayVariableIds(const FAkUGCRpgDocument& D)
+    { TArray<FName> Out;for(const auto& V:D.Variables){if(V.ArraySize>0){Out.Add(V.Id);}}return Out; }
     bool IsUnitAction(EAkUGCRpgActionType Type)
     {
         return Type==EAkUGCRpgActionType::DamageUnit||Type==EAkUGCRpgActionType::HealUnit
@@ -128,7 +132,7 @@ void SAkUGCRpgCreatorPanel::Construct(const FArguments&,UAkUGCRpgCreatorSubsyste
             +SWidgetSwitcher::Slot()[SAssignNew(QuestBox,SVerticalBox)]
             +SWidgetSwitcher::Slot()[SAssignNew(TerrainBox,SVerticalBox)]
             +SWidgetSwitcher::Slot()[SAssignNew(HeightmapBox,SVerticalBox)]
-            +SWidgetSwitcher::Slot()[SAssignNew(DialogBox,SVerticalBox)]
+            +SWidgetSwitcher::Slot()[SAssignNew(DialogSection,SVerticalBox)]
         ]
         +SVerticalBox::Slot().AutoHeight().Padding(8)[SNew(SExpandableArea).InitiallyCollapsed(true)
             .HeaderContent()[SNew(STextBlock).Text(FText::FromString(TEXT("高级JSON（可选，不是必需的创作入口）")))]
@@ -136,7 +140,7 @@ void SAkUGCRpgCreatorPanel::Construct(const FArguments&,UAkUGCRpgCreatorSubsyste
                 +SVerticalBox::Slot().AutoHeight()[SAssignNew(JsonBox,SMultiLineEditableTextBox)]
                 +SVerticalBox::Slot().AutoHeight()[SNew(SButton).Text(FText::FromString(TEXT("校验并应用JSON（一次撤销）"))).OnClicked_Lambda([this](){FString E;Status=Subsystem->ApplyDocumentJson(JsonBox->GetText().ToString(),E)?TEXT("已应用JSON。"):E;return FReply::Handled();})]
             ]]
-        +SVerticalBox::Slot().AutoHeight().Padding(8)[SNew(STextBlock).AutoWrapText(true).Text(FText::FromString(TEXT("试玩：/Game/Maps/RPG_CreatorDemo。保存后重新Play读取文档。I交互；点击地面移动；近距离空格攻击；Enter重置。数字键1-4施放英雄技能，5-0使用物品栏。命令行-RpgExample=BountyHunt、TotemTrial、GnollRaid、ArcaneSkirmish、LootRun、QuestRun、TerrainRun、HeightmapRun、GatherRun、PaintRun或DialogRun试玩示例。已支持表达式、控制流、函数触发器、创建单位、单位命令、警戒AI、技能与Buff、物品栏/装备/掉落、任务与任务日志、地形块与装饰物（含2D阻挡与沿墙绕行）、高度图刷子与网格A*寻路、可破坏装饰物与采集、调色板分层地表纹理（混合/擦除笔刷）、模态对话面板与按钮事件；玩家自定义UI布局、触发器调试器及公开Mod发布仍待建设。")))]
+        +SVerticalBox::Slot().AutoHeight().Padding(8)[SNew(STextBlock).AutoWrapText(true).Text(FText::FromString(TEXT("试玩：/Game/Maps/RPG_CreatorDemo。保存后重新Play读取文档。I交互；点击地面移动；近距离空格攻击；Enter重置。数字键1-4施放英雄技能，5-0使用物品栏。命令行-RpgExample=BountyHunt、TotemTrial、GnollRaid、ArcaneSkirmish、LootRun、QuestRun、TerrainRun、HeightmapRun、GatherRun、PaintRun、DialogRun或ArrayRun试玩示例。已支持表达式、数组变量与触发器局部变量、带参与嵌套的函数调用、控制流、创建单位、单位命令、警戒AI、技能与Buff、物品栏/装备/掉落、任务与任务日志、地形块与装饰物（含2D阻挡与沿墙绕行）、高度图刷子与网格A*寻路、可破坏装饰物与采集、调色板分层地表纹理（混合/擦除笔刷）、模态对话面板与按钮事件；玩家自定义UI布局、触发器调试器及公开Mod发布仍待建设。")))]
     ]];
     if(Subsystem.IsValid()&&!Subsystem->HasProject())
     {FString E;if(!Subsystem->LoadProject(UAkUGCRpgCreatorSubsystem::DefaultPath(),E)){Subsystem->NewExample(E);}}
@@ -201,7 +205,8 @@ TSharedRef<SWidget> SAkUGCRpgCreatorPanel::OperandEditor(const FAkUGCRpgOperand&
         const auto& Doc=Subsystem->GetDocument();FAkUGCRpgOperand N;N.Type=static_cast<EAkUGCRpgOperandType>(V);
         switch(N.Type)
         {
-        case EAkUGCRpgOperandType::Variable:if(!Doc.Variables.IsEmpty()){N.Key=Doc.Variables[0].Id;}break;
+        case EAkUGCRpgOperandType::Variable:if(!ScalarVariableIds(Doc).IsEmpty()){N.Key=ScalarVariableIds(Doc)[0];}break;
+        case EAkUGCRpgOperandType::IndexedVariable:{const auto Arrays=ArrayVariableIds(Doc);if(!Arrays.IsEmpty()){N.Key=Arrays[0];}break;}
         case EAkUGCRpgOperandType::Random:N.Value=1;N.MaxValue=6;break;
         case EAkUGCRpgOperandType::ItemCount:{const auto Stash=ItemIdsOf(Doc,true);if(!Stash.IsEmpty()){N.Key=Stash[0];}break;}
         case EAkUGCRpgOperandType::UnitItemCount:{const auto Carried=ItemIdsOf(Doc,false);if(!Carried.IsEmpty()){N.Key=Carried[0];}break;}
@@ -225,7 +230,25 @@ TSharedRef<SWidget> SAkUGCRpgCreatorPanel::OperandEditor(const FAkUGCRpgOperand&
     case EAkUGCRpgOperandType::Random:
         Box->AddSlot().AutoHeight()[NumberField(TEXT("最小值"),O.Value,-AkUGCRpgLimits::MaxRandomRange,AkUGCRpgLimits::MaxRandomRange,[O,Set](double V){auto N=O;N.Value=static_cast<int32>(V);Set(N);})];
         Box->AddSlot().AutoHeight()[NumberField(TEXT("最大值"),O.MaxValue,-AkUGCRpgLimits::MaxRandomRange,AkUGCRpgLimits::MaxRandomRange,[O,Set](double V){auto N=O;N.MaxValue=static_cast<int32>(V);Set(N);})];break;
-    case EAkUGCRpgOperandType::Variable:Box->AddSlot().AutoHeight()[Reference(O.Key,Ids(D.Variables),WithKey)];break;
+    case EAkUGCRpgOperandType::Variable:Box->AddSlot().AutoHeight()[Reference(O.Key,ScalarVariableIds(D),WithKey)];break;
+    case EAkUGCRpgOperandType::IndexedVariable:
+    {
+        const auto* Array=D.Variables.FindByPredicate([&O](const auto& V){return V.Id==O.Key;});
+        const int32 Size=Array?Array->ArraySize:0;
+        const auto SetIndex=[O,Set](const FAkUGCRpgOperand& Index){auto N=O;N.Value=Index.Value;N.MaxValue=0;N.IndexKey=Index.IndexKey;Set(N);};
+        Box->AddSlot().AutoHeight()[Reference(O.Key,ArrayVariableIds(D),WithKey)];
+        Box->AddSlot().AutoHeight()[NumberField(TEXT("下标（常量）"),O.Value,0,FMath::Max(0,Size-1),[O,Set](double V){auto N=O;N.Value=static_cast<int32>(V);N.MaxValue=0;N.IndexKey=NAME_None;Set(N);})];
+        TArray<FName> IndexVariables=ScalarVariableIds(D);IndexVariables.Insert(NAME_None,0);
+        TArray<FString> Names={TEXT("不用变量下标")};for(int32 V=1;V<IndexVariables.Num();++V){Names.Add(IndexVariables[V].ToString());}
+        Box->AddSlot().AutoHeight()[Choice(FString::Printf(TEXT("下标变量：%s"),O.IndexKey.IsNone()?TEXT("不用"):*O.IndexKey.ToString()),Names,[O,Set,IndexVariables](int32 V){
+            if(!IndexVariables.IsValidIndex(V)){return;}
+            auto N=O;
+            if(IndexVariables[V].IsNone()){N.IndexKey=NAME_None;}
+            else{N.IndexKey=IndexVariables[V];N.Value=0;}
+            N.MaxValue=0;Set(N);})];
+        if(Size<=0){Box->AddSlot().AutoHeight()[SNew(STextBlock).Text(FText::FromString(TEXT("请先把上面引用的变量设置为数组（容量大于 0）。")))];}
+        break;
+    }
     case EAkUGCRpgOperandType::ItemCount:Box->AddSlot().AutoHeight()[Reference(O.Key,ItemIdsOf(D,true),WithKey)];break;
     case EAkUGCRpgOperandType::UnitItemCount:Box->AddSlot().AutoHeight()[Reference(O.Key,ItemIdsOf(D,false),WithKey)];break;
     case EAkUGCRpgOperandType::UnitHealth:
@@ -442,6 +465,8 @@ void SAkUGCRpgCreatorPanel::BuildWorld()
         WorldBox->AddSlot().AutoHeight().Padding(3)[SNew(SBorder)[SAssignNew(B,SVerticalBox)]];
         B->AddSlot().AutoHeight()[Identity(EAkUGCRpgAuthorElement::Variable,Id)];
         B->AddSlot().AutoHeight()[NumberField(TEXT("整数初始值"),V.InitialValue,-1000000,1000000,[this,Id](double Value){Mutate([&](auto& X){for(auto& U:X.Variables){if(U.Id==Id){U.InitialValue=static_cast<int32>(Value);}}});})];
+        // 0 keeps a plain scalar; any other value declares a fixed-size array whose elements all start at the initial value.
+        B->AddSlot().AutoHeight()[NumberField(TEXT("数组容量（0=普通变量）"),V.ArraySize,0,AkUGCRpgLimits::MaxArraySize,[this,Id](double Value){Mutate([&](auto& X){for(auto& U:X.Variables){if(U.Id==Id){U.ArraySize=FMath::RoundToInt(Value);}}});})];
     }
 }
 void SAkUGCRpgCreatorPanel::BuildHeightmap()
@@ -603,6 +628,60 @@ void SAkUGCRpgCreatorPanel::BuildTriggers()
                 [SNew(STextBlock).Text(FText::FromString(TEXT("重复计时（不勾选只触发一次）")))]];
         }
         else if(T.Event!=EAkUGCRpgEventType::GameStart&&T.Event!=EAkUGCRpgEventType::Function){const auto Event=T.Event;B->AddSlot().AutoHeight()[Reference(T.EventKey,EventReferences(Event),[this,Id,Event](FName Key){FString E;Subsystem->SetTriggerEvent(Id,Event,Key,E);Status=E;})];}
+        // Locals live only while this trigger runs, so they are the natural scratch space for loops and functions.
+        {
+            const auto EditTrigger=[this,Id](TFunction<void(FAkUGCRpgTriggerDefinition&)> Edit){
+                Mutate([&](auto& Doc){for(auto& U:Doc.Triggers){if(U.Id==Id){Edit(U);}}});};
+            B->AddSlot().AutoHeight().Padding(6,4,0,0)[SNew(STextBlock).AutoWrapText(true).Text(FText::FromString(
+                TEXT("局部变量：每次运行这个触发器都会重新创建，运行结束即消失；适合循环下标和临时计算。数组局部变量同样按容量展开。增量随机等不会写回文档。")) )];
+            for(int32 L=0;L<T.Locals.Num();++L)
+            {
+                const auto Local=T.Locals[L];
+                const auto EditLocal=[EditTrigger,L](TFunction<void(FAkUGCRpgVariableDefinition&)> Edit){
+                    EditTrigger([L,&Edit](FAkUGCRpgTriggerDefinition& U){if(U.Locals.IsValidIndex(L)){Edit(U.Locals[L]);}});};
+                TSharedPtr<SVerticalBox> LocalRow;
+                B->AddSlot().AutoHeight().Padding(12,2,0,2)[SNew(SBorder)[SAssignNew(LocalRow,SVerticalBox)]];
+                LocalRow->AddSlot().AutoHeight()[SNew(SHorizontalBox)
+                    +SHorizontalBox::Slot().FillWidth(0.6f)[SNew(STextBlock).Text(FText::FromString(TEXT("局部变量 · ")+Local.Id.ToString()))]
+                    +SHorizontalBox::Slot().AutoWidth()[SNew(SButton).Text(FText::FromString(TEXT("删除局部变量"))).OnClicked_Lambda([EditTrigger,L](){
+                        EditTrigger([L](FAkUGCRpgTriggerDefinition& U){if(U.Parameters.Num()>0&&U.Locals.IsValidIndex(L)){
+                            // Removing a parameter local also removes its parameter slot, keeping arity honest.
+                            U.Parameters.Remove(U.Locals[L].Id);}
+                            if(U.Locals.IsValidIndex(L)){U.Locals.RemoveAt(L);}});
+                        return FReply::Handled();})]];
+                LocalRow->AddSlot().AutoHeight()[NumberField(TEXT("初始值"),Local.InitialValue,-1000000,1000000,[EditLocal](double V){EditLocal([V](FAkUGCRpgVariableDefinition& E){E.InitialValue=FMath::RoundToInt(V);});})];
+                LocalRow->AddSlot().AutoHeight()[NumberField(TEXT("数组容量（0=普通）"),Local.ArraySize,0,AkUGCRpgLimits::MaxArraySize,[EditLocal](double V){EditLocal([V](FAkUGCRpgVariableDefinition& E){E.ArraySize=FMath::RoundToInt(V);});})];
+            }
+            if(T.Locals.Num()<AkUGCRpgLimits::MaxLocalsPerTrigger)
+            {
+                B->AddSlot().AutoHeight().Padding(12,2,0,2)[SNew(SButton).Text(FText::FromString(TEXT("新增局部变量"))).OnClicked_Lambda([this,Id](){
+                    FName Local;FString E;Status=Subsystem->AddLocalVariable(Id,Local,E)?TEXT("已新增局部变量。"):E;return FReply::Handled();})];
+            }
+            if(T.Event==EAkUGCRpgEventType::Function)
+            {
+                B->AddSlot().AutoHeight().Padding(6,4,0,0)[SNew(STextBlock).AutoWrapText(true).Text(FText::FromString(
+                    TEXT("函数参数：按顺序绑定到下面声明的标量局部变量。运行函数动作必须传入同样数量的实参。")) )];
+                for(int32 P=0;P<T.Parameters.Num();++P)
+                {
+                    const FName Parameter=T.Parameters[P];
+                    B->AddSlot().AutoHeight().Padding(12,2,0,2)[SNew(SHorizontalBox)
+                        +SHorizontalBox::Slot().FillWidth(0.7f)[SNew(STextBlock).Text(FText::FromString(FString::Printf(TEXT("参数 %d：%s"),P+1,*Parameter.ToString())))]
+                        +SHorizontalBox::Slot().AutoWidth()[SNew(SButton).Text(FText::FromString(TEXT("删除参数"))).OnClicked_Lambda([EditTrigger,P](){
+                            EditTrigger([P](FAkUGCRpgTriggerDefinition& U){if(U.Parameters.IsValidIndex(P)){U.Parameters.RemoveAt(P);}});
+                            return FReply::Handled();})]];
+                }
+                if(T.Parameters.Num()<AkUGCRpgLimits::MaxFunctionParameters)
+                {
+                    TArray<FName> Candidates;
+                    for(const auto& Local:T.Locals){if(Local.ArraySize==0&&!T.Parameters.Contains(Local.Id)){Candidates.Add(Local.Id);}}
+                    if(Candidates.IsEmpty())
+                    {B->AddSlot().AutoHeight().Padding(12,2,0,2)[SNew(STextBlock).Text(FText::FromString(TEXT("先新增一个普通（非数组）局部变量，再把它设为参数。"))) ];}
+                    else
+                    {B->AddSlot().AutoHeight().Padding(12,2,0,2)[Reference(NAME_None,Candidates,[EditTrigger](FName V){
+                        EditTrigger([V](FAkUGCRpgTriggerDefinition& U){U.Parameters.Add(V);});})];}
+                }
+            }
+        }
         B->AddSlot().AutoHeight()[SNew(SButton).Text(FText::FromString(TEXT("新增条件"))).OnClicked_Lambda([this,Id](){FString E;Subsystem->AddCondition(Id,E);Status=E;return FReply::Handled();})];
         for(int32 I=0;I<T.Conditions.Num();++I)
         {
@@ -635,12 +714,38 @@ void SAkUGCRpgCreatorPanel::BuildTriggers()
             {Row->AddSlot().AutoHeight()[ConditionEditor(A.Condition,bTriggering,[EditAction](TFunction<void(FAkUGCRpgCondition&)> Edit){EditAction([&](FAkUGCRpgAction& Out){Edit(Out.Condition);});})];}
             else if(A.Type==EAkUGCRpgActionType::Repeat)
             {
-                TArray<FName> Vars=Ids(D.Variables);Vars.Insert(NAME_None,0);
+                TArray<FName> Vars=ScalarVariableIds(D);Vars.Insert(NAME_None,0);
                 TArray<FString> Names={TEXT("不记录序号")};for(int32 V=1;V<Vars.Num();++V){Names.Add(Vars[V].ToString());}
                 Row->AddSlot().AutoHeight()[Choice(TEXT("序号变量：")+(A.Key.IsNone()?FString(TEXT("不记录")):A.Key.ToString()),Names,[Vars,SetKey](int32 V){if(Vars.IsValidIndex(V)){SetKey(Vars[V]);}})];
             }
             else if(A.Type==EAkUGCRpgActionType::ForEachUnitOfType){Row->AddSlot().AutoHeight()[Reference(A.Key,Ids(D.Units),SetKey)];}
             else if(A.Type==EAkUGCRpgActionType::ForEachUnitInRegion){Row->AddSlot().AutoHeight()[Reference(A.Key,Ids(D.Regions),SetKey)];}
+            else if(A.Type==EAkUGCRpgActionType::RunFunction)
+            {
+                TArray<FName> Functions;
+                for(const auto& Other:D.Triggers){if(Other.Event==EAkUGCRpgEventType::Function){Functions.Add(Other.Id);}}
+                if(Functions.IsEmpty())
+                {Row->AddSlot().AutoHeight()[SNew(STextBlock).Text(FText::FromString(TEXT("请先创建事件为“函数”的触发器作为被调用方。"))) ];}
+                else
+                {
+                    // Selecting a callee resizes the argument list to its parameter count.
+                    Row->AddSlot().AutoHeight()[Reference(A.Key,Functions,[EditAction,D](FName V){EditAction([V,D](FAkUGCRpgAction& Out){
+                        Out.Key=V;
+                        const auto* Callee=D.Triggers.FindByPredicate([V](const auto& X){return X.Id==V;});
+                        Out.Arguments.SetNum(Callee?Callee->Parameters.Num():0);});})];
+                    const auto* Callee=D.Triggers.FindByPredicate([&A](const auto& V){return V.Id==A.Key;});
+                    const int32 ParameterCount=Callee?Callee->Parameters.Num():0;
+                    for(int32 Argument=0;Argument<A.Arguments.Num();++Argument)
+                    {
+                        const auto Expression=A.Arguments[Argument];
+                        Row->AddSlot().AutoHeight()[ExpressionEditor(FString::Printf(TEXT("实参 %d"),Argument+1),Expression,bTriggering,
+                            [EditAction,Argument](const FAkUGCRpgExpression& X){EditAction([X,Argument](FAkUGCRpgAction& Out){if(Out.Arguments.IsValidIndex(Argument)){Out.Arguments[Argument]=X;}});})];
+                    }
+                    if(A.Arguments.Num()!=ParameterCount)
+                    {Row->AddSlot().AutoHeight()[SNew(STextBlock).Text(FText::FromString(FString::Printf(
+                        TEXT("实参 %d 个，函数参数 %d 个：重新选择一次函数即可补齐或裁剪实参。"),A.Arguments.Num(),ParameterCount)))];}
+                }
+            }
             else if(A.Type==EAkUGCRpgActionType::RunTrigger)
             {
                 Row->AddSlot().AutoHeight()[Reference(A.Key,Ids(D.Triggers),SetKey)];
@@ -728,6 +833,25 @@ void SAkUGCRpgCreatorPanel::BuildTriggers()
                 const bool bItem=A.Type==EAkUGCRpgActionType::GiveItem||A.Type==EAkUGCRpgActionType::RemoveItem;
                 Row->AddSlot().AutoHeight()[Reference(A.Key,bItem?ItemIdsOf(D,true):Ids(D.Variables),SetKey)];
             }
+            if(A.Type==EAkUGCRpgActionType::SetVariable||A.Type==EAkUGCRpgActionType::AddVariable)
+            {
+                const auto* Variable=D.Variables.FindByPredicate([&A](const auto& V){return V.Id==A.Key;});
+                if(Variable&&Variable->ArraySize>0)
+                {
+                    const int32 Size=Variable->ArraySize;
+                    Row->AddSlot().AutoHeight()[SNew(STextBlock).Text(FText::FromString(FString::Printf(
+                        TEXT("数组元素：容量 %d，写入下标（越界会夹到 0..%d）"),Size,Size-1)))];
+                    Row->AddSlot().AutoHeight()[NumberField(TEXT("下标（常量）"),A.Index.Type==EAkUGCRpgOperandType::Variable?0.0:static_cast<double>(A.Index.Value),0,Size-1,
+                        [EditAction](double V){EditAction([V](FAkUGCRpgAction& Out){Out.Index.Type=EAkUGCRpgOperandType::Literal;Out.Index.Value=FMath::RoundToInt(V);Out.Index.MaxValue=0;Out.Index.IndexKey=NAME_None;});})];
+                    TArray<FName> IndexVariables=ScalarVariableIds(D);IndexVariables.Insert(NAME_None,0);
+                    TArray<FString> Names={TEXT("不用变量下标")};for(int32 V=1;V<IndexVariables.Num();++V){Names.Add(IndexVariables[V].ToString());}
+                    Row->AddSlot().AutoHeight()[Choice(FString::Printf(TEXT("下标变量：%s"),A.Index.Type==EAkUGCRpgOperandType::Variable?*A.Index.Key.ToString():TEXT("不用")),Names,
+                        [EditAction,IndexVariables](int32 V){if(!IndexVariables.IsValidIndex(V)){return;}const FName Key=IndexVariables[V];
+                            EditAction([Key](FAkUGCRpgAction& Out){
+                                if(Key.IsNone()){Out.Index=FAkUGCRpgOperand();}
+                                else{Out.Index=FAkUGCRpgOperand();Out.Index.Type=EAkUGCRpgOperandType::Variable;Out.Index.Key=Key;}});})];
+                }
+            }
             if(HasAmount(A.Type))
             {
                 Row->AddSlot().AutoHeight()[ExpressionEditor(TEXT("数量 / 值"),FullFromLiteral(A.AmountExpression,A.Amount),bTriggering,[EditAction](const FAkUGCRpgExpression& Full){EditAction([&](FAkUGCRpgAction& Out){StoreLiteral(Full,Out.AmountExpression,Out.Amount);});})];
@@ -801,15 +925,15 @@ void SAkUGCRpgCreatorPanel::BuildQuests()
 }
 void SAkUGCRpgCreatorPanel::BuildDialogs()
 {
-    using namespace AkUGCRpgPanelPrivate;DialogBox->ClearChildren();const auto D=Subsystem->GetDocument();
-    DialogBox->AddSlot().AutoHeight().Padding(4)[SNew(STextBlock).AutoWrapText(true).Text(FText::FromString(
+    using namespace AkUGCRpgPanelPrivate;DialogSection->ClearChildren();const auto D=Subsystem->GetDocument();
+    DialogSection->AddSlot().AutoHeight().Padding(4)[SNew(STextBlock).AutoWrapText(true).Text(FText::FromString(
         TEXT("对话是作者驱动的面板：触发器用“显示对话/隐藏对话”控制显隐，玩家点按钮会发出“对话框按钮被点击”事件（事件引用填按钮标识）。按钮标识与对话标识全文档唯一，正文里的 {变量} 在显示时替换成当前值。")))];
-    DialogBox->AddSlot().AutoHeight()[AddButton(EAkUGCRpgAuthorElement::Dialog,TEXT("新增对话"))];
+    DialogSection->AddSlot().AutoHeight()[AddButton(EAkUGCRpgAuthorElement::Dialog,TEXT("新增对话"))];
     for(const auto& Dialog:D.Dialogs)
     {
         const FName Id=Dialog.Id;TSharedPtr<SVerticalBox> B;
         const auto Edit=[this,Id](TFunction<void(FAkUGCRpgDialogDefinition&)> Change){Mutate([&](auto& X){for(auto& E:X.Dialogs){if(E.Id==Id){Change(E);}}});};
-        DialogBox->AddSlot().AutoHeight().Padding(3)[SNew(SExpandableArea).InitiallyCollapsed(!ExpandedElements.Contains(Id))
+        DialogSection->AddSlot().AutoHeight().Padding(3)[SNew(SExpandableArea).InitiallyCollapsed(!ExpandedElements.Contains(Id))
             .OnAreaExpansionChanged_Lambda([this,Id](bool Open){if(Open){ExpandedElements.Add(Id);}else{ExpandedElements.Remove(Id);}})
             .HeaderContent()[SNew(STextBlock).Text(FText::FromString(TEXT("对话 · ")+Dialog.DisplayName+TEXT(" · ")+Id.ToString()))]
             .BodyContent()[SAssignNew(B,SVerticalBox)]];

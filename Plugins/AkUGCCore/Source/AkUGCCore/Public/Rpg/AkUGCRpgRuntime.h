@@ -120,10 +120,33 @@ struct AKUGCCORE_API FAkUGCRpgDoodadState
     bool bDestroyed = false;
 };
 
+/** One variable's elements: a global array (in Snapshot.Arrays) or a local (in Snapshot.Scopes). */
 USTRUCT(BlueprintType)
-struct AKUGCCORE_API FAkUGCRpgQuestProgress
+struct AKUGCCORE_API FAkUGCRpgVariableValues
 {
     GENERATED_BODY()
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    FName Id;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    TArray<int32> Values;
+};
+
+/** One trigger call on the stack: the trigger that is running and its locals. */
+USTRUCT(BlueprintType)
+struct AKUGCCORE_API FAkUGCRpgScope
+{
+    GENERATED_BODY()
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    FName TriggerId;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    TArray<FAkUGCRpgVariableValues> Locals;
+};
+
+USTRUCT(BlueprintType)
+struct AKUGCCORE_API FAkUGCRpgQuestProgress
+{    GENERATED_BODY()
 
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
     FName QuestId;
@@ -171,6 +194,12 @@ struct AKUGCCORE_API FAkUGCRpgSnapshot
     /** Work-local global variables; never persistent MMO/account state. */
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
     TMap<FName, int32> Variables;
+    /** Elements of every declared array variable, in document order. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    TArray<FAkUGCRpgVariableValues> Arrays;
+    /** One entry per trigger call currently on the stack; empty whenever no trigger is running. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    TArray<FAkUGCRpgScope> Scopes;
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
     TMap<FName, int32> Inventory;
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
@@ -283,6 +312,9 @@ private:
         int32& Budget, int32 Depth, FString* Error, FName OnlyTrigger = NAME_None) const;
     bool ExecuteTrigger(FAkUGCRpgSnapshot& State, const FAkUGCRpgTriggerDefinition& Trigger, FName Unit,
         int32& Budget, int32 Depth, bool bCheckConditions, FString* Error) const;
+    /** Runs a Function trigger with freshly bound parameters: one new scope, no condition check, no return value. */
+    bool ExecuteFunction(FAkUGCRpgSnapshot& State, const FAkUGCRpgTriggerDefinition& Trigger, const TArray<int32>& Arguments,
+        FName Unit, int32& Budget, int32 Depth, FString* Error) const;
     /** Executes Actions[Begin, End) of one trigger; Unit is the current (triggering or picked) unit. */
     bool RunBlock(FAkUGCRpgSnapshot& State, const FAkUGCRpgTriggerDefinition& Trigger, const TArray<int32>& Match,
         int32 Begin, int32 End, FName Unit, int32& Budget, int32 Depth, FString* Error) const;

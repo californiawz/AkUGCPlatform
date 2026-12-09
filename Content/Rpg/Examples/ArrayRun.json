@@ -1,0 +1,84 @@
+{
+  "schemaVersion": 1,
+  "displayName": "数组与函数：把三组新兵的成绩记进数组",
+  "units": [
+    {"id":"captain_unit","displayName":"教官","maxHealth":400,"attackDamage":30,"attackRange":300,"faction":"Friendly","acquireRange":400},
+    {"id":"bandit_unit","displayName":"劫掠者","maxHealth":120,"attackDamage":12,"attackRange":180,"faction":"Hostile","moveSpeed":240,"attackCooldown":1.4,"acquireRange":360}
+  ],
+  "items": [],
+  "entities": [
+    {"id":"captain","unitId":"captain_unit","location":{"x":0,"y":0,"z":0}},
+    {"id":"bandit_1","unitId":"bandit_unit","location":{"x":1200,"y":-260,"z":0}},
+    {"id":"bandit_2","unitId":"bandit_unit","location":{"x":1350,"y":300,"z":0}}
+  ],
+  "regions": [
+    {"id":"yard","center":{"x":0,"y":0,"z":0},"extent":{"x":900,"y":900,"z":300}},
+    {"id":"camp","center":{"x":1300,"y":0,"z":0},"extent":{"x":600,"y":600,"z":300}}
+  ],
+  "variables": [
+    {"id":"score","initialValue":0},
+    {"id":"probe","initialValue":0},
+    {"id":"lane_hits","initialValue":0,"arraySize":6}
+  ],
+  "triggers": [
+    {
+      "id":"drill_setup","displayName":"开场：点名三组新兵","bEnabled":true,"event":"GameStart","eventKey":"",
+      "locals": [
+        {"id":"i","initialValue":1}
+      ],
+      "conditions":[],
+      "actions":[
+        {"type":"Message","key":"","amount":0,"text":"教官：三组新兵轮流报数，成绩记进花名册数组（容量 6）。"},
+        {"type":"Repeat","key":"i","amount":3,"text":""},
+        {"type":"RunFunction","key":"record_lane","amount":0,"text":"",
+         "arguments":[
+           {"left":{"type":"Variable","value":0,"maxValue":0,"key":"i"},"operator":"None","right":{"type":"Literal","value":0,"maxValue":0,"key":""}},
+           {"left":{"type":"Literal","value":10,"maxValue":0,"key":""},"operator":"None","right":{"type":"Literal","value":0,"maxValue":0,"key":""}}
+         ]},
+        {"type":"End","key":"","amount":0,"text":""},
+        {"type":"SetVariable","key":"probe","amount":0,"text":"",
+         "amountExpression":{
+           "left":{"type":"IndexedVariable","value":0,"maxValue":0,"key":"lane_hits","indexKey":"i"},
+           "operator":"None",
+           "right":{"type":"Literal","value":0,"maxValue":0,"key":""}}},
+        {"type":"Message","key":"","amount":0,"text":"第 {i} 组用变量作下标读回：{probe}；总分 {score}。"}
+      ]
+    },
+    {
+      "id":"record_lane","displayName":"函数：登记一组成绩","bEnabled":true,"event":"Function","eventKey":"",
+      "locals": [
+        {"id":"lane_index","initialValue":0},
+        {"id":"lane_amount","initialValue":0}
+      ],
+      "parameters": ["lane_index","lane_amount"],
+      "conditions":[],
+      "actions":[
+        {"type":"SetVariable","key":"lane_hits","amount":0,"text":"",
+         "index":{"type":"Variable","value":0,"maxValue":0,"key":"lane_index"},
+         "amountExpression":{
+           "left":{"type":"Variable","value":0,"maxValue":0,"key":"lane_amount"},
+           "operator":"None",
+           "right":{"type":"Literal","value":0,"maxValue":0,"key":""}}},
+        {"type":"AddVariable","key":"score","amount":0,"text":"",
+         "amountExpression":{
+           "left":{"type":"Variable","value":0,"maxValue":0,"key":"lane_amount"},
+           "operator":"None",
+           "right":{"type":"Literal","value":0,"maxValue":0,"key":""}}}
+      ]
+    },
+    {
+      "id":"drill_report","displayName":"交互：写死下标 5 并读回","bEnabled":true,"event":"Interact","eventKey":"captain",
+      "conditions":[],
+      "actions":[
+        {"type":"SetVariable","key":"lane_hits","amount":99,"text":"",
+         "index":{"type":"Literal","value":5,"maxValue":0,"key":""}},
+        {"type":"SetVariable","key":"probe","amount":0,"text":"",
+         "amountExpression":{
+           "left":{"type":"IndexedVariable","value":5,"maxValue":0,"key":"lane_hits"},
+           "operator":"None",
+           "right":{"type":"Literal","value":0,"maxValue":0,"key":""}}},
+        {"type":"Message","key":"","amount":0,"text":"花名册第 6 格：{probe}；总分 {score}。按 I 再试一次。"}
+      ]
+    }
+  ]
+}

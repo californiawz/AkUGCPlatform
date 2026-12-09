@@ -53,6 +53,9 @@ public:
     bool AddCondition(FName TriggerId,FString& Error);
     UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
     bool DeleteCondition(FName TriggerId,int32 Index,FString& Error);
+    /** Appends a trigger-local variable with a globally unique id; locals only exist while that trigger runs. */
+    UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
+    bool AddLocalVariable(FName TriggerId,FName& OutId,FString& Error);
     UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
     bool AddAction(FName TriggerId,EAkUGCRpgActionType Type,FString& Error);
     /** Inserts before Index (Num appends). If/Repeat/ForEach also insert their End, keeping blocks balanced. */
