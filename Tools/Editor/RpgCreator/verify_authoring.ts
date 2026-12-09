@@ -1,0 +1,25 @@
+import * as UE from 'ue';
+import {$ref,$unref} from 'puerts';
+const c=UE.EditorSubsystemBlueprintLibrary.GetEditorSubsystem_EditorOnly(UE.AkUGCRpgCreatorSubsystem.StaticClass()) as UE.AkUGCRpgCreatorSubsystem;
+if(!c||!c.HasProject_EditorOnly())throw new Error('Open RPG creator first');
+const original=c.ExportDocumentJson_EditorOnly();
+type Doc={triggers:{id:string;conditions:{variable:string;value:number}[];actions:{type:string;key:string;amount:number}[]}[]};
+const d=JSON.parse(original) as Doc;
+if(!Array.isArray(d.triggers))throw new Error('Invalid author JSON');
+for(const t of d.triggers){for(const cond of t.conditions)if(cond.variable==='kills')cond.value=2;for(const a of t.actions)if(a.type==='AddVariable'&&a.key==='gold')a.amount=250;}
+const err=$ref('');
+if(!c.ApplyDocumentJson_EditorOnly(JSON.stringify(d),err))throw new Error($unref(err));
+const changed=c.ExportDocumentJson_EditorOnly();
+if(!c.Undo_EditorOnly())throw new Error('Undo failed');
+if(c.ExportDocumentJson_EditorOnly()!==original)throw new Error('Undo state mismatch');
+if(!c.Redo_EditorOnly()||c.ExportDocumentJson_EditorOnly()!==changed)throw new Error('Redo mismatch');
+const file='E:/AkStudio/AkUGCPlatform/Saved/RpgCreatorTests/LiveEdited.json';
+if(!c.SaveProject_EditorOnly(file,err))throw new Error($unref(err));
+if(!c.LoadProject_EditorOnly(file,err))throw new Error($unref(err));
+const loaded=JSON.parse(c.ExportDocumentJson_EditorOnly()) as Doc;
+const complete=loaded.triggers.find(t=>t.id==='complete_quest');
+if(!complete||complete.conditions[1]?.value!==2)throw new Error('Goal persistence mismatch');
+const test=c.TestExampleMechanisms_EditorOnly();
+if(!test.includes('gold=250'))throw new Error(test);
+if(!c.ApplyDocumentJson_EditorOnly(original,err))throw new Error('Restore author draft failed');
+console.log('MCP_RESULT:'+JSON.stringify({verified:true,goal:2,reward:250,undo:true,redo:true,saveReload:true,test,originalRestored:true}));

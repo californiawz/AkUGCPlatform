@@ -1,0 +1,383 @@
+#include "Rpg/AkUGCRpgWorldSubsystem.h"
+
+#include "Animation/AnimSequence.h"
+#include "Components/StaticMeshComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "DrawDebugHelpers.h"
+#include "Engine/StaticMeshActor.h"
+#include "Engine/SkeletalMesh.h"
+#include "Engine/World.h"
+#include "Engine/StaticMesh.h"
+#include "Materials/MaterialInterface.h"
+
+bool UAkUGCRpgWorldSubsystem::DoesSupportWorldType(EWorldType::Type Type) const
+{
+    return Type == EWorldType::Game || Type == EWorldType::PIE;
+}
+
+TStatId UAkUGCRpgWorldSubsystem::GetStatId() const
+{
+    RETURN_QUICK_DECLARE_CYCLE_STAT(UAkUGCRpgWorldSubsystem, STATGROUP_Tickables);
+}
+
+bool UAkUGCRpgWorldSubsystem::IsTickable() const
+{
+    return bLoaded && Runtime.GetSnapshot().bStarted && GetWorld() && GetWorld()->GetNetMode() != NM_Client;
+}
+
+void UAkUGCRpgWorldSubsystem::Deinitialize()
+{
+    CloseProject();
+    Super::Deinitialize();
+}
+
+bool UAkUGCRpgWorldSubsystem::RequirePlayable(FString& Error) const
+{
+    if (!bLoaded || !Runtime.GetSnapshot().bStarted || !GetWorld() || GetWorld()->GetNetMode() == NM_Client)
+    {
+        Error = TEXT("试玩尚未开始或当前世界没有权威。");
+        return false;
+    }
+    return true;
+}
+
+bool UAkUGCRpgWorldSubsystem::LoadProjectJson(const FString& Json, FString& Error)
+{
+    if (!GetWorld() || GetWorld()->GetNetMode() == NM_Client)
+    {
+        Error = TEXT("加载玩法需要权威世界。"); return false;
+    }
+    FAkUGCRpgDocument Candidate;
+    if (!FAkUGCRpgDocumentCodec::FromJson(Json, Candidate, &Error) || !Runtime.Load(Candidate, &Error)) { return false; }
+    Runtime.SetRandomSeed(static_cast<int32>(FDateTime::UtcNow().GetTicks() & MAX_int32));
+    ClearVisuals();
+    bLoaded = true; bMoving = false; AttackReadyTime.Reset(); PreviousLocations.Reset();
+    RebuildVisuals();
+    LastStatus = TEXT("玩法文档已加载，机制全部来自文档中的触发器。");
+    return true;
+}
+
+bool UAkUGCRpgWorldSubsystem::LoadExample(FString& Error)
+{
+    FString Json;
+    return FAkUGCRpgDocumentCodec::ToJson(FAkUGCRpgDocumentCodec::CreateExample(), Json, &Error)
+        && LoadProjectJson(Json, Error);
+}
+
+bool UAkUGCRpgWorldSubsystem::StartProject(FString& Error)
+{
+    if (!bLoaded || !GetWorld() || GetWorld()->GetNetMode() == NM_Client)
+    { Error = TEXT("没有已加载的玩法文档。"); return false; }
+    if (!Runtime.Start(&Error)) { return false; }
+    LastStatus = TEXT("左键点地面移动，点 NPC 交互，点附近的敌人攻击。");
+    return true;
+}
+
+void UAkUGCRpgWorldSubsystem::ClearVisuals()
+{
+    for (auto& Pair : Visuals) { if (AActor* Actor = Pair.Value.Get()) { Actor->Destroy(); } }
+    for (auto& Pair : GroundVisuals) { if (AActor* Actor = Pair.Value.Get()) { Actor->Destroy(); } }
+    for (auto& Weak : Environment) { if (AActor* Actor = Weak.Get()) { Actor->Destroy(); } }
+    Visuals.Reset(); GroundVisuals.Reset(); Environment.Reset();
+}
+
+void UAkUGCRpgWorldSubsystem::CloseProject()
+{
+    ClearVisuals(); bLoaded = false; bMoving = false; AttackReadyTime.Reset(); PreviousLocations.Reset();
+    Runtime = FAkUGCRpgRuntime(); LastStatus.Reset();
+}
+
+AActor* UAkUGCRpgWorldSubsystem::FindVisual(FName Id) const
+{
+    const auto* Weak = Visuals.Find(Id);
+    return Weak ? Weak->Get() : nullptr;
+}
+
+FName UAkUGCRpgWorldSubsystem::GetEntityForActor(AActor* Actor) const
+{
+    for (const auto& Pair : Visuals) { if (Pair.Value.Get() == Actor) { return Pair.Key; } }
+    return NAME_None;
+}
+
+FName UAkUGCRpgWorldSubsystem::GetPlayerEntityId() const
+{
+    for (const auto& Entity : Runtime.GetDocument().Entities)
+    {
+        const auto* Unit = Runtime.GetDocument().Units.FindByPredicate([&](const auto& U) { return U.Id == Entity.UnitId; });
+        if (Unit && Unit->Faction == EAkUGCRpgFaction::Friendly) { return Entity.Id; }
+    }
+    return NAME_None;
+}
+
+FAkUGCRpgSnapshot UAkUGCRpgWorldSubsystem::GetSnapshot() const { return Runtime.GetSnapshot(); }
+
+bool UAkUGCRpgWorldSubsystem::ValidateCommandPair(FName SourceId, FName TargetId, double Range, FString& Error) const
+{
+    if (!RequirePlayable(Error)) { return false; }
+    const auto Snapshot = Runtime.GetSnapshot();
+    const auto* Source = Snapshot.Units.FindByPredicate([&](const auto& U) { return U.Id == SourceId; });
+    const auto* Target = Snapshot.Units.FindByPredicate([&](const auto& U) { return U.Id == TargetId; });
+    if (!Source || !Target || !Source->bAlive || !Target->bAlive || SourceId == TargetId)
+    { Error = TEXT("需要两个不同且存活的单位。"); return false; }
+    const auto* Def = Runtime.GetDocument().Units.FindByPredicate([&](const auto& U) { return U.Id == Source->UnitId; });
+    if (!Def || Def->Faction != EAkUGCRpgFaction::Friendly)
+    { Error = TEXT("只有友方单位可以执行玩家命令。"); return false; }
+    if (FVector::DistSquared2D(Source->Location, Target->Location) > Range * Range)
+    { Error = TEXT("距离太远：先点地面走近一些。"); return false; }
+    return true;
+}
+
+bool UAkUGCRpgWorldSubsystem::Interact(FName SourceId, FName TargetId, FString& Error)
+{
+    if (!ValidateCommandPair(SourceId, TargetId, 600.0, Error)) { LastStatus = Error; return false; }
+    const bool Ok = Runtime.Dispatch(EAkUGCRpgEventType::Interact, TargetId, SourceId, &Error);
+    LastStatus = Ok ? TEXT("已交互。") : PlayerFacing(Error);
+    return Ok;
+}
+
+bool UAkUGCRpgWorldSubsystem::Attack(FName SourceId, FName TargetId, FString& Error)
+{
+    const auto Snapshot = Runtime.GetSnapshot();
+    const auto* Source = Snapshot.Units.FindByPredicate([&](const auto& U) { return U.Id == SourceId; });
+    const auto* Target = Snapshot.Units.FindByPredicate([&](const auto& U) { return U.Id == TargetId; });
+    const auto* Def = Source ? Runtime.GetDocument().Units.FindByPredicate([&](const auto& U) { return U.Id == Source->UnitId; }) : nullptr;
+    const auto* TargetDef = Target ? Runtime.GetDocument().Units.FindByPredicate([&](const auto& U) { return U.Id == Target->UnitId; }) : nullptr;
+    if (!Def || !TargetDef || TargetDef->Faction != EAkUGCRpgFaction::Hostile
+        || !ValidateCommandPair(SourceId, TargetId, Def->AttackRange, Error))
+    { if (Error.IsEmpty()) { Error = TEXT("请选择一个存活的敌人。"); } LastStatus = Error; return false; }
+    const double Now = GetWorld()->GetTimeSeconds();
+    if (AttackReadyTime.FindRef(SourceId) > Now)
+    { Error = TEXT("攻击冷却中（0.6 秒）。"); LastStatus = Error; return false; }
+    const FVector SourceLocation = Source->Location;
+    const FVector TargetLocation = Target->Location;
+    // Equipment and buff bonuses apply to player attacks too.
+    const double AttackDamage = Runtime.EffectiveAttackDamage(SourceId);
+    if (!Runtime.Damage(SourceId, TargetId, AttackDamage, &Error)) { LastStatus = PlayerFacing(Error); return false; }
+    AttackReadyTime.Add(SourceId, Now + 0.6);
+    bMoving = false;
+    if (GetWorld()->GetNetMode() != NM_DedicatedServer)
+    {
+        DrawDebugDirectionalArrow(GetWorld(), SourceLocation + FVector(0,0,100), TargetLocation + FVector(0,0,100),
+            55, FColor::Orange, false, 0.45f, 0, 8.0f);
+        DrawDebugSphere(GetWorld(), TargetLocation + FVector(0,0,90), 90, 12, FColor::Red, false, 0.35f, 0, 4);
+    }
+    LastStatus = FString::Printf(TEXT("命中 %s：%.0f 点伤害"), TargetDef ? *TargetDef->DisplayName : *TargetId.ToString(), AttackDamage);
+    UpdateVisuals(); return true;
+}
+
+bool UAkUGCRpgWorldSubsystem::CastAbilitySlot(FName CasterId, int32 Slot, FName TargetId, FString& Error)
+{
+    if (!RequirePlayable(Error)) { LastStatus = Error; return false; }
+    const auto Snapshot = Runtime.GetSnapshot();
+    const auto* Caster = Snapshot.Units.FindByPredicate([&](const auto& U) { return U.Id == CasterId; });
+    const auto* Def = Caster ? Runtime.GetDocument().Units.FindByPredicate([&](const auto& U) { return U.Id == Caster->UnitId; }) : nullptr;
+    if (!Def || Def->Faction != EAkUGCRpgFaction::Friendly || !Def->Abilities.IsValidIndex(Slot))
+    { Error = TEXT("该技能栏没有技能。"); LastStatus = Error; return false; }
+    const FName Ability = Def->Abilities[Slot];
+    if (!Runtime.CastAbility(CasterId, Ability, TargetId, &Error)) { LastStatus = PlayerFacing(Error); return false; }
+    const auto* AbilityDef = Runtime.GetDocument().Abilities.FindByPredicate([&](const auto& A) { return A.Id == Ability; });
+    LastStatus = FString::Printf(TEXT("施放：%s"), AbilityDef ? *AbilityDef->DisplayName : *Ability.ToString());
+    UpdateVisuals();
+    return true;
+}
+
+bool UAkUGCRpgWorldSubsystem::UseItemSlot(FName UnitId, int32 Slot, FName TargetId, FString& Error)
+{
+    if (!RequirePlayable(Error)) { LastStatus = Error; return false; }
+    const auto Snapshot = Runtime.GetSnapshot();
+    const auto* Holder = Snapshot.Units.FindByPredicate([&](const auto& U) { return U.Id == UnitId; });
+    const auto* Def = Holder ? Runtime.GetDocument().Units.FindByPredicate([&](const auto& U) { return U.Id == Holder->UnitId; }) : nullptr;
+    if (!Def || Def->Faction != EAkUGCRpgFaction::Friendly)
+    { Error = TEXT("只有友方单位可以使用物品。"); LastStatus = Error; return false; }
+    const FName ItemId = Holder->Items.IsValidIndex(Slot) ? Holder->Items[Slot] : NAME_None;
+    if (!Runtime.UseItem(UnitId, Slot, TargetId, &Error)) { LastStatus = PlayerFacing(Error); return false; }
+    const auto* ItemInfo = Runtime.GetDocument().Items.FindByPredicate([&](const auto& I) { return I.Id == ItemId; });
+    LastStatus = FString::Printf(TEXT("使用：%s"), ItemInfo ? *ItemInfo->DisplayName : *ItemId.ToString());
+    UpdateVisuals();
+    return true;
+}
+
+AActor* UAkUGCRpgWorldSubsystem::FindGroundItemVisual(FName GroundItemId) const
+{
+    const auto* Weak = GroundVisuals.Find(GroundItemId);
+    return Weak ? Weak->Get() : nullptr;
+}
+
+bool UAkUGCRpgWorldSubsystem::MoveUnit(FName Id, const FVector& Location, FString& Error)
+{
+    if (!RequirePlayable(Error) || !Runtime.Move(Id, Location, &Error)) { LastStatus = PlayerFacing(Error); return false; }
+    UpdateVisuals(); return true;
+}
+
+bool UAkUGCRpgWorldSubsystem::MovePlayerTo(const FVector& Location, FString& Error)
+{
+    if (!RequirePlayable(Error) || Location.ContainsNaN() || FMath::Abs(Location.X) > 5000 || FMath::Abs(Location.Y) > 5000)
+    { if (Error.IsEmpty()) { Error = TEXT("目标点超出了试玩区域。"); } return false; }
+    PlayerMoveTarget = FVector(Location.X, Location.Y, 0); bMoving = true; return true;
+}
+
+void UAkUGCRpgWorldSubsystem::Tick(float DeltaTime)
+{
+    if (!IsTickable()) { return; }
+    FString TimeError;
+    if (!Runtime.AdvanceTime(DeltaTime, &TimeError))
+    {
+        LastStatus = PlayerFacing(TimeError);
+        bMoving = false;
+        return; // Failed time commands are atomic; never continue movement on a rejected tick.
+    }
+    if (bMoving)
+    {
+        const auto S = Runtime.GetSnapshot(); const FName Id = GetPlayerEntityId();
+        const auto* Unit = S.Units.FindByPredicate([&](const auto& U) { return U.Id == Id; });
+        if (Unit && Unit->bAlive)
+        {
+            const FVector Delta = PlayerMoveTarget - Unit->Location;
+            const FVector Next = Unit->Location + Delta.GetClampedToMaxSize(350.0 * DeltaTime);
+            FString Error;
+            if (!Runtime.Move(Id, Next, &Error)) { LastStatus = PlayerFacing(Error); bMoving = false; }
+            else if (Delta.SizeSquared() < 100) { bMoving = false; }
+        }
+        else { bMoving = false; }
+    }
+    UpdateVisuals();
+}
+
+void UAkUGCRpgWorldSubsystem::RebuildVisuals()
+{
+    if (!GetWorld() || GetWorld()->GetNetMode() == NM_DedicatedServer) { return; }
+    UStaticMesh* Plane = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Plane.Plane"));
+    UMaterialInterface* Ground = LoadObject<UMaterialInterface>(nullptr,TEXT("/Game/WoWAuthorized/OrcCitadel/M_OrcEarth.M_OrcEarth"));
+    auto* Floor = GetWorld()->SpawnActor<AStaticMeshActor>(FVector(0,0,-3), FRotator::ZeroRotator);
+    if (Floor)
+    {
+        auto* C = Floor->GetStaticMeshComponent(); C->SetMobility(EComponentMobility::Movable); C->SetStaticMesh(Plane);
+        Floor->SetActorScale3D(FVector(100,100,1)); C->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+        C->SetCollisionResponseToAllChannels(ECR_Ignore); C->SetCollisionResponseToChannel(ECC_Visibility,ECR_Block);
+        if (Ground) { C->SetMaterial(0,Ground); } Environment.Add(Floor);
+    }
+    UpdateVisuals();
+}
+
+AActor* UAkUGCRpgWorldSubsystem::SpawnVisual(const FAkUGCRpgUnitState& Unit)
+{
+    const auto* Def = Runtime.GetDocument().Units.FindByPredicate([&](const auto& U) { return U.Id == Unit.UnitId; });
+    if (!Def || !GetWorld()) { return nullptr; }
+    UStaticMesh* Cylinder = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
+    {
+        auto* Actor = GetWorld()->SpawnActor<AStaticMeshActor>(Unit.Location + FVector(0,0,90), FRotator::ZeroRotator);
+        if (!Actor) { return nullptr; }
+        auto* C = Actor->GetStaticMeshComponent(); C->SetMobility(EComponentMobility::Movable); C->SetStaticMesh(Cylinder);
+        C->SetWorldScale3D(FVector(0.75,0.75,1.8)); C->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+        C->SetCollisionResponseToAllChannels(ECR_Ignore); C->SetCollisionResponseToChannel(ECC_Visibility,ECR_Block);
+        const TCHAR* MatPath = Def->Faction == EAkUGCRpgFaction::Friendly ? TEXT("/Game/Art/Materials/M_UnitBody.M_UnitBody")
+            : TEXT("/Game/Art/Materials/M_StoneWall.M_StoneWall");
+        if (auto* M = LoadObject<UMaterialInterface>(nullptr, MatPath)) { C->SetMaterial(0,M); }
+        if (Def->Faction == EAkUGCRpgFaction::Hostile)
+        {
+            auto* Mesh = LoadObject<USkeletalMesh>(nullptr,TEXT("/Game/WoWAuthorized/Creatures/Gnoll/SK_WoW_Gnoll.SK_WoW_Gnoll"));
+            if (Mesh)
+            {
+                auto* Sk = NewObject<USkeletalMeshComponent>(Actor); Actor->AddInstanceComponent(Sk); Sk->SetupAttachment(C);
+                Sk->SetSkeletalMesh(Mesh); Sk->SetRelativeLocation(FVector(0,0,-50));
+                Sk->SetRelativeScale3D(FVector(1.08/0.75,1.08/0.75,1.08/1.8)); Sk->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+                Sk->RegisterComponent(); C->SetVisibility(false,false);
+            }
+        }
+        // Name tags are drawn by the HUD: TextRender fonts are pre-baked without CJK glyphs.
+        Visuals.Add(Unit.Id,Actor); PreviousLocations.Add(Unit.Id,Unit.Location);
+        return Actor;
+    }
+}
+
+void UAkUGCRpgWorldSubsystem::UpdateVisuals()
+{
+    if (!GetWorld() || GetWorld()->GetNetMode() == NM_DedicatedServer) { return; }
+    const auto Snapshot = Runtime.GetSnapshot();
+    // Decayed runtime-created units leave the snapshot; their actors go with them.
+    for (auto It = Visuals.CreateIterator(); It; ++It)
+    {
+        if (!Snapshot.Units.ContainsByPredicate([&](const auto& U) { return U.Id == It.Key(); }))
+        {
+            if (AActor* Stale = It.Value().Get()) { Stale->Destroy(); }
+            PreviousLocations.Remove(It.Key());
+            It.RemoveCurrent();
+        }
+    }
+    // Ground items: picked-up ones leave the snapshot; new drops get a small labelled marker.
+    for (auto It = GroundVisuals.CreateIterator(); It; ++It)
+    {
+        if (!Snapshot.GroundItems.ContainsByPredicate([&](const auto& G) { return G.Id == It.Key(); }))
+        {
+            if (AActor* Stale = It.Value().Get()) { Stale->Destroy(); }
+            It.RemoveCurrent();
+        }
+    }
+    for (const auto& Ground : Snapshot.GroundItems)
+    {
+        if (FindGroundItemVisual(Ground.Id)) { continue; }
+        auto* Marker = GetWorld()->SpawnActor<AStaticMeshActor>(Ground.Location + FVector(0,0,25), FRotator(0,45,0));
+        if (!Marker) { continue; }
+        auto* C = Marker->GetStaticMeshComponent(); C->SetMobility(EComponentMobility::Movable);
+        C->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")));
+        C->SetWorldScale3D(FVector(0.35)); C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        if (auto* M = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Art/Materials/M_UnitBody.M_UnitBody"))) { C->SetMaterial(0, M); }
+        GroundVisuals.Add(Ground.Id, Marker);
+    }
+    for (const auto& Unit : Snapshot.Units)
+    {
+        auto* Actor = FindVisual(Unit.Id);
+        if (!Actor) { Actor = SpawnVisual(Unit); }
+        if (!Actor) { continue; }
+        Actor->SetActorHiddenInGame(!Unit.bAlive); Actor->SetActorEnableCollision(Unit.bAlive);
+        const FVector Prev = PreviousLocations.FindRef(Unit.Id);
+        const FVector Movement = Unit.Location - Prev;
+        Actor->SetActorLocation(Unit.Location + FVector(0,0,90));
+        if (Movement.SizeSquared2D() > 0.01) { Actor->SetActorRotation(FRotator(0,Movement.Rotation().Yaw,0)); }
+        PreviousLocations.Add(Unit.Id,Unit.Location);
+    }
+}
+
+FString UAkUGCRpgWorldSubsystem::PlayerFacing(const FString& RuntimeError)
+{
+    struct FPhrase { const TCHAR* Key; const TCHAR* Text; };
+    static const FPhrase Phrases[] = {
+        { TEXT("on cooldown"), TEXT("技能冷却中。") },
+        { TEXT("Not enough mana"), TEXT("法力不足。") },
+        { TEXT("No suitable target"), TEXT("施法范围内没有合适的目标。") },
+        { TEXT("invalid for this ability or out of range"), TEXT("目标不适合这个技能，或超出了施法距离。") },
+        { TEXT("stunned"), TEXT("处于眩晕状态，无法行动。") },
+        { TEXT("caster is dead"), TEXT("施法者已经倒下。") },
+        { TEXT("does not have this ability"), TEXT("该单位没有这个技能。") },
+        { TEXT("No item in that slot"), TEXT("这一格物品栏是空的。") },
+        { TEXT("cannot be used"), TEXT("这件物品不能使用。") },
+        { TEXT("live Friendly source"), TEXT("只有存活的友方单位可以这样做。") },
+        { TEXT("Interact requires a live"), TEXT("交互目标已不存在。") },
+        { TEXT("operation budget"), TEXT("触发器执行超出预算，本次操作已撤销。") },
+        { TEXT("depth exceeded"), TEXT("触发器嵌套过深，本次操作已撤销。") },
+        { TEXT("firing budget"), TEXT("计时器在一帧内触发过多，本次时间推进已撤销。") },
+        { TEXT("cap ("), TEXT("数量已达上限，本次操作已撤销。") },
+        { TEXT("divides by zero"), TEXT("表达式除以零，本次操作已撤销。") },
+        { TEXT("Repeat count"), TEXT("重复次数超出 0-1000 范围，本次操作已撤销。") },
+        { TEXT("count must be"), TEXT("数量超出允许范围，本次操作已撤销。") },
+        { TEXT("amount must be"), TEXT("数值超出允许范围，本次操作已撤销。") },
+        { TEXT("damage must be"), TEXT("伤害数值无效。") },
+        { TEXT("clock"), TEXT("游戏时钟异常，本次时间推进已撤销。") },
+        { TEXT("precision"), TEXT("游戏时钟异常，本次时间推进已撤销。") },
+        { TEXT("overflow"), TEXT("数值溢出，本次操作已撤销。") },
+        { TEXT("spatial budget"), TEXT("单位移动超出了地图范围。") },
+        { TEXT("finite bounded coordinates"), TEXT("目标位置无效。") },
+        { TEXT("time advance"), TEXT("时间推进数值无效。") },
+        { TEXT("loaded and started"), TEXT("试玩尚未开始。") },
+        { TEXT("live registered"), TEXT("单位已经倒下或不存在。") },
+        { TEXT("not registered"), TEXT("引用的对象不存在。") },
+    };
+    for (const FPhrase& Phrase : Phrases)
+    {
+        if (RuntimeError.Contains(Phrase.Key)) { return Phrase.Text; }
+    }
+    if (RuntimeError.IsEmpty()) { return FString(); }
+    // Players never see raw English; developers find the original in the log.
+    UE_LOG(LogTemp, Warning, TEXT("[AkUGCRpg] Unmapped runtime error shown as a generic notice: %s"), *RuntimeError);
+    return TEXT("操作未完成（详细原因已写入日志）。");
+}

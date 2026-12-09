@@ -1,0 +1,82 @@
+#pragma once
+#include "EditorSubsystem.h"
+#include "Rpg/AkUGCRpgDocument.h"
+#include "AkUGCRpgCreatorSubsystem.generated.h"
+
+UENUM(BlueprintType)
+enum class EAkUGCRpgAuthorElement : uint8
+{
+    Unit, Item, Entity, Region, Variable, Trigger, Ability, Buff, Quest
+};
+
+/** Authoring state is separate from RPG runtime state. */
+UCLASS()
+class AKUGCEDITOR_API UAkUGCRpgCreatorSubsystem : public UEditorSubsystem
+{
+    GENERATED_BODY()
+public:
+    UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
+    bool NewExample(FString& Error);
+    UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
+    void OpenPanel();
+    UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
+    bool ApplyDocumentJson(const FString& Json,FString& Error);
+    UFUNCTION(BlueprintPure,Category="UGC|RPG Creator")
+    FString ExportDocumentJson() const;
+    UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
+    bool SaveProject(const FString& Path,FString& Error);
+    UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
+    bool LoadProject(const FString& Path,FString& Error);
+    UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
+    bool Undo();
+    UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
+    bool Redo();
+    UFUNCTION(BlueprintPure,Category="UGC|RPG Creator")
+    bool HasProject() const {return bOpen;}
+    UFUNCTION(BlueprintPure,Category="UGC|RPG Creator")
+    int64 GetRevision() const {return Revision;}
+    UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
+    FString TestExampleMechanisms() const;
+    UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
+    bool AddElement(EAkUGCRpgAuthorElement Kind,FName& OutId,FString& Error);
+    UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
+    bool DuplicateElement(EAkUGCRpgAuthorElement Kind,FName Id,FName& OutId,FString& Error);
+    UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
+    bool DeleteElement(EAkUGCRpgAuthorElement Kind,FName Id,FString& Error);
+    UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
+    bool RenameIdentifier(FName Id,FName NewId,FString& Error);
+    UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
+    bool MoveTrigger(FName Id,int32 Offset,FString& Error);
+    UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
+    bool SetTriggerEvent(FName Id,EAkUGCRpgEventType Event,FName Key,FString& Error);
+    UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
+    bool AddCondition(FName TriggerId,FString& Error);
+    UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
+    bool DeleteCondition(FName TriggerId,int32 Index,FString& Error);
+    UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
+    bool AddAction(FName TriggerId,EAkUGCRpgActionType Type,FString& Error);
+    /** Inserts before Index (Num appends). If/Repeat/ForEach also insert their End, keeping blocks balanced. */
+    UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
+    bool InsertAction(FName TriggerId,int32 Index,EAkUGCRpgActionType Type,FString& Error);
+    /** Deleting a block opener unwraps it: its Else/End markers go, its body actions stay. */
+    UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
+    bool DeleteAction(FName TriggerId,int32 Index,FString& Error);
+    UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
+    bool MoveAction(FName TriggerId,int32 Index,int32 Offset,FString& Error);
+    UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
+    bool SetActionType(FName TriggerId,int32 Index,EAkUGCRpgActionType Type,FString& Error);
+    UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
+    bool SetEntityLocation(FName Id,const FVector& Location,FString& Error);
+    UFUNCTION(BlueprintCallable,Category="UGC|RPG Creator")
+    bool SetRegionBounds(FName Id,const FVector& Center,const FVector& Extent,FString& Error);
+    bool ApplyDocument(const FAkUGCRpgDocument& Candidate,FString& Error);
+    const FAkUGCRpgDocument& GetDocument() const {return Document;}
+    bool CanUndo() const {return !UndoHistory.IsEmpty();}
+    bool CanRedo() const {return !RedoHistory.IsEmpty();}
+    static FString DefaultPath();
+private:
+    FAkUGCRpgDocument Document;
+    TArray<FAkUGCRpgDocument> UndoHistory,RedoHistory;
+    int64 Revision=0;
+    bool bOpen=false;
+};

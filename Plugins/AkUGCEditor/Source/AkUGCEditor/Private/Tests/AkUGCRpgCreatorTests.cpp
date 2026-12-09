@@ -1,0 +1,308 @@
+#include "Misc/AutomationTest.h"
+#include "Editor.h"
+#include "Rpg/AkUGCRpgCreatorSubsystem.h"
+#include "Rpg/AkUGCRpgRuntime.h"
+#include "Misc/Paths.h"
+#include "Widgets/SAkUGCRpgMapCanvas.h"
+#include "InputCoreTypes.h"
+
+#if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgCreatorWorkflowTest,"AkUGC.Editor.RpgCreator.AuthorSaveReloadMechanisms",EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgCreatorWorkflowTest::RunTest(const FString& Parameters)
+{
+    auto* Creator=GEditor?GEditor->GetEditorSubsystem<UAkUGCRpgCreatorSubsystem>():nullptr;
+    if(!TestNotNull(TEXT("Creator subsystem"),Creator)){return false;}
+    FString Error;
+    if(!Creator->NewExample(Error)){AddError(Error);return false;}
+    auto Draft=Creator->GetDocument();
+    for(auto& T:Draft.Triggers)
+    {
+        for(auto& C:T.Conditions){if(C.Variable==TEXT("kills")){C.Value=2;}}
+        for(auto& A:T.Actions){if(A.Type==EAkUGCRpgActionType::AddVariable&&A.Key==TEXT("gold")){A.Amount=250;}}
+    }
+    TestTrue(TEXT("Apply authored mechanics"),Creator->ApplyDocument(Draft,Error));
+    TestTrue(TEXT("Undo"),Creator->Undo());TestTrue(TEXT("Redo"),Creator->Redo());
+    const FString File=FPaths::ProjectSavedDir()/TEXT("RpgCreatorTests/EditedRpg.json");
+    TestTrue(TEXT("Save"),Creator->SaveProject(File,Error));
+    TestTrue(TEXT("Reset"),Creator->NewExample(Error));
+    TestTrue(TEXT("Reload"),Creator->LoadProject(File,Error));
+    FAkUGCRpgRuntime Runtime;
+    TestTrue(TEXT("Load shared runtime"),Runtime.Load(Creator->GetDocument(),&Error));
+    TestTrue(TEXT("Start"),Runtime.Start(&Error));
+    Runtime.Dispatch(EAkUGCRpgEventType::Interact,TEXT("quest_giver"),TEXT("hero"),&Error);
+    Runtime.Damage(TEXT("hero"),TEXT("wolf_1"),90,&Error);
+    Runtime.Damage(TEXT("hero"),TEXT("wolf_2"),90,&Error);
+    Runtime.Dispatch(EAkUGCRpgEventType::Interact,TEXT("quest_giver"),TEXT("hero"),&Error);
+    const auto S=Runtime.GetSnapshot();
+    TestEqual(TEXT("Edited target completes after two kills"),S.Variables.FindRef(TEXT("quest_state")),3);
+    TestEqual(TEXT("Edited reward persisted"),S.Variables.FindRef(TEXT("gold")),250);
+    TestEqual(TEXT("Item awarded once"),S.Inventory.FindRef(TEXT("token")),1);
+    const FString Before=Creator->ExportDocumentJson();
+    TestFalse(TEXT("Invalid author document rejected"),Creator->ApplyDocumentJson(TEXT("{\"schemaVersion\":1,\"unknown\":5}"),Error));
+    TestEqual(TEXT("Failed edits preserve document"),Creator->ExportDocumentJson(),Before);
+    Creator->NewExample(Error);
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgAuthorStructureTest,"AkUGC.Editor.RpgCreator.VisualStructureAndReferences",EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgAuthorStructureTest::RunTest(const FString& Parameters)
+{
+    auto* C=GEditor?GEditor->GetEditorSubsystem<UAkUGCRpgCreatorSubsystem>():nullptr;
+    if(!TestNotNull(TEXT("Creator"),C)){return false;}
+    FString E;FName Id,Copy;C->NewExample(E);
+    const FString Before=C->ExportDocumentJson();const int64 Revision=C->GetRevision();
+    TestFalse(TEXT("Referenced unit cannot be deleted"),C->DeleteElement(EAkUGCRpgAuthorElement::Unit,TEXT("gnoll"),E));
+    TestEqual(TEXT("Failed deletion preserves revision"),C->GetRevision(),Revision);
+    TestEqual(TEXT("Failed deletion preserves data"),C->ExportDocumentJson(),Before);
+    TestTrue(TEXT("Rename unit"),C->RenameIdentifier(TEXT("gnoll"),TEXT("enemy_type"),E));
+    TestEqual(TEXT("Rename updates instance references"),C->GetDocument().Entities[2].UnitId,FName(TEXT("enemy_type")));
+    TestEqual(TEXT("Rename updates death event references"),C->GetDocument().Triggers[1].EventKey,FName(TEXT("enemy_type")));
+    TestTrue(TEXT("Rename variable"),C->RenameIdentifier(TEXT("kills"),TEXT("progress"),E));
+    TestEqual(TEXT("Rename updates action reference"),C->GetDocument().Triggers[1].Actions[0].Key,FName(TEXT("progress")));
+    TestEqual(TEXT("Rename updates condition reference"),C->GetDocument().Triggers[2].Conditions[1].Variable,FName(TEXT("progress")));
+    TestFalse(TEXT("Existing identifier rejected"),C->RenameIdentifier(TEXT("progress"),TEXT("gold"),E));
+    for(const auto Kind:{EAkUGCRpgAuthorElement::Unit,EAkUGCRpgAuthorElement::Item,EAkUGCRpgAuthorElement::Entity,EAkUGCRpgAuthorElement::Region,EAkUGCRpgAuthorElement::Variable,EAkUGCRpgAuthorElement::Trigger})
+    {
+        TestTrue(TEXT("Add element"),C->AddElement(Kind,Id,E));
+        TestTrue(TEXT("Duplicate element"),C->DuplicateElement(Kind,Id,Copy,E));
+        TestTrue(TEXT("Copies have unique IDs"),Id!=Copy);
+        TestTrue(TEXT("Delete unused copy"),C->DeleteElement(Kind,Copy,E));
+        TestTrue(TEXT("Delete unused element"),C->DeleteElement(Kind,Id,E));
+    }
+    TestTrue(TEXT("Add trigger"),C->AddElement(EAkUGCRpgAuthorElement::Trigger,Id,E));
+    TestTrue(TEXT("Set region event"),C->SetTriggerEvent(Id,EAkUGCRpgEventType::RegionEnter,TEXT("forest"),E));
+    TestFalse(TEXT("Wrong-kind event reference rejected"),C->SetTriggerEvent(Id,EAkUGCRpgEventType::UnitKilled,TEXT("forest"),E));
+    TestTrue(TEXT("Add condition"),C->AddCondition(Id,E));
+    TestTrue(TEXT("Add variable action"),C->AddAction(Id,EAkUGCRpgActionType::AddVariable,E));
+    TestTrue(TEXT("Add message action"),C->AddAction(Id,EAkUGCRpgActionType::Message,E));
+    TestTrue(TEXT("Reorder actions"),C->MoveAction(Id,1,-1,E));
+    TestTrue(TEXT("Switch action type with valid default reference"),C->SetActionType(Id,0,EAkUGCRpgActionType::GiveItem,E));
+    const auto* T=C->GetDocument().Triggers.FindByPredicate([Id](const auto& V){return V.Id==Id;});
+    TestTrue(TEXT("Type switch removes stale text and gives item key"),T&&T->Actions[0].Text.IsEmpty()&&T->Actions[0].Key==TEXT("token"));
+    TestTrue(TEXT("Move trigger"),C->MoveTrigger(Id,-1,E));
+    TestTrue(TEXT("Delete condition"),C->DeleteCondition(Id,0,E));
+    TestTrue(TEXT("Delete action"),C->DeleteAction(Id,1,E));
+    const FString File=FPaths::ProjectSavedDir()/TEXT("RpgCreatorTests/Structure.json");
+    TestTrue(TEXT("Save structure"),C->SaveProject(File,E));TestTrue(TEXT("Load structure"),C->LoadProject(File,E));
+    TestTrue(TEXT("Shared codec validates author output"),FAkUGCRpgDocumentCodec::Validate(C->GetDocument(),&E));
+    TestTrue(TEXT("Undo author structure"),C->Undo());TestTrue(TEXT("Redo author structure"),C->Redo());
+    TestFalse(TEXT("Unknown author element kind rejected"),C->AddElement(static_cast<EAkUGCRpgAuthorElement>(255),Copy,E));
+    TestFalse(TEXT("Invalid action index rejected"),C->DeleteAction(Id,-1,E));
+    TestFalse(TEXT("Unknown action type rejected"),C->SetActionType(Id,0,static_cast<EAkUGCRpgActionType>(255),E));
+    TestTrue(TEXT("Move entity by author map command"),C->SetEntityLocation(TEXT("hero"),FVector(150,200,0),E));
+    TestEqual(TEXT("Document stores author position"),C->GetDocument().Entities[0].Location,FVector(150,200,0));
+    TestTrue(TEXT("Undo map move"),C->Undo());
+    TestEqual(TEXT("Undo restores original position"),C->GetDocument().Entities[0].Location,FVector::ZeroVector);
+    TestTrue(TEXT("Resize author region"),C->SetRegionBounds(TEXT("forest"),FVector(1000,0,0),FVector(700,500,300),E));
+    TestFalse(TEXT("Invalid region extent rejected"),C->SetRegionBounds(TEXT("forest"),FVector::ZeroVector,FVector(-1,50,50),E));
+    TestEqual(TEXT("Rejected region leaves valid extent"),C->GetDocument().Regions[0].Extent,FVector(700,500,300));
+    TestTrue(TEXT("Select timer event"),C->SetTriggerEvent(Id,EAkUGCRpgEventType::Timer,NAME_None,E));
+    auto TimerDraft=C->GetDocument();
+    auto* Timer=TimerDraft.Triggers.FindByPredicate([Id](const auto& V){return V.Id==Id;});
+    if(Timer){Timer->TimerPeriodSeconds=2.5;Timer->bTimerRepeating=true;}
+    TestTrue(TEXT("Apply timer author values"),C->ApplyDocument(TimerDraft,E));
+    TestTrue(TEXT("Save timer author values"),C->SaveProject(File,E));TestTrue(TEXT("Reload timer author values"),C->LoadProject(File,E));
+    const auto* TimerRead=C->GetDocument().Triggers.FindByPredicate([Id](const auto& V){return V.Id==Id;});
+    TestTrue(TEXT("Timer fields persisted"),TimerRead&&TimerRead->TimerPeriodSeconds==2.5&&TimerRead->bTimerRepeating);
+    TestTrue(TEXT("Switch event clears stale timer fields"),C->SetTriggerEvent(Id,EAkUGCRpgEventType::GameStart,NAME_None,E));
+    TimerRead=C->GetDocument().Triggers.FindByPredicate([Id](const auto& V){return V.Id==Id;});
+    TestTrue(TEXT("Non timer fields restored to defaults"),TimerRead&&TimerRead->TimerPeriodSeconds==1.0&&!TimerRead->bTimerRepeating);
+    C->NewExample(E);return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgMapInputTest,"AkUGC.Editor.RpgCreator.MapCanvasDragTransactions",EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgMapInputTest::RunTest(const FString& Parameters)
+{
+    auto* C=GEditor?GEditor->GetEditorSubsystem<UAkUGCRpgCreatorSubsystem>():nullptr;
+    if(!C){return false;}FString E;C->NewExample(E);
+    const auto Canvas=SNew(SAkUGCRpgMapCanvas,C);
+    const FGeometry G=FGeometry::MakeRoot(FVector2D(720,380),FSlateLayoutTransform());
+    TSet<FKey> Pressed;Pressed.Add(EKeys::LeftMouseButton);
+    const FVector2D Start(296,190),End(312,174); // hero (0,0) -> snapped (100,100)
+    FPointerEvent Down(0,Start,Start,Pressed,EKeys::LeftMouseButton,0,FModifierKeysState());
+    FPointerEvent Move(0,End,Start,Pressed,EKeys::Invalid,0,FModifierKeysState());
+    FPointerEvent Up(0,End,End,TSet<FKey>(),EKeys::LeftMouseButton,0,FModifierKeysState());
+    TestTrue(TEXT("Canvas captures a unit"),Canvas->OnMouseButtonDown(G,Down).IsEventHandled());
+    Canvas->OnMouseMove(G,Move);
+    TestFalse(TEXT("Drag preview does not write history"),C->CanUndo());
+    Canvas->OnMouseButtonUp(G,Up);
+    TestEqual(TEXT("Mouse release commits snapped position"),C->GetDocument().Entities[0].Location,FVector(100,100,0));
+    TestTrue(TEXT("Undo one drag"),C->Undo());TestFalse(TEXT("One drag is one history entry"),C->CanUndo());
+    TestEqual(TEXT("Undo original position"),C->GetDocument().Entities[0].Location,FVector::ZeroVector);
+    Canvas->OnMouseButtonDown(G,Down);Canvas->OnMouseMove(G,Move);
+    Canvas->OnMouseCaptureLost(FCaptureLostEvent());
+    TestEqual(TEXT("Lost capture discards drag preview"),C->GetDocument().Entities[0].Location,FVector::ZeroVector);
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgAuthorExpressionTest,"AkUGC.Editor.RpgCreator.ExpressionsAndUnitActions",EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgAuthorExpressionTest::RunTest(const FString& Parameters)
+{
+    auto* C=GEditor?GEditor->GetEditorSubsystem<UAkUGCRpgCreatorSubsystem>():nullptr;
+    if(!TestNotNull(TEXT("Creator"),C)){return false;}
+    FString E;FName Id;C->NewExample(E);
+    // count_kill (UnitKilled) has a triggering unit; a GameStart trigger does not.
+    TestTrue(TEXT("Add kill action on death event"),C->AddAction(TEXT("count_kill"),EAkUGCRpgActionType::ReviveUnit,E));
+    TestTrue(TEXT("Death event defaults to triggering unit"),C->GetDocument().Triggers[1].Actions.Last().Key.IsNone());
+    TestTrue(TEXT("Add start trigger"),C->AddElement(EAkUGCRpgAuthorElement::Trigger,Id,E));
+    TestTrue(TEXT("Add damage on GameStart"),C->AddAction(Id,EAkUGCRpgActionType::DamageUnit,E));
+    const auto* Start=C->GetDocument().Triggers.FindByPredicate([Id](const auto& T){return T.Id==Id;});
+    TestTrue(TEXT("GameStart defaults to a concrete entity"),Start&&Start->Actions.Last().Key==TEXT("hero")&&Start->Actions.Last().Amount==50);
+    TestTrue(TEXT("Add trigger toggle"),C->AddAction(Id,EAkUGCRpgActionType::DisableTrigger,E));
+    for(const auto Type:{EAkUGCRpgActionType::HealUnit,EAkUGCRpgActionType::KillUnit,EAkUGCRpgActionType::RemoveItem,EAkUGCRpgActionType::EnableTrigger})
+    {TestTrue(TEXT("Switch to new action type with valid defaults"),C->SetActionType(Id,0,Type,E));}
+
+    auto Draft=C->GetDocument();
+    auto& Reward=Draft.Triggers[3].Actions[1];
+    Reward.Amount=0;Reward.AmountExpression.Left.Type=EAkUGCRpgOperandType::Variable;Reward.AmountExpression.Left.Key=TEXT("kills");
+    Reward.AmountExpression.Operator=EAkUGCRpgArithmetic::Multiply;Reward.AmountExpression.Right.Value=40;
+    Draft.Triggers[3].Actions[3].Text=TEXT("击杀 {kills} 次，金币 {gold}");
+    TestTrue(TEXT("Apply expression reward"),C->ApplyDocument(Draft,E));
+    TestTrue(TEXT("Rename variable"),C->RenameIdentifier(TEXT("kills"),TEXT("slain"),E));
+    const auto& Renamed=C->GetDocument().Triggers[3].Actions;
+    TestEqual(TEXT("Rename updates expression operand"),Renamed[1].AmountExpression.Left.Key,FName(TEXT("slain")));
+    TestEqual(TEXT("Rename updates message placeholder only"),Renamed[3].Text,FString(TEXT("击杀 {slain} 次，金币 {gold}")));
+    TestFalse(TEXT("Referenced variable cannot be deleted"),C->DeleteElement(EAkUGCRpgAuthorElement::Variable,TEXT("slain"),E));
+    TestTrue(TEXT("Rename toggled trigger"),C->RenameIdentifier(TEXT("accept_quest"),TEXT("take_quest"),E));
+    Start=C->GetDocument().Triggers.FindByPredicate([Id](const auto& T){return T.Id==Id;});
+    TestTrue(TEXT("Rename updates trigger toggle reference"),Start&&Start->Actions.Last().Key==TEXT("take_quest"));
+    TestFalse(TEXT("Toggled trigger cannot be deleted"),C->DeleteElement(EAkUGCRpgAuthorElement::Trigger,TEXT("take_quest"),E));
+    TestTrue(TEXT("Remove helper trigger"),C->DeleteElement(EAkUGCRpgAuthorElement::Trigger,Id,E));
+
+    const FString File=FPaths::ProjectSavedDir()/TEXT("RpgCreatorTests/Expressions.json");
+    TestTrue(TEXT("Save"),C->SaveProject(File,E));TestTrue(TEXT("Reload"),C->LoadProject(File,E));
+    FAkUGCRpgRuntime R;
+    TestTrue(TEXT("Runtime loads authored expressions"),R.Load(C->GetDocument(),&E)&&R.Start(&E));
+    R.Dispatch(EAkUGCRpgEventType::Interact,TEXT("quest_giver"),TEXT("hero"),&E);
+    for(const TCHAR* Wolf:{TEXT("wolf_1"),TEXT("wolf_2"),TEXT("wolf_3")}){R.Damage(TEXT("hero"),Wolf,90,&E);}
+    R.Dispatch(EAkUGCRpgEventType::Interact,TEXT("quest_giver"),TEXT("hero"),&E);
+    const auto S=R.GetSnapshot();
+    TestEqual(TEXT("Reward scales with authored expression"),S.Variables.FindRef(TEXT("gold")),120);
+    TestEqual(TEXT("Interpolated reward message"),S.Messages.Last(),FString(TEXT("击杀 3 次，金币 120")));
+    C->NewExample(E);return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgAuthorControlFlowTest,"AkUGC.Editor.RpgCreator.ControlFlowBlocks",EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgAuthorControlFlowTest::RunTest(const FString& Parameters)
+{
+    auto* C=GEditor?GEditor->GetEditorSubsystem<UAkUGCRpgCreatorSubsystem>():nullptr;
+    if(!TestNotNull(TEXT("Creator"),C)){return false;}
+    FString E;FName Id;C->NewExample(E);
+    const auto Actions=[C,&Id](){return C->GetDocument().Triggers.FindByPredicate([&Id](const auto& T){return T.Id==Id;})->Actions;};
+    TestTrue(TEXT("Add trigger"),C->AddElement(EAkUGCRpgAuthorElement::Trigger,Id,E));
+    TestTrue(TEXT("Add If pairs End"),C->AddAction(Id,EAkUGCRpgActionType::If,E));
+    TestTrue(TEXT("If + End"),Actions().Num()==2&&Actions()[1].Type==EAkUGCRpgActionType::End);
+    TestTrue(TEXT("Insert Else into If"),C->InsertAction(Id,1,EAkUGCRpgActionType::Else,E));
+    TestTrue(TEXT("Insert unit loop into then-branch"),C->InsertAction(Id,1,EAkUGCRpgActionType::ForEachUnitOfType,E));
+    TestTrue(TEXT("Picked unit action in GameStart loop body"),C->InsertAction(Id,2,EAkUGCRpgActionType::KillUnit,E));
+    TestTrue(TEXT("Loop body defaults to a concrete entity on GameStart"),Actions()[2].Key==TEXT("hero"));
+    TestTrue(TEXT("Clear key to the picked unit"),[&](){auto D=C->GetDocument();for(auto& T:D.Triggers){if(T.Id==Id){T.Actions[2].Key=NAME_None;}}return C->ApplyDocument(D,E);}());
+    TestFalse(TEXT("Stray End rejected"),C->InsertAction(Id,0,EAkUGCRpgActionType::End,E));
+    TestTrue(TEXT("Add Repeat"),C->AddAction(Id,EAkUGCRpgActionType::Repeat,E));
+    TestTrue(TEXT("Add RunTrigger"),C->InsertAction(Id,Actions().Num()-1,EAkUGCRpgActionType::RunTrigger,E));
+    TestEqual(TEXT("RunTrigger checks conditions by default"),Actions()[Actions().Num()-2].Amount,1);
+    TestTrue(TEXT("Rename variable used by If condition"),C->RenameIdentifier(TEXT("quest_state"),TEXT("stage"),E));
+    TestEqual(TEXT("If condition renamed"),Actions()[0].Condition.Variable,FName(TEXT("stage")));
+    // [If, ForEach, Kill, End, Else, End, Repeat, RunTrigger, End]
+    TestEqual(TEXT("Structure"),Actions().Num(),9);
+    TestTrue(TEXT("Delete If unwraps"),C->DeleteAction(Id,0,E));
+    TestTrue(TEXT("Else/End removed, body kept"),Actions().Num()==6&&Actions()[0].Type==EAkUGCRpgActionType::ForEachUnitOfType&&Actions()[3].Type==EAkUGCRpgActionType::Repeat);
+    TestFalse(TEXT("Unwrap rejected while the body uses the picked unit"),C->DeleteAction(Id,0,E));
+    TestEqual(TEXT("Rejected unwrap keeps structure"),Actions().Num(),6);
+    TestTrue(TEXT("Function event selectable"),C->SetTriggerEvent(Id,EAkUGCRpgEventType::Function,NAME_None,E));
+    const FString File=FPaths::ProjectSavedDir()/TEXT("RpgCreatorTests/ControlFlow.json");
+    TestTrue(TEXT("Save"),C->SaveProject(File,E));TestTrue(TEXT("Reload"),C->LoadProject(File,E));
+    TestTrue(TEXT("Reloaded structure validates"),FAkUGCRpgDocumentCodec::Validate(C->GetDocument(),&E));
+    C->NewExample(E);return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgAuthorUnitOrderTest,"AkUGC.Editor.RpgCreator.UnitOrders",EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgAuthorUnitOrderTest::RunTest(const FString& Parameters)
+{
+    auto* C=GEditor?GEditor->GetEditorSubsystem<UAkUGCRpgCreatorSubsystem>():nullptr;
+    if(!TestNotNull(TEXT("Creator"),C)){return false;}
+    FString E;FName Id;C->NewExample(E);
+    const auto Actions=[C,&Id](){return C->GetDocument().Triggers.FindByPredicate([&Id](const auto& T){return T.Id==Id;})->Actions;};
+    TestTrue(TEXT("Add trigger"),C->AddElement(EAkUGCRpgAuthorElement::Trigger,Id,E));
+    TestTrue(TEXT("Add CreateUnit"),C->AddAction(Id,EAkUGCRpgActionType::CreateUnit,E));
+    TestTrue(TEXT("CreateUnit defaults"),Actions()[0].Key==TEXT("hero_unit")&&Actions()[0].Target==TEXT("forest")&&Actions()[0].Amount==1);
+    TestTrue(TEXT("Add OrderAttack"),C->AddAction(Id,EAkUGCRpgActionType::OrderAttack,E));
+    TestTrue(TEXT("Attack defaults to a hostile victim"),Actions()[1].Key==TEXT("hero")&&Actions()[1].Target==TEXT("wolf_1"));
+    TestTrue(TEXT("Add OrderMove"),C->AddAction(Id,EAkUGCRpgActionType::OrderMove,E));
+    TestTrue(TEXT("Add OrderStop"),C->AddAction(Id,EAkUGCRpgActionType::OrderStop,E));
+    TestTrue(TEXT("Rename region"),C->RenameIdentifier(TEXT("forest"),TEXT("woods"),E));
+    TestTrue(TEXT("Rename updates action targets"),Actions()[0].Target==TEXT("woods")&&Actions()[2].Target==TEXT("woods"));
+    TestFalse(TEXT("Targeted region cannot be deleted"),C->DeleteElement(EAkUGCRpgAuthorElement::Region,TEXT("woods"),E));
+    auto D=C->GetDocument();D.Units[2].AcquireRange=650;D.Units[2].MoveSpeed=220;
+    TestTrue(TEXT("Apply AI fields"),C->ApplyDocument(D,E));
+    TestTrue(TEXT("AI fields exported"),C->ExportDocumentJson().Contains(TEXT("acquireRange")));
+    const FString File=FPaths::ProjectSavedDir()/TEXT("RpgCreatorTests/UnitOrders.json");
+    TestTrue(TEXT("Save"),C->SaveProject(File,E));TestTrue(TEXT("Reload"),C->LoadProject(File,E));
+    TestEqual(TEXT("AI fields persisted"),C->GetDocument().Units[2].AcquireRange,650.0);
+    C->NewExample(E);return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgAuthorAbilityTest,"AkUGC.Editor.RpgCreator.AbilitiesAndBuffs",EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgAuthorAbilityTest::RunTest(const FString& Parameters)
+{
+    auto* C=GEditor?GEditor->GetEditorSubsystem<UAkUGCRpgCreatorSubsystem>():nullptr;
+    if(!TestNotNull(TEXT("Creator"),C)){return false;}
+    FString E;FName Ability,Buff,Copy,Id;C->NewExample(E);
+    TestFalse(TEXT("CastAbility needs an ability first"),C->AddAction(TEXT("accept_quest"),EAkUGCRpgActionType::CastAbility,E));
+    TestTrue(TEXT("Add buff"),C->AddElement(EAkUGCRpgAuthorElement::Buff,Buff,E));
+    TestTrue(TEXT("Add ability"),C->AddElement(EAkUGCRpgAuthorElement::Ability,Ability,E));
+    TestTrue(TEXT("Duplicate ability"),C->DuplicateElement(EAkUGCRpgAuthorElement::Ability,Ability,Copy,E));
+    TestTrue(TEXT("Delete unused copy"),C->DeleteElement(EAkUGCRpgAuthorElement::Ability,Copy,E));
+    auto D=C->GetDocument();
+    D.Abilities[0].Buff=Buff;D.Units[0].Abilities={Ability};D.Units[0].MaxMana=80;
+    TestTrue(TEXT("Wire ability to buff and hero"),C->ApplyDocument(D,E));
+    TestTrue(TEXT("Add AbilityCast trigger"),C->AddElement(EAkUGCRpgAuthorElement::Trigger,Id,E));
+    TestTrue(TEXT("AbilityCast event"),C->SetTriggerEvent(Id,EAkUGCRpgEventType::AbilityCast,Ability,E));
+    TestTrue(TEXT("Caster is the current unit"),C->AddAction(Id,EAkUGCRpgActionType::ApplyBuff,E));
+    TestTrue(TEXT("Cast action"),C->AddAction(Id,EAkUGCRpgActionType::CastAbility,E));
+    TestTrue(TEXT("Rename buff"),C->RenameIdentifier(Buff,TEXT("chill"),E));
+    TestTrue(TEXT("Rename ability"),C->RenameIdentifier(Ability,TEXT("frost"),E));
+    const auto& R=C->GetDocument();
+    const auto* T=R.Triggers.FindByPredicate([&Id](const auto& V){return V.Id==Id;});
+    TestTrue(TEXT("Renames reach ability buff, unit list, event key and action targets"),R.Abilities[0].Buff==TEXT("chill")&&R.Units[0].Abilities[0]==TEXT("frost")
+        &&T&&T->EventKey==TEXT("frost")&&T->Actions[0].Target==TEXT("chill")&&T->Actions[1].Target==TEXT("frost"));
+    TestFalse(TEXT("Referenced buff cannot be deleted"),C->DeleteElement(EAkUGCRpgAuthorElement::Buff,TEXT("chill"),E));
+    TestFalse(TEXT("Owned ability cannot be deleted"),C->DeleteElement(EAkUGCRpgAuthorElement::Ability,TEXT("frost"),E));
+    const FString File=FPaths::ProjectSavedDir()/TEXT("RpgCreatorTests/Abilities.json");
+    TestTrue(TEXT("Save"),C->SaveProject(File,E));TestTrue(TEXT("Reload"),C->LoadProject(File,E));
+    TestTrue(TEXT("Abilities persisted"),C->GetDocument().Abilities.Num()==1&&C->GetDocument().Buffs.Num()==1&&C->GetDocument().Units[0].MaxMana==80.0);
+    C->NewExample(E);return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgAuthorItemTest,"AkUGC.Editor.RpgCreator.ItemsAndDrops",EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgAuthorItemTest::RunTest(const FString& Parameters)
+{
+    auto* C=GEditor?GEditor->GetEditorSubsystem<UAkUGCRpgCreatorSubsystem>():nullptr;
+    if(!TestNotNull(TEXT("Creator"),C)){return false;}
+    FString E;FName Sword,Ability,Id;C->NewExample(E);
+    TestFalse(TEXT("Unit item actions need a carried item"),C->AddAction(TEXT("accept_quest"),EAkUGCRpgActionType::GiveUnitItem,E));
+    TestTrue(TEXT("Add item"),C->AddElement(EAkUGCRpgAuthorElement::Item,Sword,E));
+    TestTrue(TEXT("Add ability"),C->AddElement(EAkUGCRpgAuthorElement::Ability,Ability,E));
+    auto D=C->GetDocument();
+    auto* Item=D.Items.FindByPredicate([&Sword](const auto& I){return I.Id==Sword;});
+    Item->Kind=EAkUGCRpgItemKind::Equipment;Item->AttackBonus=15;Item->UseAbility=Ability;
+    D.Units[0].InventorySlots=6;
+    FAkUGCRpgDropDefinition Drop;Drop.Item=Sword;Drop.Chance=0.25;D.Units[2].Drops={Drop};
+    TestTrue(TEXT("Wire equipment, slots and drops"),C->ApplyDocument(D,E));
+    TestTrue(TEXT("Stash GiveItem still defaults to the stash item"),C->AddAction(TEXT("accept_quest"),EAkUGCRpgActionType::GiveItem,E)
+        &&C->GetDocument().Triggers[0].Actions.Last().Key==TEXT("token"));
+    TestTrue(TEXT("Pickup trigger"),C->AddElement(EAkUGCRpgAuthorElement::Trigger,Id,E));
+    TestTrue(TEXT("ItemPickedUp event"),C->SetTriggerEvent(Id,EAkUGCRpgEventType::ItemPickedUp,Sword,E));
+    TestTrue(TEXT("Give carried item to the picker"),C->AddAction(Id,EAkUGCRpgActionType::GiveUnitItem,E));
+    TestTrue(TEXT("Place ground item"),C->AddAction(Id,EAkUGCRpgActionType::CreateGroundItem,E));
+    auto Placed=C->GetDocument();
+    for(auto& V:Placed.Triggers){if(V.Id==Id){V.Actions[1].Key=Sword;}}
+    TestTrue(TEXT("Ground item references the equipment"),C->ApplyDocument(Placed,E));
+    TestTrue(TEXT("Rename item"),C->RenameIdentifier(Sword,TEXT("blade"),E));
+    TestTrue(TEXT("Rename ability"),C->RenameIdentifier(Ability,TEXT("slash"),E));
+    const auto R=C->GetDocument();
+    const auto* T=R.Triggers.FindByPredicate([&Id](const auto& V){return V.Id==Id;});
+    const auto* Renamed=R.Items.FindByPredicate([](const auto& I){return I.Id==TEXT("blade");});
+    TestTrue(TEXT("Renames reach drops, use ability, event key and action targets"),Renamed&&Renamed->UseAbility==TEXT("slash")&&R.Units[2].Drops[0].Item==TEXT("blade")
+        &&T&&T->EventKey==TEXT("blade")&&T->Actions[0].Target==TEXT("blade")&&T->Actions[1].Key==TEXT("blade"));
+    TestFalse(TEXT("Dropped item cannot be deleted"),C->DeleteElement(EAkUGCRpgAuthorElement::Item,TEXT("blade"),E));
+    TestFalse(TEXT("Item use ability cannot be deleted"),C->DeleteElement(EAkUGCRpgAuthorElement::Ability,TEXT("slash"),E));
+    const FString File=FPaths::ProjectSavedDir()/TEXT("RpgCreatorTests/Items.json");
+    TestTrue(TEXT("Save"),C->SaveProject(File,E));TestTrue(TEXT("Reload"),C->LoadProject(File,E));
+    TestTrue(TEXT("Item fields persisted"),C->GetDocument().Units[0].InventorySlots==6&&C->GetDocument().Units[2].Drops.Num()==1);
+    C->NewExample(E);return true;
+}
+#endif

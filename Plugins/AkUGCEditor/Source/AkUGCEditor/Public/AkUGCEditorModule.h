@@ -12,6 +12,7 @@ public:
 private:
     void RegisterMenus();
     TSharedRef<class SDockTab> SpawnCreatorTab(const class FSpawnTabArgs& Args);
+    TSharedRef<class SDockTab> SpawnRpgCreatorTab(const class FSpawnTabArgs& Args);
 
     TArray<TWeakPtr<class SDockTab>> CreatorTabs;
     static const FName CreatorTabName;

@@ -1,0 +1,628 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "AkUGCRpgDocument.generated.h"
+
+/** Independent RPG schema; deliberately unrelated to the existing TD document version. */
+namespace AkUGCRpgLimits
+{
+    inline constexpr int64 MaxJsonBytes = 1024 * 1024;
+    inline constexpr int32 MaxUnits = 32;
+    inline constexpr int32 MaxItems = 64;
+    inline constexpr int32 MaxEntities = 256;
+    inline constexpr int32 MaxRegions = 32;
+    inline constexpr int32 MaxVariables = 128;
+    inline constexpr int32 MaxTriggers = 128;
+    inline constexpr int32 MaxConditionsPerTrigger = 16;
+    inline constexpr int32 MaxActionsPerTrigger = 32;
+    inline constexpr int32 MaxTotalOperations = 4096;
+    inline constexpr int32 MaxEventOperations = 4096;
+    inline constexpr int32 MaxIdLength = 64;
+    inline constexpr int32 MaxDisplayNameLength = 128;
+    inline constexpr int32 MaxTextLength = 1024;
+    inline constexpr int32 MaxMessages = 64;
+    inline constexpr double MaxCoordinate = 100000000.0;
+    inline constexpr double MaxDamage = 100000.0;
+    inline constexpr int32 MaxTimerFiringsPerAdvance = 64;
+    inline constexpr double MinTimerPeriod = 0.05;
+    inline constexpr double MaxTimerPeriod = 3600.0;
+    /** Action-caused UnitKilled events may nest; all nested events share one operation budget. */
+    inline constexpr int32 MaxEventDepth = 8;
+    inline constexpr int32 MaxRandomRange = 1000000;
+    /** Nesting of If/Repeat/ForEach blocks inside one trigger. */
+    inline constexpr int32 MaxBlockDepth = 8;
+    inline constexpr int32 MaxRepeatCount = 1000;
+    /** Document entities plus runtime-created units. */
+    inline constexpr int32 MaxRuntimeUnits = 512;
+    inline constexpr int32 MaxSpawnPerAction = 16;
+    /** Dead runtime-created units are removed after this many game seconds; document units stay revivable. */
+    inline constexpr double CorpseSeconds = 8.0;
+    /** Unit movement/attack simulation step in game seconds. */
+    inline constexpr double SimulationStep = 0.1;
+    inline constexpr double DefaultMoveSpeed = 300.0;
+    inline constexpr double MaxMoveSpeed = 2000.0;
+    inline constexpr double DefaultAttackCooldown = 1.0;
+    inline constexpr double MaxAcquireRange = 5000.0;
+    inline constexpr int32 MaxAbilities = 64;
+    inline constexpr int32 MaxBuffs = 64;
+    inline constexpr int32 MaxAbilitiesPerUnit = 4;
+    inline constexpr int32 MaxBuffsPerUnit = 8;
+    inline constexpr int32 MaxInventorySlots = 6;
+    inline constexpr int32 MaxDropsPerUnit = 8;
+    inline constexpr int32 MaxGroundItems = 256;
+    /** Friendly units pick up ground items within this 2D distance (cm). */
+    inline constexpr double PickupRadius = 120.0;
+    inline constexpr int32 MaxQuests = 32;
+    inline constexpr int32 MaxObjectivesPerQuest = 8;
+    inline constexpr int32 MaxObjectiveRequired = 999;
+}
+
+UENUM(BlueprintType)
+enum class EAkUGCRpgQuestState : uint8
+{
+    /** Never accepted; the quest log hides it. */
+    Inactive,
+    /** In the player's quest log; objectives track progress. */
+    Active,
+    Complete,
+    Failed
+};
+
+UENUM(BlueprintType)
+enum class EAkUGCRpgObjectiveKind : uint8
+{
+    /** Advanced only by the AdvanceObjective action. */
+    Manual,
+    /** Advanced automatically whenever a unit of Target's definition dies while the quest is active. */
+    Kill
+};
+
+UENUM(BlueprintType)
+enum class EAkUGCRpgItemKind : uint8
+{
+    /** Work-wide stash count (GiveItem/RemoveItem/ItemCount); never carried in unit slots. */
+    Stash,
+    /** Carried in unit slots; bonuses apply while carried; may have a reusable UseAbility. */
+    Equipment,
+    /** Carried in unit slots; using it casts UseAbility and consumes the item. */
+    Consumable
+};
+
+UENUM(BlueprintType)
+enum class EAkUGCRpgAbilityTarget : uint8
+{
+    /** Nearest living enemy within Range (or an explicitly chosen enemy). */
+    Enemy,
+    /** Most wounded living ally (including the caster) within Range. */
+    Ally,
+    Self,
+    /** Centred on the caster; Radius selects the affected enemies. */
+    NoTarget
+};
+
+UENUM(BlueprintType)
+enum class EAkUGCRpgFaction : uint8
+{
+    Friendly,
+    Hostile,
+    Neutral
+};
+
+UENUM(BlueprintType)
+enum class EAkUGCRpgEventType : uint8
+{
+    GameStart,
+    Interact,
+    UnitKilled,
+    RegionEnter,
+    Timer,
+    /** Never raised by the world; runs only through RunTrigger and inherits the caller's current unit. */
+    Function,
+    /** EventKey is an ability; the triggering unit is the caster, raised after the ability's built-in effects. */
+    AbilityCast,
+    /** EventKey is an item; the triggering unit picked it up from the ground. */
+    ItemPickedUp,
+    /** EventKey is a quest; raised after it became Active. No triggering unit. */
+    QuestAccepted,
+    /** EventKey is a quest; raised when its last objective filled or CompleteQuest ran. No triggering unit. */
+    QuestCompleted
+};
+
+UENUM(BlueprintType)
+enum class EAkUGCRpgConditionOperator : uint8
+{
+    Equal,
+    NotEqual,
+    Less,
+    GreaterOrEqual,
+    Greater,
+    LessOrEqual
+};
+
+/** New values are only ever appended: enum order is the JSON/string table order. */
+UENUM(BlueprintType)
+enum class EAkUGCRpgActionType : uint8
+{
+    SetVariable,
+    AddVariable,
+    GiveItem,
+    Message,
+    /** Unit actions: Key is an entity, or None for the event's triggering unit. */
+    DamageUnit,
+    HealUnit,
+    KillUnit,
+    /** Restores a dead unit at its authored location with full health; no-op on a living unit. */
+    ReviveUnit,
+    /** Removes up to Amount, never below zero. */
+    RemoveItem,
+    /** On a Timer trigger, also (re)starts it from now when it is not scheduled, e.g. after a one-shot fired. */
+    EnableTrigger,
+    DisableTrigger,
+    /** Block actions: If [Else] End, Repeat End, ForEach* End. Markers carry no key/amount. */
+    If,
+    Else,
+    End,
+    /** Runs its body Amount times (0..MaxRepeatCount); Key, if set, is a variable receiving 1..Amount. */
+    Repeat,
+    /** Picks living units at block start; inside the body an empty unit key means the picked unit. */
+    ForEachUnitOfType,
+    ForEachUnitInRegion,
+    /** Runs another trigger's actions even if it is disabled; Amount 1 checks its conditions first, 0 skips them. */
+    RunTrigger,
+    /** Key is a unit definition, Target a region; creates Amount (1..16) units at random points inside it. */
+    CreateUnit,
+    /** Key is the ordered unit (None = current unit); Target a region (its centre) or an entity (its location now).
+     * Amount 1 is attack-move: units with an acquire range fight enemies on the way, then resume; 0 is a plain move. */
+    OrderMove,
+    /** Target is an entity, or None for the current unit when Key names the attacker. */
+    OrderAttack,
+    OrderStop,
+    /** Key is the caster (None = current unit), Target an ability it owns. Uses mana, cooldown and automatic
+     * targeting like AI casting; a cast that is not ready or has no valid target is a no-op. */
+    CastAbility,
+    /** Key is the unit (None = current unit), Target a buff; reapplying refreshes the duration. */
+    ApplyBuff,
+    RemoveBuff,
+    /** Key is the unit (None = current unit), Target a carried (non-Stash) item; adds up to Amount while slots are free. */
+    GiveUnitItem,
+    /** Removes up to Amount copies of Target from the unit's slots. */
+    TakeUnitItem,
+    /** Key is an item, Target a region; places Amount (1..16) items at random points on the ground. */
+    CreateGroundItem,
+    /** Key is a quest: puts it in the log as Active and resets every objective, i.e. it is repeatable. */
+    AcceptQuest,
+    /** Key is a quest: marks it Complete (objectives count as filled). No-op unless it is Active. */
+    CompleteQuest,
+    /** Key is a quest: marks it Failed. No-op unless it is Active. */
+    FailQuest,
+    /** Key is an objective of an Active quest; adds Amount (>=1) to its progress, clamped at Required. */
+    AdvanceObjective
+};
+
+UENUM(BlueprintType)
+enum class EAkUGCRpgOperandType : uint8
+{
+    Literal,
+    Variable,
+    /** Inclusive Value..MaxValue from the runtime's seeded deterministic stream. */
+    Random,
+    ItemCount,
+    /** Key is an entity, or None for the triggering unit; truncated toward zero. */
+    UnitHealth,
+    /** Key is a unit definition; counts its living instances. */
+    AliveUnits,
+    ElapsedSeconds,
+    KillCount,
+    /** Key is an entity, or None for the current unit; truncated toward zero. */
+    UnitMana,
+    /** Key is a buff; 1 if the current unit has it, else 0. */
+    UnitHasBuff,
+    /** Key is a carried item; how many the current unit holds. */
+    UnitItemCount,
+    /** Key is an entity, or None for the current unit; empty inventory slots it has. */
+    UnitFreeSlots,
+    /** Key is a quest; 0 Inactive, 1 Active, 2 Complete, 3 Failed. */
+    QuestState,
+    /** Key is an objective; its recorded progress. */
+    QuestProgress
+};
+
+UENUM(BlueprintType)
+enum class EAkUGCRpgArithmetic : uint8
+{
+    None,
+    Add,
+    Subtract,
+    Multiply,
+    /** Truncates toward zero; dividing by zero fails the command. */
+    Divide,
+    Modulo,
+    Min,
+    Max
+};
+
+/** Unused fields must stay at their defaults so each value has exactly one canonical encoding. */
+USTRUCT(BlueprintType)
+struct AKUGCCORE_API FAkUGCRpgOperand
+{
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    EAkUGCRpgOperandType Type = EAkUGCRpgOperandType::Literal;
+    /** Literal value, or the Random minimum. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    int32 Value = 0;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    int32 MaxValue = 0;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FName Key;
+
+    bool operator==(const FAkUGCRpgOperand& Other) const
+    {
+        return Type == Other.Type && Value == Other.Value && MaxValue == Other.MaxValue && Key == Other.Key;
+    }
+};
+
+/** Left [Operator Right]. A plain literal is never stored here: it lives in the owning Amount/Value. */
+USTRUCT(BlueprintType)
+struct AKUGCCORE_API FAkUGCRpgExpression
+{
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FAkUGCRpgOperand Left;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    EAkUGCRpgArithmetic Operator = EAkUGCRpgArithmetic::None;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FAkUGCRpgOperand Right;
+
+    bool IsUnused() const { return Left == FAkUGCRpgOperand() && Operator == EAkUGCRpgArithmetic::None && Right == FAkUGCRpgOperand(); }
+    bool operator==(const FAkUGCRpgExpression& Other) const
+    {
+        return Left == Other.Left && Operator == Other.Operator && Right == Other.Right;
+    }
+};
+
+USTRUCT(BlueprintType)
+struct AKUGCCORE_API FAkUGCRpgDropDefinition
+{
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FName Item;
+    /** Independent chance in (0, 1] rolled from the seeded stream on death. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    double Chance = 1.0;
+};
+
+USTRUCT(BlueprintType)
+struct AKUGCCORE_API FAkUGCRpgUnitDefinition
+{
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FName Id;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FString DisplayName;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    double MaxHealth = 100.0;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    double AttackDamage = 10.0;
+    /** Centimetres. The presentation layer, not Damage(), owns attack-range checks. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    double AttackRange = 200.0;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    EAkUGCRpgFaction Faction = EAkUGCRpgFaction::Neutral;
+    /** Centimetres per game second for orders and AI; 0 makes the unit immobile. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    double MoveSpeed = AkUGCRpgLimits::DefaultMoveSpeed;
+    /** Game seconds between simulated attacks (0.1..60). */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    double AttackCooldown = AkUGCRpgLimits::DefaultAttackCooldown;
+    /** Idle units attack the nearest enemy (Friendly vs Hostile) within this range; 0 never auto-attacks. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    double AcquireRange = 0.0;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    double MaxMana = 0.0;
+    /** Mana per game second. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    double ManaRegen = 0.0;
+    /** Up to MaxAbilitiesPerUnit ability IDs; units with an acquire range cast them automatically. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    TArray<FName> Abilities;
+    /** 0..MaxInventorySlots carried-item slots. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    int32 InventorySlots = 0;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    TArray<FAkUGCRpgDropDefinition> Drops;
+};
+
+USTRUCT(BlueprintType)
+struct AKUGCCORE_API FAkUGCRpgAbilityDefinition
+{
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FName Id;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FString DisplayName;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    EAkUGCRpgAbilityTarget Target = EAkUGCRpgAbilityTarget::Enemy;
+    /** Cast range for Enemy/Ally (cm); must be 0 for Self/NoTarget. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    double Range = 600.0;
+    /** 0 affects only the target; otherwise every matching unit within Radius of the target (or caster). */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    double Radius = 0.0;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    double ManaCost = 0.0;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    double Cooldown = 5.0;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    double Damage = 0.0;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    double Heal = 0.0;
+    /** Buff applied to every affected unit; None for no buff. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FName Buff;
+};
+
+USTRUCT(BlueprintType)
+struct AKUGCCORE_API FAkUGCRpgBuffDefinition
+{
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FName Id;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FString DisplayName;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    double Duration = 5.0;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    double DamagePerSecond = 0.0;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    double HealPerSecond = 0.0;
+    /** Multiplies move speed while active; 0 roots the unit. Several buffs multiply together. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    double MoveSpeedMultiplier = 1.0;
+    /** Added to simulated attack damage while active (result is never below 0). */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    double AttackDamageBonus = 0.0;
+    /** Stunned units neither move, attack nor cast. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    bool bStun = false;
+};
+
+USTRUCT(BlueprintType)
+struct AKUGCCORE_API FAkUGCRpgItemDefinition
+{
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FName Id;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FString DisplayName;
+    /** Optional fields below are omitted from JSON at their defaults; Stash items must keep all of them default. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    EAkUGCRpgItemKind Kind = EAkUGCRpgItemKind::Stash;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    double AttackBonus = 0.0;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    double HealthBonus = 0.0;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    double ManaBonus = 0.0;
+    /** Added to move speed (cm/s) before buff multipliers. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    double SpeedBonus = 0.0;
+    /** Ability cast on use, ignoring ownership and mana; required for Consumable. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FName UseAbility;
+};
+
+USTRUCT(BlueprintType)
+struct AKUGCCORE_API FAkUGCRpgObjectiveDefinition
+{
+    GENERATED_BODY()
+
+    /** Globally unique like every other ID, so AdvanceObjective/QuestProgress can name it directly. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FName Id;
+    /** Player-facing objective line shown in the quest log. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FString Text;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    EAkUGCRpgObjectiveKind Kind = EAkUGCRpgObjectiveKind::Manual;
+    /** Kill only: the unit definition whose deaths advance this objective; None otherwise. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FName Target;
+    /** Progress needed to fill the objective (1..MaxObjectiveRequired); 1 is the default and is not written. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    int32 Required = 1;
+};
+
+USTRUCT(BlueprintType)
+struct AKUGCCORE_API FAkUGCRpgQuestDefinition
+{
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FName Id;
+    /** Quest log title. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FString DisplayName;
+    /** Quest log summary; empty means the log shows no description line. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FString Description;
+    /** 1..MaxObjectivesPerQuest objectives; the quest completes when all of them are filled. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    TArray<FAkUGCRpgObjectiveDefinition> Objectives;
+};
+
+USTRUCT(BlueprintType)
+struct AKUGCCORE_API FAkUGCRpgEntityDefinition
+{
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FName Id;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FName UnitId;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FVector Location = FVector::ZeroVector;
+};
+
+USTRUCT(BlueprintType)
+struct AKUGCCORE_API FAkUGCRpgRegionDefinition
+{
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FName Id;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FVector Center = FVector::ZeroVector;
+    /** Axis-aligned half extents in centimetres; boundary is inside. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FVector Extent = FVector(100.0);
+};
+
+USTRUCT(BlueprintType)
+struct AKUGCCORE_API FAkUGCRpgVariableDefinition
+{
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FName Id;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    int32 InitialValue = 0;
+};
+
+USTRUCT(BlueprintType)
+struct AKUGCCORE_API FAkUGCRpgCondition
+{
+    GENERATED_BODY()
+
+    /** Left side; must be None when LeftExpression is used. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FName Variable;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    EAkUGCRpgConditionOperator Operator = EAkUGCRpgConditionOperator::Equal;
+    /** Right side literal; must be 0 when ValueExpression is used. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    int32 Value = 0;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FAkUGCRpgExpression LeftExpression;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FAkUGCRpgExpression ValueExpression;
+
+    bool operator==(const FAkUGCRpgCondition& Other) const
+    {
+        return Variable == Other.Variable && Operator == Other.Operator && Value == Other.Value
+            && LeftExpression == Other.LeftExpression && ValueExpression == Other.ValueExpression;
+    }
+};
+
+USTRUCT(BlueprintType)
+struct AKUGCCORE_API FAkUGCRpgAction
+{
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    EAkUGCRpgActionType Type = EAkUGCRpgActionType::Message;
+    /** Variable/item/entity/trigger ID depending on Type; None for Message. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FName Key;
+    /** Literal amount; must be 0 when AmountExpression is used. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    int32 Amount = 0;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FAkUGCRpgExpression AmountExpression;
+    /** Message text; {variable_id} placeholders are replaced with current values. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FString Text;
+    /** If only; must stay default on every other action type. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FAkUGCRpgCondition Condition;
+    /** Secondary reference for CreateUnit/OrderMove/OrderAttack; None elsewhere. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FName Target;
+};
+
+USTRUCT(BlueprintType)
+struct AKUGCCORE_API FAkUGCRpgTriggerDefinition
+{
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FName Id;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FString DisplayName;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    bool bEnabled = true;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    EAkUGCRpgEventType Event = EAkUGCRpgEventType::GameStart;
+    /** Entity for Interact, unit definition for UnitKilled, region for RegionEnter; None for GameStart/Timer. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FName EventKey;
+    /** Timer-only configuration. Starts when the project starts, measured in game seconds. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    double TimerPeriodSeconds = 1.0;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    bool bTimerRepeating = false;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    TArray<FAkUGCRpgCondition> Conditions;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    TArray<FAkUGCRpgAction> Actions;
+};
+
+USTRUCT(BlueprintType)
+struct AKUGCCORE_API FAkUGCRpgDocument
+{
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    int32 SchemaVersion = 1;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FString DisplayName;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    TArray<FAkUGCRpgUnitDefinition> Units;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    TArray<FAkUGCRpgItemDefinition> Items;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    TArray<FAkUGCRpgEntityDefinition> Entities;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    TArray<FAkUGCRpgRegionDefinition> Regions;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    TArray<FAkUGCRpgVariableDefinition> Variables;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    TArray<FAkUGCRpgTriggerDefinition> Triggers;
+    /** Optional JSON arrays, written only when non-empty. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    TArray<FAkUGCRpgAbilityDefinition> Abilities;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    TArray<FAkUGCRpgBuffDefinition> Buffs;
+    /** Optional, written only when non-empty: the quest log offered to players. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    TArray<FAkUGCRpgQuestDefinition> Quests;
+};
+
+/** Strict lower-camel-case JSON, exact enum strings, required fields, no aliases or extensions.
+ * All IDs are globally unique (FName/case-insensitive), non-None ASCII identifiers.
+ * Failure leaves document/JSON outputs unchanged. No file, native-script or network commands.
+ */
+class AKUGCCORE_API FAkUGCRpgDocumentCodec
+{
+public:
+    static bool Validate(const FAkUGCRpgDocument& Document, FString* Error = nullptr);
+    static bool ToJson(const FAkUGCRpgDocument& Document, FString& Json, FString* Error = nullptr);
+    static bool FromJson(const FString& Json, FAkUGCRpgDocument& Document, FString* Error = nullptr);
+    static FAkUGCRpgDocument CreateExample();
+    /** Visits every {identifier} placeholder in Message text as (start index, length including braces, ID). */
+    static void VisitPlaceholders(const FString& Text, TFunctionRef<void(int32, int32, FName)> Visit);
+    /** Interact, UnitKilled and RegionEnter carry a triggering unit; GameStart and Timer do not.
+     * Function inherits its caller's unit, so a missing unit there fails at run time instead. */
+    static bool HasTriggeringUnit(EAkUGCRpgEventType Event);
+    static bool IsBlockOpener(EAkUGCRpgActionType Type);
+    static bool IsUnitLoop(EAkUGCRpgActionType Type);
+    /** Checks block balance and depth. Match: If->Else or End, Else->End, Repeat/ForEach->End, End->opener, else INDEX_NONE. */
+    static bool MatchBlocks(const TArray<FAkUGCRpgAction>& Actions, TArray<int32>& Match, FString* Error = nullptr);
+};

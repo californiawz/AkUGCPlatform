@@ -1,0 +1,11 @@
+import * as UE from 'ue';
+import {snapshot} from 'editor-use-lib';
+const c=UE.EditorSubsystemBlueprintLibrary.GetEditorSubsystem_EditorOnly(UE.AkUGCRpgCreatorSubsystem.StaticClass()) as UE.AkUGCRpgCreatorSubsystem;
+const d=JSON.parse(c.ExportDocumentJson_EditorOnly()) as {triggers:{id:string;displayName:string}[]};
+const t=d.triggers[d.triggers.length-1];
+const s=snapshot({maxDepth:70});
+if(!s.nodes.some(n=>n.role==='button'&&n.name===`${t.displayName} · ${t.id}`&&n.size&&n.size.height>0))throw new Error('New trigger row missing after UE tick');
+const count=d.triggers.length;if(!c.Undo_EditorOnly())throw new Error('Undo failed');
+const after=JSON.parse(c.ExportDocumentJson_EditorOnly()) as {triggers:unknown[]};
+if(after.triggers.length!==count-1)throw new Error('Undo mismatch');
+console.log('MCP_RESULT:'+JSON.stringify({newTrigger:t.id,visibleRow:true,undoVerified:true}));

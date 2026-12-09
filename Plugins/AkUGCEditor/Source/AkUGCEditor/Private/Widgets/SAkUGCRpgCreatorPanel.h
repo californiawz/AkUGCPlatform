@@ -1,0 +1,47 @@
+#pragma once
+#include "Widgets/SCompoundWidget.h"
+#include "Rpg/AkUGCRpgDocument.h"
+#include "Rpg/AkUGCRpgCreatorSubsystem.h"
+class UAkUGCRpgCreatorSubsystem;
+class SVerticalBox;
+class SMultiLineEditableTextBox;
+class SAkUGCRpgCreatorPanel : public SCompoundWidget
+{
+public:
+    SLATE_BEGIN_ARGS(SAkUGCRpgCreatorPanel){}
+    SLATE_END_ARGS()
+    void Construct(const FArguments&,UAkUGCRpgCreatorSubsystem*);
+    virtual void Tick(const FGeometry&,double,float) override;
+private:
+    void Refresh();
+    void Commit(const FAkUGCRpgDocument&);
+    void BuildUnits();
+    void BuildWorld();
+    void BuildTriggers();
+    void BuildQuests();
+    void Mutate(TFunction<void(FAkUGCRpgDocument&)> Edit);
+    TSharedRef<SWidget> Choice(const FString& Label,const TArray<FString>& Options,TFunction<void(int32)> Select);
+    TSharedRef<SWidget> Reference(FName Value,const TArray<FName>& Ids,TFunction<void(FName)> Select);
+    TSharedRef<SWidget> TextField(const FString& Label,const FString& Value,TFunction<void(FString)> Select);
+    TSharedRef<SWidget> NumberField(const FString& Label,double Value,double Minimum,double Maximum,TFunction<void(double)> Select);
+    /** Entity choice; when the event has a triggering unit, None is offered as "触发单位". */
+    TSharedRef<SWidget> UnitReference(FName Value,bool bTriggering,TFunction<void(FName)> Select);
+    TSharedRef<SWidget> OperandEditor(const FAkUGCRpgOperand& Operand,bool bTriggering,TFunction<void(const FAkUGCRpgOperand&)> Set);
+    /** Edits the full form, where a plain literal or plain variable is Left with Operator None. */
+    TSharedRef<SWidget> ExpressionEditor(const FString& Label,const FAkUGCRpgExpression& Full,bool bTriggering,TFunction<void(const FAkUGCRpgExpression&)> Set);
+    /** Left side, comparison and right side; Edit applies a change to the stored condition. */
+    TSharedRef<SWidget> ConditionEditor(const FAkUGCRpgCondition& Condition,bool bTriggering,TFunction<void(TFunction<void(FAkUGCRpgCondition&)>)> Edit);
+    TSharedRef<SWidget> ElementTools(EAkUGCRpgAuthorElement Kind,FName Id);
+    TSharedRef<SWidget> Identity(EAkUGCRpgAuthorElement Kind,FName Id);
+    TSharedRef<SWidget> AddButton(EAkUGCRpgAuthorElement Kind,const FString& Label);
+    TArray<FName> EventReferences(EAkUGCRpgEventType Type) const;
+    void SetEvent(FName Id,EAkUGCRpgEventType Type);
+    TWeakObjectPtr<UAkUGCRpgCreatorSubsystem> Subsystem;
+    TSharedPtr<SVerticalBox> UnitsBox,WorldBox,TriggersBox,QuestBox;
+    TSharedPtr<class SWidgetSwitcher> SectionSwitcher;
+    TSet<FName> ExpandedElements;
+    TSet<FName> CollapsedTriggers;
+    TSharedPtr<SMultiLineEditableTextBox> JsonBox;
+    int64 Revision=-1;
+    FString Status;
+};

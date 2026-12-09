@@ -1,0 +1,1202 @@
+#include "Rpg/AkUGCRpgDocument.h"
+
+#include "Dom/JsonObject.h"
+#include "Dom/JsonValue.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
+#include "Validation/AkUGCInputBudget.h"
+
+#include <initializer_list>
+
+namespace AkUGCRpgDocumentPrivate
+{
+    bool Fail(FString* Error, const FString& Message)
+    {
+        if (Error) { *Error = Message; }
+        return false;
+    }
+
+    bool Text(const FString& Value, int32 Limit, bool bRequired = false)
+    {
+        if (Value.Len() > Limit || (bRequired && Value.TrimStartAndEnd().IsEmpty())) { return false; }
+        for (int32 Index = 0; Index < Value.Len(); ++Index)
+        {
+            if (Value[Index] == 0) { return false; }
+        }
+        return true;
+    }
+
+    bool Identifier(const FString& Value)
+    {
+        if (Value.IsEmpty() || Value.Len() > AkUGCRpgLimits::MaxIdLength
+            || Value.Equals(TEXT("None"), ESearchCase::IgnoreCase)) { return false; }
+        for (int32 Index = 0; Index < Value.Len(); ++Index)
+        {
+            const TCHAR C = Value[Index];
+            const bool bLetter = (C >= 'a' && C <= 'z') || (C >= 'A' && C <= 'Z') || C == '_';
+            const bool bSuffix = Index > 0 && ((C >= '0' && C <= '9') || C == '.' || C == '-');
+            if (!bLetter && !bSuffix) { return false; }
+        }
+        return true;
+    }
+
+    bool Vector(const FVector& V, bool bExtent = false)
+    {
+        return FMath::IsFinite(V.X) && FMath::IsFinite(V.Y) && FMath::IsFinite(V.Z)
+            && FMath::Abs(V.X) <= AkUGCRpgLimits::MaxCoordinate
+            && FMath::Abs(V.Y) <= AkUGCRpgLimits::MaxCoordinate
+            && FMath::Abs(V.Z) <= AkUGCRpgLimits::MaxCoordinate
+            && (!bExtent || (V.X > 0.0 && V.Y > 0.0 && V.Z > 0.0));
+    }
+
+    const TCHAR* const Factions[] = { TEXT("Friendly"), TEXT("Hostile"), TEXT("Neutral") };
+    const TCHAR* const Events[] = { TEXT("GameStart"), TEXT("Interact"), TEXT("UnitKilled"), TEXT("RegionEnter"), TEXT("Timer"), TEXT("Function"), TEXT("AbilityCast"), TEXT("ItemPickedUp"),
+        TEXT("QuestAccepted"), TEXT("QuestCompleted") };
+    const TCHAR* const ItemKinds[] = { TEXT("Stash"), TEXT("Equipment"), TEXT("Consumable") };
+    const TCHAR* const AbilityTargets[] = { TEXT("Enemy"), TEXT("Ally"), TEXT("Self"), TEXT("NoTarget") };
+    const TCHAR* const Operators[] = { TEXT("Equal"), TEXT("NotEqual"), TEXT("Less"), TEXT("GreaterOrEqual"), TEXT("Greater"), TEXT("LessOrEqual") };
+    const TCHAR* const Actions[] = { TEXT("SetVariable"), TEXT("AddVariable"), TEXT("GiveItem"), TEXT("Message"),
+        TEXT("DamageUnit"), TEXT("HealUnit"), TEXT("KillUnit"), TEXT("ReviveUnit"), TEXT("RemoveItem"),
+        TEXT("EnableTrigger"), TEXT("DisableTrigger"), TEXT("If"), TEXT("Else"), TEXT("End"), TEXT("Repeat"),
+        TEXT("ForEachUnitOfType"), TEXT("ForEachUnitInRegion"), TEXT("RunTrigger"),
+        TEXT("CreateUnit"), TEXT("OrderMove"), TEXT("OrderAttack"), TEXT("OrderStop"),
+        TEXT("CastAbility"), TEXT("ApplyBuff"), TEXT("RemoveBuff"), TEXT("GiveUnitItem"), TEXT("TakeUnitItem"), TEXT("CreateGroundItem"),
+        TEXT("AcceptQuest"), TEXT("CompleteQuest"), TEXT("FailQuest"), TEXT("AdvanceObjective") };
+    const TCHAR* const Operands[] = { TEXT("Literal"), TEXT("Variable"), TEXT("Random"), TEXT("ItemCount"),
+        TEXT("UnitHealth"), TEXT("AliveUnits"), TEXT("ElapsedSeconds"), TEXT("KillCount"), TEXT("UnitMana"), TEXT("UnitHasBuff"), TEXT("UnitItemCount"), TEXT("UnitFreeSlots"),
+        TEXT("QuestState"), TEXT("QuestProgress") };
+    const TCHAR* const ObjectiveKinds[] = { TEXT("Manual"), TEXT("Kill") };
+    const TCHAR* const Arithmetic[] = { TEXT("None"), TEXT("Add"), TEXT("Subtract"), TEXT("Multiply"),
+        TEXT("Divide"), TEXT("Modulo"), TEXT("Min"), TEXT("Max") };
+
+    using FObject = TSharedPtr<FJsonObject>;
+    using FValue = TSharedPtr<FJsonValue>;
+
+    bool Has(const FObject& Object, const TCHAR* Key)
+    {
+        for (const auto& Pair : Object->Values)
+        {
+            if (FString(Pair.Key.ToView()).Equals(Key, ESearchCase::CaseSensitive)) { return true; }
+        }
+        return false;
+    }
+
+    /** Every Expected field is required; Optional fields may be absent but nothing else may appear. */
+    bool Fields(const FObject& Object, std::initializer_list<const TCHAR*> Expected, FString* Error,
+        std::initializer_list<const TCHAR*> Optional = {})
+    {
+        if (!Object.IsValid()) { return Fail(Error, TEXT("RPG JSON must contain objects.")); }
+        int32 PresentOptional = 0;
+        for (const TCHAR* Name : Optional) { PresentOptional += Has(Object, Name) ? 1 : 0; }
+        if (Object->Values.Num() != static_cast<int32>(Expected.size()) + PresentOptional)
+        {
+            return Fail(Error, TEXT("RPG JSON has missing or unknown fields."));
+        }
+        for (const auto& Pair : Object->Values)
+        {
+            const FString Key(Pair.Key.ToView());
+            bool bFound = false;
+            for (const TCHAR* Name : Expected) { bFound |= Key.Equals(Name, ESearchCase::CaseSensitive); }
+            for (const TCHAR* Name : Optional) { bFound |= Key.Equals(Name, ESearchCase::CaseSensitive); }
+            if (!bFound) { return Fail(Error, FString::Printf(TEXT("Unknown RPG field '%s'."), *Key)); }
+        }
+        return true;
+    }
+
+    FValue Field(const FObject& Object, const TCHAR* Key, EJson Type)
+    {
+        // Do not inherit FString/FAnsiString map-key equality or heterogeneous Find semantics.
+        // Both schema validation and lookup compare the actual stored spelling explicitly.
+        for (const auto& Pair : Object->Values)
+        {
+            const FString StoredKey(Pair.Key.ToView());
+            if (StoredKey.Equals(Key, ESearchCase::CaseSensitive))
+            {
+                return Pair.Value.IsValid() && Pair.Value->Type == Type ? Pair.Value : nullptr;
+            }
+        }
+        return nullptr;
+    }
+
+    bool String(const FObject& Object, const TCHAR* Key, FString& Out, int32 Limit, FString* Error)
+    {
+        const FValue Value = Field(Object, Key, EJson::String);
+        if (!Value.IsValid() || !Text(Value->AsString(), Limit))
+        {
+            return Fail(Error, FString::Printf(TEXT("%s must be bounded text."), Key));
+        }
+        Out = Value->AsString();
+        return true;
+    }
+
+    bool Name(const FObject& Object, const TCHAR* Key, FName& Out, FString* Error, bool bAllowNone = false)
+    {
+        FString Value;
+        if (!String(Object, Key, Value, AkUGCRpgLimits::MaxIdLength, Error)) { return false; }
+        // Empty string is the sole canonical JSON representation of NAME_None.
+        if (bAllowNone && Value.IsEmpty()) { Out = NAME_None; return true; }
+        if (!Identifier(Value)) { return Fail(Error, FString::Printf(TEXT("%s is not a valid RPG ID."), Key)); }
+        Out = FName(*Value);
+        return true;
+    }
+
+    bool Number(const FObject& Object, const TCHAR* Key, double& Out, FString* Error)
+    {
+        const FValue Value = Field(Object, Key, EJson::Number);
+        if (!Value.IsValid() || !FMath::IsFinite(Value->AsNumber()))
+        {
+            return Fail(Error, FString::Printf(TEXT("%s must be a finite number."), Key));
+        }
+        Out = Value->AsNumber();
+        return true;
+    }
+
+    /** Absent means Default; an explicit default value is non-canonical and rejected. */
+    bool OptionalNumber(const FObject& Object, const TCHAR* Key, double Default, double& Out, FString* Error)
+    {
+        if (!Has(Object, Key)) { Out = Default; return true; }
+        if (!Number(Object, Key, Out, Error)) { return false; }
+        return Out != Default || Fail(Error, FString::Printf(TEXT("%s must be omitted when it equals its default."), Key));
+    }
+
+    bool Integer(const FObject& Object, const TCHAR* Key, int32& Out, FString* Error)
+    {
+        double Value;
+        if (!Number(Object, Key, Value, Error)) { return false; }
+        if (Value < MIN_int32 || Value > MAX_int32 || FMath::TruncToDouble(Value) != Value)
+        {
+            return Fail(Error, FString::Printf(TEXT("%s must be an exact int32."), Key));
+        }
+        Out = static_cast<int32>(Value);
+        return true;
+    }
+
+    template <typename T, size_t N>
+    bool Enum(const FObject& Object, const TCHAR* Key, T& Out, const TCHAR* const (&Names)[N], FString* Error)
+    {
+        FString Value;
+        if (!String(Object, Key, Value, 32, Error)) { return false; }
+        for (size_t Index = 0; Index < N; ++Index)
+        {
+            if (Value.Equals(Names[Index], ESearchCase::CaseSensitive)) { Out = static_cast<T>(Index); return true; }
+        }
+        return Fail(Error, FString::Printf(TEXT("%s has an unknown enum value."), Key));
+    }
+
+    bool ReadVector(const FObject& Object, const TCHAR* Key, FVector& Out, FString* Error)
+    {
+        const FValue Value = Field(Object, Key, EJson::Object);
+        if (!Value.IsValid() || !Fields(Value->AsObject(), { TEXT("x"), TEXT("y"), TEXT("z") }, Error))
+        {
+            return Fail(Error, FString::Printf(TEXT("%s must be an x/y/z object."), Key));
+        }
+        double X, Y, Z;
+        if (!Number(Value->AsObject(), TEXT("x"), X, Error)
+            || !Number(Value->AsObject(), TEXT("y"), Y, Error)
+            || !Number(Value->AsObject(), TEXT("z"), Z, Error)) { return false; }
+        if (FMath::Abs(X) > AkUGCRpgLimits::MaxCoordinate
+            || FMath::Abs(Y) > AkUGCRpgLimits::MaxCoordinate
+            || FMath::Abs(Z) > AkUGCRpgLimits::MaxCoordinate)
+        {
+            return Fail(Error, TEXT("RPG coordinates exceed the spatial budget."));
+        }
+        Out = FVector(X, Y, Z);
+        return true;
+    }
+
+    template <typename T, typename F>
+    bool Array(const FObject& Object, const TCHAR* Key, TArray<T>& Out, int32 Limit, F Read, FString* Error)
+    {
+        const FValue Value = Field(Object, Key, EJson::Array);
+        if (!Value.IsValid() || Value->AsArray().Num() > Limit)
+        {
+            return Fail(Error, FString::Printf(TEXT("%s exceeds its array budget or is not an array."), Key));
+        }
+        for (const FValue& Entry : Value->AsArray())
+        {
+            if (!Entry.IsValid() || Entry->Type != EJson::Object) { return Fail(Error, TEXT("RPG array entries must be objects.")); }
+            T Item;
+            if (!Read(Entry->AsObject(), Item)) { return false; }
+            Out.Add(MoveTemp(Item));
+        }
+        return true;
+    }
+
+    bool ReadOperand(const FObject& O, const TCHAR* Key, FAkUGCRpgOperand& Out, FString* E)
+    {
+        const FValue Value = Field(O, Key, EJson::Object);
+        if (!Value.IsValid()) { return Fail(E, FString::Printf(TEXT("%s must be an operand object."), Key)); }
+        const FObject Operand = Value->AsObject();
+        return Fields(Operand, { TEXT("type"), TEXT("value"), TEXT("maxValue"), TEXT("key") }, E)
+            && Enum(Operand, TEXT("type"), Out.Type, Operands, E)
+            && Integer(Operand, TEXT("value"), Out.Value, E)
+            && Integer(Operand, TEXT("maxValue"), Out.MaxValue, E)
+            && Name(Operand, TEXT("key"), Out.Key, E, true);
+    }
+
+    /** Absent means unused; a present expression must not be the unused default. */
+    bool ReadExpression(const FObject& O, const TCHAR* Key, FAkUGCRpgExpression& Out, FString* E)
+    {
+        if (!Has(O, Key)) { Out = FAkUGCRpgExpression(); return true; }
+        const FValue Value = Field(O, Key, EJson::Object);
+        if (!Value.IsValid()) { return Fail(E, FString::Printf(TEXT("%s must be an expression object."), Key)); }
+        const FObject Expression = Value->AsObject();
+        if (!Fields(Expression, { TEXT("left"), TEXT("operator"), TEXT("right") }, E)
+            || !ReadOperand(Expression, TEXT("left"), Out.Left, E)
+            || !Enum(Expression, TEXT("operator"), Out.Operator, Arithmetic, E)
+            || !ReadOperand(Expression, TEXT("right"), Out.Right, E)) { return false; }
+        return !Out.IsUnused() || Fail(E, FString::Printf(TEXT("%s must be omitted when unused."), Key));
+    }
+
+    bool ReadCondition(const FObject& O, FAkUGCRpgCondition& C, FString* E)
+    {
+        return Fields(O, { TEXT("variable"), TEXT("operator"), TEXT("value") }, E, { TEXT("leftExpression"), TEXT("valueExpression") })
+            && Name(O, TEXT("variable"), C.Variable, E, true)
+            && Enum(O, TEXT("operator"), C.Operator, Operators, E)
+            && Integer(O, TEXT("value"), C.Value, E)
+            && ReadExpression(O, TEXT("leftExpression"), C.LeftExpression, E)
+            && ReadExpression(O, TEXT("valueExpression"), C.ValueExpression, E);
+    }
+
+    bool ReadAction(const FObject& O, FAkUGCRpgAction& A, FString* E)
+    {
+        if (!Fields(O, { TEXT("type"), TEXT("key"), TEXT("amount"), TEXT("text") }, E, { TEXT("amountExpression"), TEXT("condition"), TEXT("target") })
+            || !Enum(O, TEXT("type"), A.Type, Actions, E)
+            || !Name(O, TEXT("key"), A.Key, E, true)
+            // Present target is never empty: None is written by omitting the field.
+            || (Has(O, TEXT("target")) && !Name(O, TEXT("target"), A.Target, E))
+            || !Integer(O, TEXT("amount"), A.Amount, E)
+            || !ReadExpression(O, TEXT("amountExpression"), A.AmountExpression, E)
+            || !String(O, TEXT("text"), A.Text, AkUGCRpgLimits::MaxTextLength, E)) { return false; }
+        // The condition field exists exactly when the action is an If.
+        const bool bIf = A.Type == EAkUGCRpgActionType::If;
+        if (Has(O, TEXT("condition")) != bIf) { return Fail(E, TEXT("condition is required on If actions and forbidden elsewhere.")); }
+        if (!bIf) { return true; }
+        const FValue Condition = Field(O, TEXT("condition"), EJson::Object);
+        return (Condition.IsValid() || Fail(E, TEXT("condition must be an object.")))
+            && ReadCondition(Condition->AsObject(), A.Condition, E);
+    }
+
+    /** Absent means empty; a present list must be a non-empty array of IDs. */
+    bool OptionalNames(const FObject& Object, const TCHAR* Key, TArray<FName>& Out, int32 Limit, FString* Error)
+    {
+        Out.Reset();
+        if (!Has(Object, Key)) { return true; }
+        const FValue Value = Field(Object, Key, EJson::Array);
+        if (!Value.IsValid() || Value->AsArray().IsEmpty() || Value->AsArray().Num() > Limit)
+        {
+            return Fail(Error, FString::Printf(TEXT("%s must be omitted when empty and hold at most %d IDs."), Key, Limit));
+        }
+        for (const FValue& Entry : Value->AsArray())
+        {
+            if (!Entry.IsValid() || Entry->Type != EJson::String || !Identifier(Entry->AsString()))
+            {
+                return Fail(Error, FString::Printf(TEXT("%s entries must be RPG IDs."), Key));
+            }
+            Out.Add(FName(*Entry->AsString()));
+        }
+        return true;
+    }
+
+    template <typename T, typename F>
+    bool OptionalArray(const FObject& Object, const TCHAR* Key, TArray<T>& Out, int32 Limit, F Read, FString* Error)
+    {
+        Out.Reset();
+        if (!Has(Object, Key)) { return true; }
+        if (!Array(Object, Key, Out, Limit, Read, Error)) { return false; }
+        return !Out.IsEmpty() || Fail(Error, FString::Printf(TEXT("%s must be omitted when empty."), Key));
+    }
+
+    bool ReadDocument(const FObject& O, FAkUGCRpgDocument& D, FString* E)
+    {
+        if (!Fields(O, { TEXT("schemaVersion"), TEXT("displayName"), TEXT("units"), TEXT("items"),
+            TEXT("entities"), TEXT("regions"), TEXT("variables"), TEXT("triggers") }, E, { TEXT("abilities"), TEXT("buffs"), TEXT("quests") })
+            || !Integer(O, TEXT("schemaVersion"), D.SchemaVersion, E)
+            || !String(O, TEXT("displayName"), D.DisplayName, AkUGCRpgLimits::MaxDisplayNameLength, E)) { return false; }
+        return Array(O, TEXT("units"), D.Units, AkUGCRpgLimits::MaxUnits,
+            [E](const FObject& U, FAkUGCRpgUnitDefinition& V)
+            {
+                return Fields(U, { TEXT("id"), TEXT("displayName"), TEXT("maxHealth"), TEXT("attackDamage"), TEXT("attackRange"), TEXT("faction") }, E,
+                        { TEXT("moveSpeed"), TEXT("attackCooldown"), TEXT("acquireRange"), TEXT("maxMana"), TEXT("manaRegen"), TEXT("abilities"),
+                          TEXT("inventorySlots"), TEXT("drops") })
+                    && Name(U, TEXT("id"), V.Id, E)
+                    && String(U, TEXT("displayName"), V.DisplayName, AkUGCRpgLimits::MaxDisplayNameLength, E)
+                    && Number(U, TEXT("maxHealth"), V.MaxHealth, E)
+                    && Number(U, TEXT("attackDamage"), V.AttackDamage, E)
+                    && Number(U, TEXT("attackRange"), V.AttackRange, E)
+                    && Enum(U, TEXT("faction"), V.Faction, Factions, E)
+                    && OptionalNumber(U, TEXT("moveSpeed"), AkUGCRpgLimits::DefaultMoveSpeed, V.MoveSpeed, E)
+                    && OptionalNumber(U, TEXT("attackCooldown"), AkUGCRpgLimits::DefaultAttackCooldown, V.AttackCooldown, E)
+                    && OptionalNumber(U, TEXT("acquireRange"), 0.0, V.AcquireRange, E)
+                    && OptionalNumber(U, TEXT("maxMana"), 0.0, V.MaxMana, E)
+                    && OptionalNumber(U, TEXT("manaRegen"), 0.0, V.ManaRegen, E)
+                    && OptionalNames(U, TEXT("abilities"), V.Abilities, AkUGCRpgLimits::MaxAbilitiesPerUnit, E)
+                    && (!Has(U, TEXT("inventorySlots")) || (Integer(U, TEXT("inventorySlots"), V.InventorySlots, E)
+                        && (V.InventorySlots != 0 || Fail(E, TEXT("inventorySlots must be omitted when it equals its default.")))))
+                    && OptionalArray(U, TEXT("drops"), V.Drops, AkUGCRpgLimits::MaxDropsPerUnit,
+                        [E](const FObject& Drop, FAkUGCRpgDropDefinition& Out)
+                        {
+                            return Fields(Drop, { TEXT("item"), TEXT("chance") }, E) && Name(Drop, TEXT("item"), Out.Item, E)
+                                && Number(Drop, TEXT("chance"), Out.Chance, E);
+                        }, E);
+            }, E)
+            && Array(O, TEXT("items"), D.Items, AkUGCRpgLimits::MaxItems,
+            [E](const FObject& I, FAkUGCRpgItemDefinition& V)
+            {
+                if (!Fields(I, { TEXT("id"), TEXT("displayName") }, E,
+                        { TEXT("kind"), TEXT("attackBonus"), TEXT("healthBonus"), TEXT("manaBonus"), TEXT("speedBonus"), TEXT("useAbility") })
+                    || !Name(I, TEXT("id"), V.Id, E)
+                    || !String(I, TEXT("displayName"), V.DisplayName, AkUGCRpgLimits::MaxDisplayNameLength, E)) { return false; }
+                if (Has(I, TEXT("kind")))
+                {
+                    if (!Enum(I, TEXT("kind"), V.Kind, ItemKinds, E)) { return false; }
+                    if (V.Kind == EAkUGCRpgItemKind::Stash) { return Fail(E, TEXT("kind must be omitted for Stash items.")); }
+                }
+                if (Has(I, TEXT("useAbility")) && !Name(I, TEXT("useAbility"), V.UseAbility, E)) { return false; }
+                return OptionalNumber(I, TEXT("attackBonus"), 0.0, V.AttackBonus, E)
+                    && OptionalNumber(I, TEXT("healthBonus"), 0.0, V.HealthBonus, E)
+                    && OptionalNumber(I, TEXT("manaBonus"), 0.0, V.ManaBonus, E)
+                    && OptionalNumber(I, TEXT("speedBonus"), 0.0, V.SpeedBonus, E);
+            }, E)
+            && Array(O, TEXT("entities"), D.Entities, AkUGCRpgLimits::MaxEntities,
+            [E](const FObject& I, FAkUGCRpgEntityDefinition& V)
+            {
+                return Fields(I, { TEXT("id"), TEXT("unitId"), TEXT("location") }, E)
+                    && Name(I, TEXT("id"), V.Id, E) && Name(I, TEXT("unitId"), V.UnitId, E)
+                    && ReadVector(I, TEXT("location"), V.Location, E);
+            }, E)
+            && Array(O, TEXT("regions"), D.Regions, AkUGCRpgLimits::MaxRegions,
+            [E](const FObject& I, FAkUGCRpgRegionDefinition& V)
+            {
+                return Fields(I, { TEXT("id"), TEXT("center"), TEXT("extent") }, E)
+                    && Name(I, TEXT("id"), V.Id, E) && ReadVector(I, TEXT("center"), V.Center, E)
+                    && ReadVector(I, TEXT("extent"), V.Extent, E);
+            }, E)
+            && Array(O, TEXT("variables"), D.Variables, AkUGCRpgLimits::MaxVariables,
+            [E](const FObject& I, FAkUGCRpgVariableDefinition& V)
+            {
+                return Fields(I, { TEXT("id"), TEXT("initialValue") }, E)
+                    && Name(I, TEXT("id"), V.Id, E) && Integer(I, TEXT("initialValue"), V.InitialValue, E);
+            }, E)
+            && Array(O, TEXT("triggers"), D.Triggers, AkUGCRpgLimits::MaxTriggers,
+            [E](const FObject& I, FAkUGCRpgTriggerDefinition& V)
+            {
+                if (!Enum(I, TEXT("event"), V.Event, Events, E)) { return false; }
+                // Timer fields are required only on Timer triggers; existing schema-1 documents stay byte-stable.
+                if (V.Event == EAkUGCRpgEventType::Timer)
+                {
+                    if (!Fields(I, { TEXT("id"), TEXT("displayName"), TEXT("bEnabled"), TEXT("event"),
+                        TEXT("eventKey"), TEXT("conditions"), TEXT("actions"), TEXT("timerPeriodSeconds"), TEXT("bTimerRepeating") }, E)
+                        || !Number(I, TEXT("timerPeriodSeconds"), V.TimerPeriodSeconds, E)) { return false; }
+                    const FValue Repeating = Field(I, TEXT("bTimerRepeating"), EJson::Boolean);
+                    if (!Repeating.IsValid()) { return Fail(E, TEXT("bTimerRepeating must be a boolean.")); }
+                    V.bTimerRepeating = Repeating->AsBool();
+                }
+                else if (!Fields(I, { TEXT("id"), TEXT("displayName"), TEXT("bEnabled"), TEXT("event"),
+                    TEXT("eventKey"), TEXT("conditions"), TEXT("actions") }, E)) { return false; }
+                const FValue Enabled = Field(I, TEXT("bEnabled"), EJson::Boolean);
+                if (!Enabled.IsValid()) { return Fail(E, TEXT("bEnabled must be a boolean.")); }
+                V.bEnabled = Enabled->AsBool();
+                return Name(I, TEXT("id"), V.Id, E)
+                    && String(I, TEXT("displayName"), V.DisplayName, AkUGCRpgLimits::MaxDisplayNameLength, E)
+                    && Enum(I, TEXT("event"), V.Event, Events, E) && Name(I, TEXT("eventKey"), V.EventKey, E, true)
+                    && Array(I, TEXT("conditions"), V.Conditions, AkUGCRpgLimits::MaxConditionsPerTrigger,
+                        [E](const FObject& C, FAkUGCRpgCondition& Out) { return ReadCondition(C, Out, E); }, E)
+                    && Array(I, TEXT("actions"), V.Actions, AkUGCRpgLimits::MaxActionsPerTrigger,
+                        [E](const FObject& A, FAkUGCRpgAction& Out) { return ReadAction(A, Out, E); }, E);
+            }, E)
+            && OptionalArray(O, TEXT("abilities"), D.Abilities, AkUGCRpgLimits::MaxAbilities,
+            [E](const FObject& I, FAkUGCRpgAbilityDefinition& V)
+            {
+                return Fields(I, { TEXT("id"), TEXT("displayName"), TEXT("target"), TEXT("range"), TEXT("radius"), TEXT("manaCost"),
+                        TEXT("cooldown"), TEXT("damage"), TEXT("heal"), TEXT("buff") }, E)
+                    && Name(I, TEXT("id"), V.Id, E)
+                    && String(I, TEXT("displayName"), V.DisplayName, AkUGCRpgLimits::MaxDisplayNameLength, E)
+                    && Enum(I, TEXT("target"), V.Target, AbilityTargets, E)
+                    && Number(I, TEXT("range"), V.Range, E) && Number(I, TEXT("radius"), V.Radius, E)
+                    && Number(I, TEXT("manaCost"), V.ManaCost, E) && Number(I, TEXT("cooldown"), V.Cooldown, E)
+                    && Number(I, TEXT("damage"), V.Damage, E) && Number(I, TEXT("heal"), V.Heal, E)
+                    && Name(I, TEXT("buff"), V.Buff, E, true);
+            }, E)
+            && OptionalArray(O, TEXT("buffs"), D.Buffs, AkUGCRpgLimits::MaxBuffs,
+            [E](const FObject& I, FAkUGCRpgBuffDefinition& V)
+            {
+                if (!Fields(I, { TEXT("id"), TEXT("displayName"), TEXT("duration"), TEXT("damagePerSecond"), TEXT("healPerSecond"),
+                        TEXT("moveSpeedMultiplier"), TEXT("attackDamageBonus"), TEXT("stun") }, E)) { return false; }
+                const FValue Stun = Field(I, TEXT("stun"), EJson::Boolean);
+                if (!Stun.IsValid()) { return Fail(E, TEXT("stun must be a boolean.")); }
+                V.bStun = Stun->AsBool();
+                return Name(I, TEXT("id"), V.Id, E)
+                    && String(I, TEXT("displayName"), V.DisplayName, AkUGCRpgLimits::MaxDisplayNameLength, E)
+                    && Number(I, TEXT("duration"), V.Duration, E)
+                    && Number(I, TEXT("damagePerSecond"), V.DamagePerSecond, E) && Number(I, TEXT("healPerSecond"), V.HealPerSecond, E)
+                    && Number(I, TEXT("moveSpeedMultiplier"), V.MoveSpeedMultiplier, E)
+                    && Number(I, TEXT("attackDamageBonus"), V.AttackDamageBonus, E);
+            }, E)
+            && OptionalArray(O, TEXT("quests"), D.Quests, AkUGCRpgLimits::MaxQuests,
+            [E](const FObject& I, FAkUGCRpgQuestDefinition& V)
+            {
+                return Fields(I, { TEXT("id"), TEXT("displayName"), TEXT("description"), TEXT("objectives") }, E)
+                    && Name(I, TEXT("id"), V.Id, E)
+                    && String(I, TEXT("displayName"), V.DisplayName, AkUGCRpgLimits::MaxDisplayNameLength, E)
+                    && String(I, TEXT("description"), V.Description, AkUGCRpgLimits::MaxTextLength, E)
+                    && Array(I, TEXT("objectives"), V.Objectives, AkUGCRpgLimits::MaxObjectivesPerQuest,
+                        [E](const FObject& J, FAkUGCRpgObjectiveDefinition& Out)
+                        {
+                            if (!Fields(J, { TEXT("id"), TEXT("text") }, E, { TEXT("kind"), TEXT("target"), TEXT("required") })
+                                || !Name(J, TEXT("id"), Out.Id, E)
+                                || !String(J, TEXT("text"), Out.Text, AkUGCRpgLimits::MaxTextLength, E)) { return false; }
+                            if (Has(J, TEXT("kind")))
+                            {
+                                if (!Enum(J, TEXT("kind"), Out.Kind, ObjectiveKinds, E)) { return false; }
+                                if (Out.Kind == EAkUGCRpgObjectiveKind::Manual) { return Fail(E, TEXT("kind must be omitted for Manual objectives.")); }
+                            }
+                            // target is required exactly when the objective counts kills.
+                            const bool bKill = Out.Kind == EAkUGCRpgObjectiveKind::Kill;
+                            if (Has(J, TEXT("target")) != bKill)
+                            {
+                                return Fail(E, TEXT("target is required on Kill objectives and forbidden elsewhere."));
+                            }
+                            if (bKill && !Name(J, TEXT("target"), Out.Target, E)) { return false; }
+                            return !Has(J, TEXT("required")) || (Integer(J, TEXT("required"), Out.Required, E)
+                                && (Out.Required != 1 || Fail(E, TEXT("required must be omitted when it equals its default."))));
+                        }, E);
+            }, E);
+    }
+
+    FObject WriteVector(const FVector& V)
+    {
+        FObject O = MakeShared<FJsonObject>();
+        O->SetNumberField(TEXT("x"), V.X); O->SetNumberField(TEXT("y"), V.Y); O->SetNumberField(TEXT("z"), V.Z);
+        return O;
+    }
+
+    void WriteName(const FObject& O, const TCHAR* Key, FName Id)
+    {
+        O->SetStringField(Key, Id.IsNone() ? FString() : Id.ToString());
+    }
+
+    FObject WriteOperand(const FAkUGCRpgOperand& V)
+    {
+        FObject O = MakeShared<FJsonObject>();
+        O->SetStringField(TEXT("type"), Operands[static_cast<uint8>(V.Type)]);
+        O->SetNumberField(TEXT("value"), V.Value); O->SetNumberField(TEXT("maxValue"), V.MaxValue); WriteName(O, TEXT("key"), V.Key);
+        return O;
+    }
+
+    void WriteExpression(const FObject& Owner, const TCHAR* Key, const FAkUGCRpgExpression& V)
+    {
+        if (V.IsUnused()) { return; }
+        FObject O = MakeShared<FJsonObject>();
+        O->SetObjectField(TEXT("left"), WriteOperand(V.Left));
+        O->SetStringField(TEXT("operator"), Arithmetic[static_cast<uint8>(V.Operator)]);
+        O->SetObjectField(TEXT("right"), WriteOperand(V.Right));
+        Owner->SetObjectField(Key, O);
+    }
+
+    FObject WriteCondition(const FAkUGCRpgCondition& C)
+    {
+        FObject J = MakeShared<FJsonObject>(); WriteName(J, TEXT("variable"), C.Variable);
+        J->SetStringField(TEXT("operator"), Operators[static_cast<uint8>(C.Operator)]); J->SetNumberField(TEXT("value"), C.Value);
+        WriteExpression(J, TEXT("leftExpression"), C.LeftExpression);
+        WriteExpression(J, TEXT("valueExpression"), C.ValueExpression);
+        return J;
+    }
+
+    template <typename T, typename F>
+    void WriteArray(const FObject& O, const TCHAR* Key, const TArray<T>& Values, F Write)
+    {
+        TArray<FValue> ArrayValues;
+        for (const T& Value : Values) { ArrayValues.Add(MakeShared<FJsonValueObject>(Write(Value))); }
+        O->SetArrayField(Key, ArrayValues);
+    }
+
+    FObject WriteDocument(const FAkUGCRpgDocument& D)
+    {
+        FObject O = MakeShared<FJsonObject>();
+        O->SetNumberField(TEXT("schemaVersion"), D.SchemaVersion);
+        O->SetStringField(TEXT("displayName"), D.DisplayName);
+        WriteArray(O, TEXT("units"), D.Units, [](const FAkUGCRpgUnitDefinition& V)
+        {
+            FObject I = MakeShared<FJsonObject>();
+            WriteName(I, TEXT("id"), V.Id); I->SetStringField(TEXT("displayName"), V.DisplayName);
+            I->SetNumberField(TEXT("maxHealth"), V.MaxHealth); I->SetNumberField(TEXT("attackDamage"), V.AttackDamage);
+            I->SetNumberField(TEXT("attackRange"), V.AttackRange); I->SetStringField(TEXT("faction"), Factions[static_cast<uint8>(V.Faction)]);
+            if (V.MoveSpeed != AkUGCRpgLimits::DefaultMoveSpeed) { I->SetNumberField(TEXT("moveSpeed"), V.MoveSpeed); }
+            if (V.AttackCooldown != AkUGCRpgLimits::DefaultAttackCooldown) { I->SetNumberField(TEXT("attackCooldown"), V.AttackCooldown); }
+            if (V.AcquireRange != 0.0) { I->SetNumberField(TEXT("acquireRange"), V.AcquireRange); }
+            if (V.MaxMana != 0.0) { I->SetNumberField(TEXT("maxMana"), V.MaxMana); }
+            if (V.ManaRegen != 0.0) { I->SetNumberField(TEXT("manaRegen"), V.ManaRegen); }
+            if (!V.Abilities.IsEmpty())
+            {
+                TArray<FValue> Names;
+                for (FName Ability : V.Abilities) { Names.Add(MakeShared<FJsonValueString>(Ability.ToString())); }
+                I->SetArrayField(TEXT("abilities"), Names);
+            }
+            if (V.InventorySlots != 0) { I->SetNumberField(TEXT("inventorySlots"), V.InventorySlots); }
+            if (!V.Drops.IsEmpty())
+            {
+                WriteArray(I, TEXT("drops"), V.Drops, [](const FAkUGCRpgDropDefinition& Drop)
+                {
+                    FObject J = MakeShared<FJsonObject>(); WriteName(J, TEXT("item"), Drop.Item); J->SetNumberField(TEXT("chance"), Drop.Chance); return J;
+                });
+            }
+            return I;
+        });
+        WriteArray(O, TEXT("items"), D.Items, [](const FAkUGCRpgItemDefinition& V)
+        {
+            FObject I = MakeShared<FJsonObject>(); WriteName(I, TEXT("id"), V.Id);
+            I->SetStringField(TEXT("displayName"), V.DisplayName);
+            if (V.Kind != EAkUGCRpgItemKind::Stash) { I->SetStringField(TEXT("kind"), ItemKinds[static_cast<uint8>(V.Kind)]); }
+            if (V.AttackBonus != 0.0) { I->SetNumberField(TEXT("attackBonus"), V.AttackBonus); }
+            if (V.HealthBonus != 0.0) { I->SetNumberField(TEXT("healthBonus"), V.HealthBonus); }
+            if (V.ManaBonus != 0.0) { I->SetNumberField(TEXT("manaBonus"), V.ManaBonus); }
+            if (V.SpeedBonus != 0.0) { I->SetNumberField(TEXT("speedBonus"), V.SpeedBonus); }
+            if (!V.UseAbility.IsNone()) { WriteName(I, TEXT("useAbility"), V.UseAbility); }
+            return I;
+        });
+        WriteArray(O, TEXT("entities"), D.Entities, [](const FAkUGCRpgEntityDefinition& V)
+        {
+            FObject I = MakeShared<FJsonObject>(); WriteName(I, TEXT("id"), V.Id); WriteName(I, TEXT("unitId"), V.UnitId);
+            I->SetObjectField(TEXT("location"), WriteVector(V.Location)); return I;
+        });
+        WriteArray(O, TEXT("regions"), D.Regions, [](const FAkUGCRpgRegionDefinition& V)
+        {
+            FObject I = MakeShared<FJsonObject>(); WriteName(I, TEXT("id"), V.Id);
+            I->SetObjectField(TEXT("center"), WriteVector(V.Center)); I->SetObjectField(TEXT("extent"), WriteVector(V.Extent)); return I;
+        });
+        WriteArray(O, TEXT("variables"), D.Variables, [](const FAkUGCRpgVariableDefinition& V)
+        {
+            FObject I = MakeShared<FJsonObject>(); WriteName(I, TEXT("id"), V.Id); I->SetNumberField(TEXT("initialValue"), V.InitialValue); return I;
+        });
+        WriteArray(O, TEXT("triggers"), D.Triggers, [](const FAkUGCRpgTriggerDefinition& V)
+        {
+            FObject I = MakeShared<FJsonObject>(); WriteName(I, TEXT("id"), V.Id);
+            I->SetStringField(TEXT("displayName"), V.DisplayName); I->SetBoolField(TEXT("bEnabled"), V.bEnabled);
+            I->SetStringField(TEXT("event"), Events[static_cast<uint8>(V.Event)]); WriteName(I, TEXT("eventKey"), V.EventKey);
+            if (V.Event == EAkUGCRpgEventType::Timer)
+            {
+                I->SetNumberField(TEXT("timerPeriodSeconds"), V.TimerPeriodSeconds);
+                I->SetBoolField(TEXT("bTimerRepeating"), V.bTimerRepeating);
+            }
+            WriteArray(I, TEXT("conditions"), V.Conditions, WriteCondition);
+            WriteArray(I, TEXT("actions"), V.Actions, [](const FAkUGCRpgAction& A)
+            {
+                FObject J = MakeShared<FJsonObject>(); J->SetStringField(TEXT("type"), Actions[static_cast<uint8>(A.Type)]);
+                WriteName(J, TEXT("key"), A.Key); J->SetNumberField(TEXT("amount"), A.Amount);
+                WriteExpression(J, TEXT("amountExpression"), A.AmountExpression);
+                J->SetStringField(TEXT("text"), A.Text);
+                if (A.Type == EAkUGCRpgActionType::If) { J->SetObjectField(TEXT("condition"), WriteCondition(A.Condition)); }
+                if (!A.Target.IsNone()) { WriteName(J, TEXT("target"), A.Target); }
+                return J;
+            });
+            return I;
+        });
+        if (!D.Abilities.IsEmpty())
+        {
+            WriteArray(O, TEXT("abilities"), D.Abilities, [](const FAkUGCRpgAbilityDefinition& V)
+            {
+                FObject I = MakeShared<FJsonObject>(); WriteName(I, TEXT("id"), V.Id);
+                I->SetStringField(TEXT("displayName"), V.DisplayName);
+                I->SetStringField(TEXT("target"), AbilityTargets[static_cast<uint8>(V.Target)]);
+                I->SetNumberField(TEXT("range"), V.Range); I->SetNumberField(TEXT("radius"), V.Radius);
+                I->SetNumberField(TEXT("manaCost"), V.ManaCost); I->SetNumberField(TEXT("cooldown"), V.Cooldown);
+                I->SetNumberField(TEXT("damage"), V.Damage); I->SetNumberField(TEXT("heal"), V.Heal);
+                WriteName(I, TEXT("buff"), V.Buff);
+                return I;
+            });
+        }
+        if (!D.Buffs.IsEmpty())
+        {
+            WriteArray(O, TEXT("buffs"), D.Buffs, [](const FAkUGCRpgBuffDefinition& V)
+            {
+                FObject I = MakeShared<FJsonObject>(); WriteName(I, TEXT("id"), V.Id);
+                I->SetStringField(TEXT("displayName"), V.DisplayName); I->SetNumberField(TEXT("duration"), V.Duration);
+                I->SetNumberField(TEXT("damagePerSecond"), V.DamagePerSecond); I->SetNumberField(TEXT("healPerSecond"), V.HealPerSecond);
+                I->SetNumberField(TEXT("moveSpeedMultiplier"), V.MoveSpeedMultiplier);
+                I->SetNumberField(TEXT("attackDamageBonus"), V.AttackDamageBonus); I->SetBoolField(TEXT("stun"), V.bStun);
+                return I;
+            });
+        }
+        if (!D.Quests.IsEmpty())
+        {
+            WriteArray(O, TEXT("quests"), D.Quests, [](const FAkUGCRpgQuestDefinition& V)
+            {
+                FObject I = MakeShared<FJsonObject>(); WriteName(I, TEXT("id"), V.Id);
+                I->SetStringField(TEXT("displayName"), V.DisplayName); I->SetStringField(TEXT("description"), V.Description);
+                WriteArray(I, TEXT("objectives"), V.Objectives, [](const FAkUGCRpgObjectiveDefinition& Out)
+                {
+                    FObject J = MakeShared<FJsonObject>(); WriteName(J, TEXT("id"), Out.Id); J->SetStringField(TEXT("text"), Out.Text);
+                    if (Out.Kind != EAkUGCRpgObjectiveKind::Manual) { J->SetStringField(TEXT("kind"), ObjectiveKinds[static_cast<uint8>(Out.Kind)]); }
+                    if (!Out.Target.IsNone()) { WriteName(J, TEXT("target"), Out.Target); }
+                    if (Out.Required != 1) { J->SetNumberField(TEXT("required"), Out.Required); }
+                    return J;
+                });
+                return I;
+            });
+        }
+        return O;
+    }
+}
+
+bool FAkUGCRpgDocumentCodec::Validate(const FAkUGCRpgDocument& D, FString* Error)
+{
+    using namespace AkUGCRpgDocumentPrivate;
+    if (D.SchemaVersion != 1) { return Fail(Error, TEXT("Only RPG schemaVersion 1 is supported.")); }
+    if (!Text(D.DisplayName, AkUGCRpgLimits::MaxDisplayNameLength, true)) { return Fail(Error, TEXT("Invalid RPG display name.")); }
+    if (D.Units.Num() > AkUGCRpgLimits::MaxUnits || D.Items.Num() > AkUGCRpgLimits::MaxItems
+        || D.Entities.Num() > AkUGCRpgLimits::MaxEntities || D.Regions.Num() > AkUGCRpgLimits::MaxRegions
+        || D.Variables.Num() > AkUGCRpgLimits::MaxVariables || D.Triggers.Num() > AkUGCRpgLimits::MaxTriggers)
+    {
+        return Fail(Error, TEXT("RPG document exceeds its array budget."));
+    }
+    TSet<FName> AllIds, UnitIds, ItemIds, EntityIds, RegionIds, VariableIds, StashItemIds, CarriedItemIds;
+    const auto Register = [&AllIds, Error](FName Id, TSet<FName>* Category)
+    {
+        if (!Identifier(Id.ToString()) || Id.IsNone() || AllIds.Contains(Id))
+        {
+            return Fail(Error, FString::Printf(TEXT("Invalid or duplicate RPG ID '%s'."), *Id.ToString()));
+        }
+        AllIds.Add(Id);
+        if (Category) { Category->Add(Id); }
+        return true;
+    };
+    for (const auto& U : D.Units)
+    {
+        if (!Register(U.Id, &UnitIds)) { return false; }
+        if (!Text(U.DisplayName, AkUGCRpgLimits::MaxDisplayNameLength, true)
+            || !FMath::IsFinite(U.MaxHealth) || U.MaxHealth < 1.0 || U.MaxHealth > 100000.0
+            || !FMath::IsFinite(U.AttackDamage) || U.AttackDamage < 0.0 || U.AttackDamage > AkUGCRpgLimits::MaxDamage
+            || !FMath::IsFinite(U.AttackRange) || U.AttackRange < 10.0 || U.AttackRange > 10000.0
+            || !FMath::IsFinite(U.MoveSpeed) || U.MoveSpeed < 0.0 || U.MoveSpeed > AkUGCRpgLimits::MaxMoveSpeed
+            || !FMath::IsFinite(U.AttackCooldown) || U.AttackCooldown < 0.1 || U.AttackCooldown > 60.0
+            || !FMath::IsFinite(U.AcquireRange) || U.AcquireRange < 0.0 || U.AcquireRange > AkUGCRpgLimits::MaxAcquireRange
+            || static_cast<uint8>(U.Faction) >= UE_ARRAY_COUNT(Factions)) { return Fail(Error, TEXT("Invalid RPG unit definition.")); }
+    }
+    for (const auto& I : D.Items)
+    {
+        if (!Register(I.Id, &ItemIds)) { return false; }
+        if (!Text(I.DisplayName, AkUGCRpgLimits::MaxDisplayNameLength, true)) { return Fail(Error, TEXT("Invalid RPG item name.")); }
+        const bool bStash = I.Kind == EAkUGCRpgItemKind::Stash;
+        const bool bDefaultEffects = I.AttackBonus == 0.0 && I.HealthBonus == 0.0 && I.ManaBonus == 0.0 && I.SpeedBonus == 0.0 && I.UseAbility.IsNone();
+        if (static_cast<uint8>(I.Kind) >= UE_ARRAY_COUNT(ItemKinds) || (bStash && !bDefaultEffects)
+            || (I.Kind == EAkUGCRpgItemKind::Consumable && I.UseAbility.IsNone())
+            || !FMath::IsFinite(I.AttackBonus) || I.AttackBonus < 0.0 || I.AttackBonus > AkUGCRpgLimits::MaxDamage
+            || !FMath::IsFinite(I.HealthBonus) || I.HealthBonus < 0.0 || I.HealthBonus > 100000.0
+            || !FMath::IsFinite(I.ManaBonus) || I.ManaBonus < 0.0 || I.ManaBonus > 100000.0
+            || !FMath::IsFinite(I.SpeedBonus) || I.SpeedBonus < 0.0 || I.SpeedBonus > 1000.0)
+        {
+            return Fail(Error, TEXT("Invalid RPG item: Stash items carry no effects, Consumables need a use ability, bonuses are nonnegative and bounded."));
+        }
+        (bStash ? StashItemIds : CarriedItemIds).Add(I.Id);
+    }
+    for (const auto& E : D.Entities)
+    {
+        if (!Register(E.Id, &EntityIds)) { return false; }
+        if (!UnitIds.Contains(E.UnitId) || !Vector(E.Location)) { return Fail(Error, TEXT("RPG entity has invalid unit reference or location.")); }
+    }
+    for (const auto& R : D.Regions)
+    {
+        if (!Register(R.Id, &RegionIds)) { return false; }
+        if (!Vector(R.Center) || !Vector(R.Extent, true)) { return Fail(Error, TEXT("Invalid RPG region bounds.")); }
+    }
+    for (const auto& V : D.Variables) { if (!Register(V.Id, &VariableIds)) { return false; } }
+    if (D.Abilities.Num() > AkUGCRpgLimits::MaxAbilities || D.Buffs.Num() > AkUGCRpgLimits::MaxBuffs)
+    {
+        return Fail(Error, TEXT("RPG document exceeds its ability/buff budget."));
+    }
+    TSet<FName> BuffIds, AbilityIds;
+    for (const auto& B : D.Buffs)
+    {
+        if (!Register(B.Id, &BuffIds)) { return false; }
+        if (!Text(B.DisplayName, AkUGCRpgLimits::MaxDisplayNameLength, true)
+            || !FMath::IsFinite(B.Duration) || B.Duration < 0.1 || B.Duration > 3600.0
+            || !FMath::IsFinite(B.DamagePerSecond) || B.DamagePerSecond < 0.0 || B.DamagePerSecond > 10000.0
+            || !FMath::IsFinite(B.HealPerSecond) || B.HealPerSecond < 0.0 || B.HealPerSecond > 10000.0
+            || !FMath::IsFinite(B.MoveSpeedMultiplier) || B.MoveSpeedMultiplier < 0.0 || B.MoveSpeedMultiplier > 5.0
+            || !FMath::IsFinite(B.AttackDamageBonus) || FMath::Abs(B.AttackDamageBonus) > AkUGCRpgLimits::MaxDamage)
+        {
+            return Fail(Error, TEXT("Invalid RPG buff: duration 0.1..3600, per-second 0..10000, speed x0..5, attack bonus within ±100000."));
+        }
+    }
+    for (const auto& A : D.Abilities)
+    {
+        if (!Register(A.Id, &AbilityIds)) { return false; }
+        const bool bAimed = A.Target == EAkUGCRpgAbilityTarget::Enemy || A.Target == EAkUGCRpgAbilityTarget::Ally;
+        if (!Text(A.DisplayName, AkUGCRpgLimits::MaxDisplayNameLength, true) || static_cast<uint8>(A.Target) >= UE_ARRAY_COUNT(AbilityTargets)
+            || !FMath::IsFinite(A.Range) || A.Range < 0.0 || A.Range > 5000.0 || (!bAimed && A.Range != 0.0)
+            || !FMath::IsFinite(A.Radius) || A.Radius < 0.0 || A.Radius > 2000.0
+            || !FMath::IsFinite(A.ManaCost) || A.ManaCost < 0.0 || A.ManaCost > 100000.0
+            || !FMath::IsFinite(A.Cooldown) || A.Cooldown < 0.0 || A.Cooldown > 600.0
+            || !FMath::IsFinite(A.Damage) || A.Damage < 0.0 || A.Damage > AkUGCRpgLimits::MaxDamage
+            || !FMath::IsFinite(A.Heal) || A.Heal < 0.0 || A.Heal > AkUGCRpgLimits::MaxDamage
+            || (!A.Buff.IsNone() && !BuffIds.Contains(A.Buff)))
+        {
+            return Fail(Error, TEXT("Invalid RPG ability: range 0..5000 (0 for Self/NoTarget), radius 0..2000, cost/cooldown/effects in budget, registered buff."));
+        }
+    }
+    if (D.Quests.Num() > AkUGCRpgLimits::MaxQuests) { return Fail(Error, TEXT("RPG document exceeds its quest budget.")); }
+    TSet<FName> QuestIds, ObjectiveIds;
+    for (const auto& Q : D.Quests)
+    {
+        if (!Register(Q.Id, &QuestIds)) { return false; }
+        if (!Text(Q.DisplayName, AkUGCRpgLimits::MaxDisplayNameLength, true)
+            || !Text(Q.Description, AkUGCRpgLimits::MaxTextLength)
+            || Q.Objectives.IsEmpty() || Q.Objectives.Num() > AkUGCRpgLimits::MaxObjectivesPerQuest)
+        {
+            return Fail(Error, TEXT("Invalid RPG quest: a title, a description and 1..8 objectives."));
+        }
+        for (const auto& Objective : Q.Objectives)
+        {
+            // Objectives are globally unique so AdvanceObjective/QuestProgress can name one directly.
+            if (!Register(Objective.Id, &ObjectiveIds)) { return false; }
+            const bool bKill = Objective.Kind == EAkUGCRpgObjectiveKind::Kill;
+            if (!Text(Objective.Text, AkUGCRpgLimits::MaxTextLength, true)
+                || static_cast<uint8>(Objective.Kind) >= UE_ARRAY_COUNT(ObjectiveKinds)
+                || Objective.Required < 1 || Objective.Required > AkUGCRpgLimits::MaxObjectiveRequired
+                || (bKill ? !UnitIds.Contains(Objective.Target) : !Objective.Target.IsNone()))
+            {
+                return Fail(Error, TEXT("Invalid RPG objective: text, required 1..999, and a registered unit target exactly on Kill objectives."));
+            }
+        }
+    }
+    for (const auto& U : D.Units)
+    {
+        TSet<FName> Owned;
+        bool bBadList = false;
+        for (FName Ability : U.Abilities)        {
+            bool bDuplicate = false;
+            Owned.Add(Ability, &bDuplicate);
+            bBadList |= bDuplicate || !AbilityIds.Contains(Ability);
+        }
+        for (const auto& Drop : U.Drops)
+        {
+            bBadList |= !ItemIds.Contains(Drop.Item) || !FMath::IsFinite(Drop.Chance) || Drop.Chance <= 0.0 || Drop.Chance > 1.0;
+        }
+        if (bBadList || U.Abilities.Num() > AkUGCRpgLimits::MaxAbilitiesPerUnit || U.Drops.Num() > AkUGCRpgLimits::MaxDropsPerUnit
+            || U.InventorySlots < 0 || U.InventorySlots > AkUGCRpgLimits::MaxInventorySlots
+            || !FMath::IsFinite(U.MaxMana) || U.MaxMana < 0.0 || U.MaxMana > 100000.0
+            || !FMath::IsFinite(U.ManaRegen) || U.ManaRegen < 0.0 || U.ManaRegen > 1000.0)
+        {
+            return Fail(Error, TEXT("Invalid RPG unit mana/abilities/inventory: mana 0..100000, regen 0..1000, up to 4 distinct registered abilities, 0..6 slots, up to 8 drops with chance in (0,1]."));
+        }
+    }
+    for (const auto& I : D.Items)
+    {
+        if (!I.UseAbility.IsNone() && !AbilityIds.Contains(I.UseAbility)) { return Fail(Error, TEXT("RPG item useAbility references a missing ability.")); }
+    }
+    TSet<FName> TriggerIds;
+    for (const auto& T : D.Triggers) { if (!Register(T.Id, &TriggerIds)) { return false; } }
+    const auto UnitKey = [&EntityIds](FName Key, bool bHasTriggeringUnit)
+    {
+        return Key.IsNone() ? bHasTriggeringUnit : EntityIds.Contains(Key);
+    };
+    const auto ValidOperand = [&](const FAkUGCRpgOperand& O, bool bHasTriggeringUnit)
+    {
+        const bool bNoNumbers = O.Value == 0 && O.MaxValue == 0;
+        switch (O.Type)
+        {
+        case EAkUGCRpgOperandType::Literal: return O.Key.IsNone() && O.MaxValue == 0;
+        case EAkUGCRpgOperandType::Variable: return bNoNumbers && VariableIds.Contains(O.Key);
+        case EAkUGCRpgOperandType::Random:
+            return O.Key.IsNone() && O.Value <= O.MaxValue
+                && FMath::Abs(O.Value) <= AkUGCRpgLimits::MaxRandomRange && FMath::Abs(O.MaxValue) <= AkUGCRpgLimits::MaxRandomRange;
+        case EAkUGCRpgOperandType::ItemCount: return bNoNumbers && StashItemIds.Contains(O.Key);
+        case EAkUGCRpgOperandType::UnitHealth: return bNoNumbers && UnitKey(O.Key, bHasTriggeringUnit);
+        case EAkUGCRpgOperandType::AliveUnits: return bNoNumbers && UnitIds.Contains(O.Key);
+        case EAkUGCRpgOperandType::ElapsedSeconds:
+        case EAkUGCRpgOperandType::KillCount: return bNoNumbers && O.Key.IsNone();
+        case EAkUGCRpgOperandType::UnitMana: return bNoNumbers && UnitKey(O.Key, bHasTriggeringUnit);
+        case EAkUGCRpgOperandType::UnitHasBuff: return bNoNumbers && bHasTriggeringUnit && BuffIds.Contains(O.Key);
+        case EAkUGCRpgOperandType::UnitItemCount: return bNoNumbers && bHasTriggeringUnit && CarriedItemIds.Contains(O.Key);
+        case EAkUGCRpgOperandType::UnitFreeSlots: return bNoNumbers && UnitKey(O.Key, bHasTriggeringUnit);
+        case EAkUGCRpgOperandType::QuestState: return bNoNumbers && QuestIds.Contains(O.Key);
+        case EAkUGCRpgOperandType::QuestProgress: return bNoNumbers && ObjectiveIds.Contains(O.Key);
+        default: return false;
+        }
+    };
+    // A bare literal belongs in the owning Amount/Value field, never in an expression.
+    const auto ValidExpression = [&](const FAkUGCRpgExpression& X, bool bHasTriggeringUnit)
+    {
+        if (static_cast<uint8>(X.Operator) >= UE_ARRAY_COUNT(Arithmetic) || !ValidOperand(X.Left, bHasTriggeringUnit)) { return false; }
+        if (X.Operator == EAkUGCRpgArithmetic::None)
+        {
+            return X.Right == FAkUGCRpgOperand() && X.Left.Type != EAkUGCRpgOperandType::Literal;
+        }
+        return ValidOperand(X.Right, bHasTriggeringUnit);
+    };
+    int32 TotalOperations = 0;
+    for (const auto& T : D.Triggers)
+    {
+        if (!Text(T.DisplayName, AkUGCRpgLimits::MaxDisplayNameLength, true)
+            || static_cast<uint8>(T.Event) >= UE_ARRAY_COUNT(Events)) { return Fail(Error, TEXT("Invalid RPG trigger name/event.")); }
+        if (!FMath::IsFinite(T.TimerPeriodSeconds) || T.TimerPeriodSeconds < AkUGCRpgLimits::MinTimerPeriod
+            || T.TimerPeriodSeconds > AkUGCRpgLimits::MaxTimerPeriod
+            || (T.Event != EAkUGCRpgEventType::Timer && (T.TimerPeriodSeconds != 1.0 || T.bTimerRepeating)))
+        { return Fail(Error, TEXT("Invalid timer configuration: only Timer events accept a 0.05..3600 second period/repeat flag.")); }
+        const bool bValidKey = ((T.Event == EAkUGCRpgEventType::GameStart || T.Event == EAkUGCRpgEventType::Timer
+                || T.Event == EAkUGCRpgEventType::Function) && T.EventKey.IsNone())
+            || (T.Event == EAkUGCRpgEventType::Interact && EntityIds.Contains(T.EventKey))
+            || (T.Event == EAkUGCRpgEventType::UnitKilled && UnitIds.Contains(T.EventKey))
+            || (T.Event == EAkUGCRpgEventType::RegionEnter && RegionIds.Contains(T.EventKey))
+            || (T.Event == EAkUGCRpgEventType::AbilityCast && AbilityIds.Contains(T.EventKey))
+            || (T.Event == EAkUGCRpgEventType::ItemPickedUp && ItemIds.Contains(T.EventKey))
+            || ((T.Event == EAkUGCRpgEventType::QuestAccepted || T.Event == EAkUGCRpgEventType::QuestCompleted)
+                && QuestIds.Contains(T.EventKey));
+        if (!bValidKey) { return Fail(Error, TEXT("RPG trigger eventKey has a missing or wrong-kind reference.")); }
+        if (T.Conditions.Num() > AkUGCRpgLimits::MaxConditionsPerTrigger || T.Actions.Num() > AkUGCRpgLimits::MaxActionsPerTrigger)
+        {
+            return Fail(Error, TEXT("RPG trigger exceeds its condition/action budget."));
+        }
+        TotalOperations += 1 + T.Conditions.Num() + T.Actions.Num();
+        if (TotalOperations > AkUGCRpgLimits::MaxTotalOperations) { return Fail(Error, TEXT("RPG document exceeds its total operation budget.")); }
+        const auto ValidCondition = [&](const FAkUGCRpgCondition& C, bool bUnit)
+        {
+            if (static_cast<uint8>(C.Operator) >= UE_ARRAY_COUNT(Operators)) { return Fail(Error, TEXT("RPG condition has an invalid operator.")); }
+            const bool bLeft = C.LeftExpression.IsUnused()
+                ? VariableIds.Contains(C.Variable)
+                : C.Variable.IsNone() && ValidExpression(C.LeftExpression, bUnit);
+            if (!bLeft) { return Fail(Error, TEXT("RPG condition left side must be a registered variable or a valid expression (with variable None).")); }
+            if (!C.ValueExpression.IsUnused() && (C.Value != 0 || !ValidExpression(C.ValueExpression, bUnit)))
+            {
+                return Fail(Error, TEXT("RPG condition value expression is invalid, or the literal value is not zero."));
+            }
+            return true;
+        };
+        const bool bTriggering = HasTriggeringUnit(T.Event);
+        for (const auto& C : T.Conditions) { if (!ValidCondition(C, bTriggering)) { return false; } }
+        for (const auto& A : T.Actions)
+        {
+            if (static_cast<uint8>(A.Type) >= UE_ARRAY_COUNT(Actions)) { return Fail(Error, TEXT("RPG action has an invalid type.")); }
+        }
+        TArray<int32> Match;
+        if (!MatchBlocks(T.Actions, Match, Error)) { return false; }
+        // Inside a unit loop, an empty unit key means the picked unit even when the event has none.
+        TArray<bool> Picked; Picked.Init(false, T.Actions.Num());
+        for (int32 Index = 0; Index < T.Actions.Num(); ++Index)
+        {
+            if (!IsUnitLoop(T.Actions[Index].Type)) { continue; }
+            for (int32 Inner = Index + 1; Inner < Match[Index]; ++Inner) { Picked[Inner] = true; }
+        }
+        for (int32 Index = 0; Index < T.Actions.Num(); ++Index)
+        {
+            const auto& A = T.Actions[Index];
+            const bool bUnit = bTriggering || Picked[Index];
+            if (!Text(A.Text, AkUGCRpgLimits::MaxTextLength)) { return Fail(Error, TEXT("RPG action has invalid text.")); }
+            if (A.Type == EAkUGCRpgActionType::If) { if (!ValidCondition(A.Condition, bUnit)) { return false; } }
+            else if (!(A.Condition == FAkUGCRpgCondition())) { return Fail(Error, TEXT("Only If actions may carry a condition.")); }
+            const bool bTargeted = A.Type == EAkUGCRpgActionType::CreateUnit || A.Type == EAkUGCRpgActionType::OrderMove
+                || A.Type == EAkUGCRpgActionType::OrderAttack || A.Type == EAkUGCRpgActionType::CastAbility
+                || A.Type == EAkUGCRpgActionType::ApplyBuff || A.Type == EAkUGCRpgActionType::RemoveBuff
+                || A.Type == EAkUGCRpgActionType::GiveUnitItem || A.Type == EAkUGCRpgActionType::TakeUnitItem
+                || A.Type == EAkUGCRpgActionType::CreateGroundItem;
+            if (!bTargeted && !A.Target.IsNone()) { return Fail(Error, TEXT("Only unit-creation, order, ability and buff actions may carry a target.")); }
+            const bool bExpression = !A.AmountExpression.IsUnused();
+            if (bExpression && (A.Amount != 0 || !ValidExpression(A.AmountExpression, bUnit)))
+            {
+                return Fail(Error, TEXT("RPG action amount expression is invalid, or the literal amount is not zero."));
+            }
+            if (A.Type == EAkUGCRpgActionType::Message)
+            {
+                if (!A.Key.IsNone() || A.Amount != 0 || bExpression || !Text(A.Text, AkUGCRpgLimits::MaxTextLength, true))
+                {
+                    return Fail(Error, TEXT("Message requires text, None key and no amount."));
+                }
+                FName Missing;
+                VisitPlaceholders(A.Text, [&](int32, int32, FName Id) { if (Missing.IsNone() && !VariableIds.Contains(Id)) { Missing = Id; } });
+                if (!Missing.IsNone()) { return Fail(Error, FString::Printf(TEXT("Message placeholder {%s} is not a registered variable."), *Missing.ToString())); }
+                continue;
+            }
+            if (!A.Text.IsEmpty()) { return Fail(Error, TEXT("Only Message actions may contain text.")); }
+            const bool bNoAmount = A.Amount == 0 && !bExpression;
+            switch (A.Type)
+            {
+            case EAkUGCRpgActionType::SetVariable:
+            case EAkUGCRpgActionType::AddVariable:
+                if (!VariableIds.Contains(A.Key)) { return Fail(Error, TEXT("Variable action references a missing variable.")); }
+                break;
+            case EAkUGCRpgActionType::GiveItem:
+            case EAkUGCRpgActionType::RemoveItem:
+                if (A.Amount < 0 || !StashItemIds.Contains(A.Key)) { return Fail(Error, TEXT("Give/RemoveItem require a Stash item and nonnegative amount.")); }
+                break;
+            case EAkUGCRpgActionType::GiveUnitItem:
+            case EAkUGCRpgActionType::TakeUnitItem:
+                if (!UnitKey(A.Key, bUnit) || !CarriedItemIds.Contains(A.Target)
+                    || (!bExpression && (A.Amount < 1 || A.Amount > AkUGCRpgLimits::MaxInventorySlots)))
+                {
+                    return Fail(Error, TEXT("Give/TakeUnitItem require a unit (or current unit), a carried item target and 1..6 copies."));
+                }
+                break;
+            case EAkUGCRpgActionType::CreateGroundItem:
+                if (!ItemIds.Contains(A.Key) || !RegionIds.Contains(A.Target)
+                    || (!bExpression && (A.Amount < 1 || A.Amount > AkUGCRpgLimits::MaxSpawnPerAction)))
+                {
+                    return Fail(Error, TEXT("CreateGroundItem requires an item, a target region and 1..16 copies."));
+                }
+                break;
+            case EAkUGCRpgActionType::DamageUnit:
+            case EAkUGCRpgActionType::HealUnit:
+                if (A.Amount < 0 || A.Amount > AkUGCRpgLimits::MaxDamage || !UnitKey(A.Key, bUnit))
+                {
+                    return Fail(Error, TEXT("Damage/Heal requires an entity (or a current unit) and amount 0..100000."));
+                }
+                break;
+            case EAkUGCRpgActionType::KillUnit:
+            case EAkUGCRpgActionType::ReviveUnit:
+                if (!bNoAmount || !UnitKey(A.Key, bUnit)) { return Fail(Error, TEXT("Kill/Revive requires an entity (or a current unit) and no amount.")); }
+                break;
+            case EAkUGCRpgActionType::EnableTrigger:
+            case EAkUGCRpgActionType::DisableTrigger:
+                if (!bNoAmount || !TriggerIds.Contains(A.Key)) { return Fail(Error, TEXT("Enable/Disable trigger requires a registered trigger and no amount.")); }
+                break;
+            case EAkUGCRpgActionType::If:
+            case EAkUGCRpgActionType::Else:
+            case EAkUGCRpgActionType::End:
+                if (!bNoAmount || !A.Key.IsNone()) { return Fail(Error, TEXT("If/Else/End carry no key or amount.")); }
+                break;
+            case EAkUGCRpgActionType::Repeat:
+                if ((!A.Key.IsNone() && !VariableIds.Contains(A.Key)) || A.Amount < 0 || A.Amount > AkUGCRpgLimits::MaxRepeatCount)
+                {
+                    return Fail(Error, TEXT("Repeat requires 0..1000 iterations and an optional registered index variable."));
+                }
+                break;
+            case EAkUGCRpgActionType::ForEachUnitOfType:
+                if (!bNoAmount || !UnitIds.Contains(A.Key)) { return Fail(Error, TEXT("ForEachUnitOfType requires a unit definition and no amount.")); }
+                break;
+            case EAkUGCRpgActionType::ForEachUnitInRegion:
+                if (!bNoAmount || !RegionIds.Contains(A.Key)) { return Fail(Error, TEXT("ForEachUnitInRegion requires a region and no amount.")); }
+                break;
+            case EAkUGCRpgActionType::RunTrigger:
+                if (bExpression || (A.Amount != 0 && A.Amount != 1) || !TriggerIds.Contains(A.Key))
+                {
+                    return Fail(Error, TEXT("RunTrigger requires a registered trigger and amount 1 (check conditions) or 0."));
+                }
+                break;
+            case EAkUGCRpgActionType::CreateUnit:
+                if (!UnitIds.Contains(A.Key) || !RegionIds.Contains(A.Target)
+                    || (!bExpression && (A.Amount < 1 || A.Amount > AkUGCRpgLimits::MaxSpawnPerAction)))
+                {
+                    return Fail(Error, TEXT("CreateUnit requires a unit definition, a target region and 1..16 units."));
+                }
+                break;
+            case EAkUGCRpgActionType::OrderMove:
+                if (bExpression || (A.Amount != 0 && A.Amount != 1) || !UnitKey(A.Key, bUnit)
+                    || !(RegionIds.Contains(A.Target) || EntityIds.Contains(A.Target)))
+                {
+                    return Fail(Error, TEXT("OrderMove requires a unit (or current unit), a region or entity target and amount 0 (move) or 1 (attack-move)."));
+                }
+                break;
+            case EAkUGCRpgActionType::OrderAttack:
+                // Key and target may not both mean "current unit".
+                if (!bNoAmount || !UnitKey(A.Key, bUnit) || !UnitKey(A.Target, bUnit && !A.Key.IsNone()))
+                {
+                    return Fail(Error, TEXT("OrderAttack requires an attacker and an entity target; only one of them may be the current unit."));
+                }
+                break;
+            case EAkUGCRpgActionType::OrderStop:
+                if (!bNoAmount || !UnitKey(A.Key, bUnit)) { return Fail(Error, TEXT("OrderStop requires a unit (or current unit) and no amount.")); }
+                break;
+            case EAkUGCRpgActionType::CastAbility:
+                if (!bNoAmount || !UnitKey(A.Key, bUnit) || !AbilityIds.Contains(A.Target))
+                {
+                    return Fail(Error, TEXT("CastAbility requires a caster (or current unit), an ability target and no amount."));
+                }
+                break;
+            case EAkUGCRpgActionType::ApplyBuff:
+            case EAkUGCRpgActionType::RemoveBuff:
+                if (!bNoAmount || !UnitKey(A.Key, bUnit) || !BuffIds.Contains(A.Target))
+                {
+                    return Fail(Error, TEXT("Apply/RemoveBuff requires a unit (or current unit), a buff target and no amount."));
+                }
+                break;
+            case EAkUGCRpgActionType::AcceptQuest:
+            case EAkUGCRpgActionType::CompleteQuest:
+            case EAkUGCRpgActionType::FailQuest:
+                if (!bNoAmount || !A.Target.IsNone() || !QuestIds.Contains(A.Key))
+                {
+                    return Fail(Error, TEXT("Accept/Complete/FailQuest require a quest and no amount or target."));
+                }
+                break;
+            case EAkUGCRpgActionType::AdvanceObjective:
+                if (!A.Target.IsNone() || !ObjectiveIds.Contains(A.Key)
+                    || (!bExpression && (A.Amount < 1 || A.Amount > AkUGCRpgLimits::MaxObjectiveRequired)))
+                {
+                    return Fail(Error, TEXT("AdvanceObjective requires an objective and 1..999 progress."));
+                }
+                break;
+            default: return Fail(Error, TEXT("Unknown RPG action type."));
+            }
+        }
+    }
+    // In-memory Load must enforce the same UTF-8 wire budget as JSON import.
+    FString Wire;
+    if (!FJsonSerializer::Serialize(WriteDocument(D).ToSharedRef(), TJsonWriterFactory<>::Create(&Wire)))
+    {
+        return Fail(Error, TEXT("RPG document could not be serialized for budget validation."));
+    }
+    if (!AkUGCInputBudget::ValidateJson(Wire, AkUGCRpgLimits::MaxJsonBytes, TEXT("RPG document"), Error)) { return false; }
+    if (Error) { Error->Reset(); }
+    return true;
+}
+
+bool FAkUGCRpgDocumentCodec::ToJson(const FAkUGCRpgDocument& Document, FString& Json, FString* Error)
+{
+    if (!Validate(Document, Error)) { return false; }
+    FString Candidate;
+    if (!FJsonSerializer::Serialize(AkUGCRpgDocumentPrivate::WriteDocument(Document).ToSharedRef(), TJsonWriterFactory<>::Create(&Candidate)))
+    {
+        return AkUGCRpgDocumentPrivate::Fail(Error, TEXT("RPG JSON serialization failed."));
+    }
+    if (!AkUGCInputBudget::ValidateJson(Candidate, AkUGCRpgLimits::MaxJsonBytes, TEXT("RPG document"), Error)) { return false; }
+    Json = MoveTemp(Candidate);
+    if (Error) { Error->Reset(); }
+    return true;
+}
+
+bool FAkUGCRpgDocumentCodec::FromJson(const FString& Json, FAkUGCRpgDocument& Document, FString* Error)
+{
+    if (!AkUGCInputBudget::ValidateJson(Json, AkUGCRpgLimits::MaxJsonBytes, TEXT("RPG document"), Error)) { return false; }
+    TSharedPtr<FJsonObject> Root;
+    if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json), Root) || !Root.IsValid())
+    {
+        return AkUGCRpgDocumentPrivate::Fail(Error, TEXT("RPG JSON root must be an object."));
+    }
+    FAkUGCRpgDocument Candidate;
+    if (!AkUGCRpgDocumentPrivate::ReadDocument(Root, Candidate, Error) || !Validate(Candidate, Error)) { return false; }
+    Document = MoveTemp(Candidate);
+    if (Error) { Error->Reset(); }
+    return true;
+}
+
+void FAkUGCRpgDocumentCodec::VisitPlaceholders(const FString& Text, TFunctionRef<void(int32, int32, FName)> Visit)
+{
+    for (int32 Start = Text.Find(TEXT("{")); Start != INDEX_NONE; )
+    {
+        const int32 End = Text.Find(TEXT("}"), ESearchCase::CaseSensitive, ESearchDir::FromStart, Start + 1);
+        if (End == INDEX_NONE) { return; }
+        const FString Inner = Text.Mid(Start + 1, End - Start - 1);
+        // Non-identifier brace text such as "{ }" stays literal.
+        if (AkUGCRpgDocumentPrivate::Identifier(Inner))
+        {
+            Visit(Start, End - Start + 1, FName(*Inner));
+            Start = Text.Find(TEXT("{"), ESearchCase::CaseSensitive, ESearchDir::FromStart, End + 1);
+        }
+        else { Start = Text.Find(TEXT("{"), ESearchCase::CaseSensitive, ESearchDir::FromStart, Start + 1); }
+    }
+}
+
+bool FAkUGCRpgDocumentCodec::HasTriggeringUnit(EAkUGCRpgEventType Event)
+{
+    return Event == EAkUGCRpgEventType::Interact || Event == EAkUGCRpgEventType::UnitKilled
+        || Event == EAkUGCRpgEventType::RegionEnter || Event == EAkUGCRpgEventType::Function
+        || Event == EAkUGCRpgEventType::AbilityCast || Event == EAkUGCRpgEventType::ItemPickedUp;
+}
+
+bool FAkUGCRpgDocumentCodec::IsBlockOpener(EAkUGCRpgActionType Type)
+{
+    return Type == EAkUGCRpgActionType::If || Type == EAkUGCRpgActionType::Repeat || IsUnitLoop(Type);
+}
+
+bool FAkUGCRpgDocumentCodec::IsUnitLoop(EAkUGCRpgActionType Type)
+{
+    return Type == EAkUGCRpgActionType::ForEachUnitOfType || Type == EAkUGCRpgActionType::ForEachUnitInRegion;
+}
+
+bool FAkUGCRpgDocumentCodec::MatchBlocks(const TArray<FAkUGCRpgAction>& Actions, TArray<int32>& Match, FString* Error)
+{
+    using namespace AkUGCRpgDocumentPrivate;
+    TArray<int32> Result; Result.Init(INDEX_NONE, Actions.Num());
+    TArray<int32, TInlineAllocator<AkUGCRpgLimits::MaxBlockDepth>> Open;
+    for (int32 Index = 0; Index < Actions.Num(); ++Index)
+    {
+        const EAkUGCRpgActionType Type = Actions[Index].Type;
+        if (IsBlockOpener(Type))
+        {
+            if (Open.Num() >= AkUGCRpgLimits::MaxBlockDepth) { return Fail(Error, TEXT("RPG action blocks nest deeper than 8 levels.")); }
+            Open.Push(Index);
+        }
+        else if (Type == EAkUGCRpgActionType::Else)
+        {
+            if (Open.IsEmpty() || Actions[Open.Last()].Type != EAkUGCRpgActionType::If || Result[Open.Last()] != INDEX_NONE)
+            {
+                return Fail(Error, TEXT("Else must directly follow the body of an If that has no Else yet."));
+            }
+            Result[Open.Last()] = Index;
+        }
+        else if (Type == EAkUGCRpgActionType::End)
+        {
+            if (Open.IsEmpty()) { return Fail(Error, TEXT("End has no matching If/Repeat/ForEach.")); }
+            const int32 Opener = Open.Pop();
+            const int32 Else = Result[Opener];
+            if (Else != INDEX_NONE) { Result[Else] = Index; } else { Result[Opener] = Index; }
+            Result[Index] = Opener;
+        }
+    }
+    if (!Open.IsEmpty()) { return Fail(Error, TEXT("Every If/Repeat/ForEach needs a matching End.")); }
+    Match = MoveTemp(Result);
+    return true;
+}
+
+FAkUGCRpgDocument FAkUGCRpgDocumentCodec::CreateExample()
+{
+    // All quest mechanics live in this authored document, never in the runtime evaluator.
+    FAkUGCRpgDocument D;
+    D.DisplayName = TEXT("林地委托：可编辑的事件机制");
+    const auto Unit = [&D](const TCHAR* Id, const TCHAR* Label, double Health, double Damage, double Range, EAkUGCRpgFaction Faction)
+    {
+        FAkUGCRpgUnitDefinition U; U.Id = Id; U.DisplayName = Label; U.MaxHealth = Health;
+        U.AttackDamage = Damage; U.AttackRange = Range; U.Faction = Faction; D.Units.Add(U);
+    };
+    Unit(TEXT("hero_unit"), TEXT("冒险者"), 300.0, 45.0, 500.0, EAkUGCRpgFaction::Friendly);
+    Unit(TEXT("quest_npc"), TEXT("林地守望者"), 300.0, 0.0, 200.0, EAkUGCRpgFaction::Neutral);
+    Unit(TEXT("gnoll"), TEXT("豺狼人"), 90.0, 10.0, 200.0, EAkUGCRpgFaction::Hostile);
+    const auto Entity = [&D](const TCHAR* Id, const TCHAR* UnitId, FVector Location)
+    {
+        FAkUGCRpgEntityDefinition E; E.Id = Id; E.UnitId = UnitId; E.Location = Location; D.Entities.Add(E);
+    };
+    Entity(TEXT("hero"), TEXT("hero_unit"), FVector::ZeroVector);
+    Entity(TEXT("quest_giver"), TEXT("quest_npc"), FVector(-400.0, 0.0, 0.0));
+    Entity(TEXT("wolf_1"), TEXT("gnoll"), FVector(900.0, -300.0, 0.0));
+    Entity(TEXT("wolf_2"), TEXT("gnoll"), FVector(900.0, 0.0, 0.0));
+    Entity(TEXT("wolf_3"), TEXT("gnoll"), FVector(900.0, 300.0, 0.0));
+    FAkUGCRpgRegionDefinition R; R.Id = TEXT("forest"); R.Center = FVector(900.0, 0.0, 0.0);
+    R.Extent = FVector(500.0, 600.0, 300.0); D.Regions.Add(R);
+    FAkUGCRpgItemDefinition I; I.Id = TEXT("token"); I.DisplayName = TEXT("守望者信物"); D.Items.Add(I);
+    for (const TCHAR* Id : { TEXT("quest_state"), TEXT("kills"), TEXT("gold") })
+    {
+        FAkUGCRpgVariableDefinition V; V.Id = Id; D.Variables.Add(V);
+    }
+    const auto Condition = [](const TCHAR* Variable, EAkUGCRpgConditionOperator Operator, int32 Value)
+    {
+        FAkUGCRpgCondition C; C.Variable = Variable; C.Operator = Operator; C.Value = Value; return C;
+    };
+    const auto Action = [](EAkUGCRpgActionType Type, const TCHAR* Key, int32 Amount, const TCHAR* Text = TEXT(""))
+    {
+        FAkUGCRpgAction A; A.Type = Type; A.Key = Key ? FName(Key) : NAME_None; A.Amount = Amount; A.Text = Text; return A;
+    };
+    const auto Trigger = [&D](const TCHAR* Id, const TCHAR* Label, EAkUGCRpgEventType Event, const TCHAR* Key,
+        TArray<FAkUGCRpgCondition> Conditions, TArray<FAkUGCRpgAction> Actions)
+    {
+        FAkUGCRpgTriggerDefinition T; T.Id = Id; T.DisplayName = Label; T.Event = Event; T.EventKey = Key;
+        T.Conditions = MoveTemp(Conditions); T.Actions = MoveTemp(Actions); D.Triggers.Add(MoveTemp(T));
+    };
+    Trigger(TEXT("accept_quest"), TEXT("接受委托"), EAkUGCRpgEventType::Interact, TEXT("quest_giver"),
+        { Condition(TEXT("quest_state"), EAkUGCRpgConditionOperator::Equal, 0) },
+        { Action(EAkUGCRpgActionType::SetVariable, TEXT("quest_state"), 1),
+          Action(EAkUGCRpgActionType::Message, nullptr, 0, TEXT("请清除林地中的三名豺狼人。")) });
+    Trigger(TEXT("count_kill"), TEXT("记录进度"), EAkUGCRpgEventType::UnitKilled, TEXT("gnoll"),
+        { Condition(TEXT("quest_state"), EAkUGCRpgConditionOperator::Equal, 1) },
+        { Action(EAkUGCRpgActionType::AddVariable, TEXT("kills"), 1),
+          Action(EAkUGCRpgActionType::Message, nullptr, 0, TEXT("委托进度增加。")) });
+    Trigger(TEXT("complete_quest"), TEXT("完成委托"), EAkUGCRpgEventType::UnitKilled, TEXT("gnoll"),
+        { Condition(TEXT("quest_state"), EAkUGCRpgConditionOperator::Equal, 1),
+          Condition(TEXT("kills"), EAkUGCRpgConditionOperator::GreaterOrEqual, 3) },
+        { Action(EAkUGCRpgActionType::SetVariable, TEXT("quest_state"), 2),
+          Action(EAkUGCRpgActionType::Message, nullptr, 0, TEXT("委托已完成，请返回领取奖励。")) });
+    Trigger(TEXT("claim_reward"), TEXT("领取奖励"), EAkUGCRpgEventType::Interact, TEXT("quest_giver"),
+        { Condition(TEXT("quest_state"), EAkUGCRpgConditionOperator::Equal, 2) },
+        { Action(EAkUGCRpgActionType::GiveItem, TEXT("token"), 1), Action(EAkUGCRpgActionType::AddVariable, TEXT("gold"), 100),
+          Action(EAkUGCRpgActionType::SetVariable, TEXT("quest_state"), 3),
+          Action(EAkUGCRpgActionType::Message, nullptr, 0, TEXT("获得守望者信物和一百金币。")) });
+    return D;
+}

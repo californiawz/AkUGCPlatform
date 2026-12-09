@@ -1,0 +1,15 @@
+import * as UE from 'ue';
+import {$ref,$unref} from 'puerts';
+import {click} from 'editor-use-lib';
+const c=UE.EditorSubsystemBlueprintLibrary.GetEditorSubsystem_EditorOnly(UE.AkUGCRpgCreatorSubsystem.StaticClass()) as UE.AkUGCRpgCreatorSubsystem;
+const original=c.ExportDocumentJson_EditorOnly();
+click({role:'checkbox',name:'重复计时（不勾选只触发一次）',exact:true,index:0,within:{role:'window',name:'AkUGC RPG 玩法工坊',exact:true}});
+type Doc={triggers:{id:string;timerPeriodSeconds:number;bTimerRepeating:boolean}[]};
+const changed=JSON.parse(c.ExportDocumentJson_EditorOnly()) as Doc;
+if(changed.triggers[0].bTimerRepeating)throw new Error('Repeat checkbox did not update author document');
+if(!c.Undo_EditorOnly()||c.ExportDocumentJson_EditorOnly()!==original)throw new Error('Timer undo mismatch');
+const e=$ref(''),file='E:/AkStudio/AkUGCPlatform/Saved/RpgCreatorTests/LiveTimer.json';
+if(!c.SaveProject_EditorOnly(file,e)||!c.LoadProject_EditorOnly(file,e))throw new Error($unref(e));
+const loaded=JSON.parse(c.ExportDocumentJson_EditorOnly()) as Doc;
+if(loaded.triggers[0].timerPeriodSeconds!==1||!loaded.triggers[0].bTimerRepeating||loaded.triggers[1].bTimerRepeating)throw new Error('Timer persistence mismatch');
+console.log('MCP_RESULT:'+JSON.stringify({checkboxVerified:true,undo:true,saveReload:true,period:1,repeat:true}));

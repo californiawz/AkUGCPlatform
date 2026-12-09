@@ -1,0 +1,1278 @@
+#include "Rpg/AkUGCRpgRuntime.h"
+
+namespace AkUGCRpgRuntimePrivate
+{
+    constexpr int32 DefaultRandomSeed = 20260101;
+
+    bool Fail(FString* Error, const TCHAR* Message)
+    {
+        if (Error) { *Error = Message; }
+        return false;
+    }
+
+    bool Succeed(FString* Error)
+    {
+        if (Error) { Error->Reset(); }
+        return true;
+    }
+
+    bool Inside(FVector Location, const FAkUGCRpgRegionDefinition& Region)
+    {
+        const FVector Delta = Location - Region.Center;
+        return FMath::Abs(Delta.X) <= Region.Extent.X
+            && FMath::Abs(Delta.Y) <= Region.Extent.Y && FMath::Abs(Delta.Z) <= Region.Extent.Z;
+    }
+
+    bool ValidLocation(FVector Location)
+    {
+        return FMath::IsFinite(Location.X) && FMath::IsFinite(Location.Y) && FMath::IsFinite(Location.Z)
+            && FMath::Abs(Location.X) <= AkUGCRpgLimits::MaxCoordinate
+            && FMath::Abs(Location.Y) <= AkUGCRpgLimits::MaxCoordinate
+            && FMath::Abs(Location.Z) <= AkUGCRpgLimits::MaxCoordinate;
+    }
+
+    bool Narrow(int64 Wide, int32& Result, FString* Error)
+    {
+        if (Wide < MIN_int32 || Wide > MAX_int32) { return Fail(Error, TEXT("RPG integer overflow; command rolled back.")); }
+        Result = static_cast<int32>(Wide);
+        return true;
+    }
+
+    bool Add(int32 Current, int32 Amount, int32& Result, FString* Error)
+    {
+        return Narrow(static_cast<int64>(Current) + static_cast<int64>(Amount), Result, Error);
+    }
+
+    bool Spend(int32& Budget, FString* Error)
+    {
+        if (Budget >= AkUGCRpgLimits::MaxEventOperations) { return Fail(Error, TEXT("RPG event operation budget exceeded; command rolled back.")); }
+        ++Budget;
+        return true;
+    }
+
+    FAkUGCRpgUnitState* Unit(FAkUGCRpgSnapshot& State, FName Id)
+    {
+        return State.Units.FindByPredicate([Id](const FAkUGCRpgUnitState& U) { return U.Id == Id; });
+    }
+
+    bool Compare(int32 Left, EAkUGCRpgConditionOperator Operator, int32 Right)
+    {
+        switch (Operator)
+        {
+        case EAkUGCRpgConditionOperator::Equal: return Left == Right;
+        case EAkUGCRpgConditionOperator::NotEqual: return Left != Right;
+        case EAkUGCRpgConditionOperator::Less: return Left < Right;
+        case EAkUGCRpgConditionOperator::GreaterOrEqual: return Left >= Right;
+        case EAkUGCRpgConditionOperator::Greater: return Left > Right;
+        case EAkUGCRpgConditionOperator::LessOrEqual: return Left <= Right;
+        default: return false;
+        }
+    }
+
+    bool Enemies(EAkUGCRpgFaction A, EAkUGCRpgFaction B)
+    {
+        return (A == EAkUGCRpgFaction::Friendly && B == EAkUGCRpgFaction::Hostile) || (A == EAkUGCRpgFaction::Hostile && B == EAkUGCRpgFaction::Friendly);
+    }
+
+    TSet<FName> RegionsAt(const FAkUGCRpgDocument& Document, FVector Location)
+    {
+        TSet<FName> Result;
+        for (const auto& R : Document.Regions) { if (Inside(Location, R)) { Result.Add(R.Id); } }
+        return Result;
+    }
+
+    FString Interpolate(const FAkUGCRpgSnapshot& State, const FString& Text)
+    {
+        FString Result;
+        int32 Cursor = 0;
+        FAkUGCRpgDocumentCodec::VisitPlaceholders(Text, [&](int32 Start, int32 Length, FName Id)
+        {
+            Result += Text.Mid(Cursor, Start - Cursor);
+            Result += FString::FromInt(State.Variables.FindRef(Id));
+            Cursor = Start + Length;
+        });
+        Result += Text.Mid(Cursor);
+        return Result;
+    }
+}
+
+bool FAkUGCRpgRuntime::Load(const FAkUGCRpgDocument& InDocument, FString* Error)
+{
+    if (!FAkUGCRpgDocumentCodec::Validate(InDocument, Error)) { return false; }
+    FAkUGCRpgSnapshot Candidate;
+    for (const auto& V : InDocument.Variables) { Candidate.Variables.Add(V.Id, V.InitialValue); }
+    for (const auto& I : InDocument.Items) { Candidate.Inventory.Add(I.Id, 0); }
+    for (const auto& E : InDocument.Entities)
+    {
+        const auto* Definition = InDocument.Units.FindByPredicate(
+            [&E](const FAkUGCRpgUnitDefinition& U) { return U.Id == E.UnitId; });
+        FAkUGCRpgUnitState U; U.Id = E.Id; U.UnitId = E.UnitId; U.Location = E.Location; U.HomeLocation = E.Location;
+        U.CurrentHealth = Definition->MaxHealth; U.MaximumHealth = Definition->MaxHealth; U.bAlive = true;
+        U.Mana = U.MaximumMana = Definition->MaxMana;
+        Candidate.Units.Add(U);
+        Candidate.RegionMembership.Add(E.Id, AkUGCRpgRuntimePrivate::RegionsAt(InDocument, E.Location));
+    }
+    for (const auto& T : InDocument.Triggers) { if (!T.bEnabled) { Candidate.DisabledTriggers.Add(T.Id); } }
+    for (const auto& Q : InDocument.Quests)
+    {
+        FAkUGCRpgQuestProgress Progress; Progress.QuestId = Q.Id;
+        Progress.Objectives.Init(0, Q.Objectives.Num());
+        Candidate.Quests.Add(MoveTemp(Progress));
+    }
+    Candidate.TimerDueTimes.Init(-1.0, InDocument.Triggers.Num());
+    Candidate.Random.Initialize(AkUGCRpgRuntimePrivate::DefaultRandomSeed);
+    Document = InDocument;
+    Snapshot = MoveTemp(Candidate);
+    bLoaded = true;
+    return AkUGCRpgRuntimePrivate::Succeed(Error);
+}
+
+bool FAkUGCRpgRuntime::SetRandomSeed(int32 Seed, FString* Error)
+{
+    using namespace AkUGCRpgRuntimePrivate;
+    if (!bLoaded || Snapshot.bStarted) { return Fail(Error, TEXT("RPG random seed may only change between Load and Start.")); }
+    Snapshot.Random.Initialize(Seed);
+    return Succeed(Error);
+}
+
+bool FAkUGCRpgRuntime::RequireStarted(FString* Error) const
+{
+    return (bLoaded && Snapshot.bStarted)
+        || AkUGCRpgRuntimePrivate::Fail(Error, TEXT("RPG runtime must be loaded and started."));
+}
+
+const FAkUGCRpgUnitDefinition* FAkUGCRpgRuntime::Definition(FName UnitId) const
+{
+    return Document.Units.FindByPredicate([UnitId](const FAkUGCRpgUnitDefinition& U) { return U.Id == UnitId; });
+}
+
+EAkUGCRpgFaction FAkUGCRpgRuntime::FactionOf(const FAkUGCRpgUnitState& U) const
+{
+    const auto* Def = Definition(U.UnitId);
+    return Def ? Def->Faction : EAkUGCRpgFaction::Neutral;
+}
+
+double FAkUGCRpgRuntime::SpeedMultiplier(const FAkUGCRpgUnitState& U) const
+{
+    double Result = 1.0;
+    for (const auto& B : U.Buffs)
+    {
+        if (const auto* Def = Document.Buffs.FindByPredicate([&B](const FAkUGCRpgBuffDefinition& D) { return D.Id == B.BuffId; })) { Result *= Def->MoveSpeedMultiplier; }
+    }
+    return Result;
+}
+
+double FAkUGCRpgRuntime::AttackBonus(const FAkUGCRpgUnitState& U) const
+{
+    double Result = 0.0;
+    for (const auto& B : U.Buffs)
+    {
+        if (const auto* Def = Document.Buffs.FindByPredicate([&B](const FAkUGCRpgBuffDefinition& D) { return D.Id == B.BuffId; })) { Result += Def->AttackDamageBonus; }
+    }
+    for (const FName Item : U.Items) { if (const auto* Def = ItemDef(Item)) { Result += Def->AttackBonus; } }
+    return Result;
+}
+
+const FAkUGCRpgItemDefinition* FAkUGCRpgRuntime::ItemDef(FName ItemId) const
+{
+    return Document.Items.FindByPredicate([ItemId](const FAkUGCRpgItemDefinition& I) { return I.Id == ItemId; });
+}
+
+void FAkUGCRpgRuntime::RecomputeStats(FAkUGCRpgUnitState& U) const
+{
+    const auto* Def = Definition(U.UnitId);
+    if (!Def) { return; }
+    double Health = Def->MaxHealth, Mana = Def->MaxMana;
+    for (const FName Item : U.Items)
+    {
+        if (const auto* ItemInfo = ItemDef(Item)) { Health += ItemInfo->HealthBonus; Mana += ItemInfo->ManaBonus; }
+    }
+    const double HealthDelta = Health - U.MaximumHealth, ManaDelta = Mana - U.MaximumMana;
+    U.MaximumHealth = Health;
+    U.MaximumMana = Mana;
+    // Gaining a bonus also grants it now; losing one never kills a living unit.
+    if (U.bAlive) { U.CurrentHealth = FMath::Clamp(U.CurrentHealth + HealthDelta, 1.0, Health); }
+    U.Mana = FMath::Clamp(U.Mana + ManaDelta, 0.0, Mana);
+}
+
+int32 FAkUGCRpgRuntime::GiveCarried(FAkUGCRpgSnapshot& State, FName UnitId, FName ItemId, int32 Count) const
+{
+    using namespace AkUGCRpgRuntimePrivate;
+    auto* Holder = Unit(State, UnitId);
+    const auto* Def = Holder ? Definition(Holder->UnitId) : nullptr;
+    if (!Def) { return 0; }
+    int32 Added = 0;
+    while (Added < Count && Holder->Items.Num() < Def->InventorySlots) { Holder->Items.Add(ItemId); ++Added; }
+    if (Added > 0) { RecomputeStats(*Holder); }
+    return Added;
+}
+
+bool FAkUGCRpgRuntime::AddGroundItem(FAkUGCRpgSnapshot& State, FName ItemId, FVector Location) const
+{
+    if (State.GroundItems.Num() >= AkUGCRpgLimits::MaxGroundItems || State.GroundSerial == MAX_int32) { return false; }
+    FAkUGCRpgGroundItem Item;
+    // '@' never appears in authored IDs, so ground item IDs cannot collide with document references.
+    Item.Id = FName(*FString::Printf(TEXT("%s@%d"), *ItemId.ToString(), ++State.GroundSerial));
+    Item.ItemId = ItemId;
+    Item.Location = Location;
+    State.GroundItems.Add(Item);
+    return true;
+}
+
+bool FAkUGCRpgRuntime::PickUp(FAkUGCRpgSnapshot& State, FName UnitId, int32& Budget, FString* Error) const
+{
+    using namespace AkUGCRpgRuntimePrivate;
+    for (int32 Index = 0; Index < State.GroundItems.Num(); )
+    {
+        // Re-find every iteration: pickup events may create units (reallocating) or kill the picker.
+        const auto* Picker = Unit(State, UnitId);
+        if (!Picker || !IsFriendly(*Picker)) { return true; }
+        const FAkUGCRpgGroundItem Ground = State.GroundItems[Index];
+        const auto* ItemInfo = ItemDef(Ground.ItemId);
+        if (!ItemInfo || FVector::DistSquared2D(Picker->Location, Ground.Location) > AkUGCRpgLimits::PickupRadius * AkUGCRpgLimits::PickupRadius)
+        {
+            ++Index;
+            continue;
+        }
+        if (ItemInfo->Kind == EAkUGCRpgItemKind::Stash)
+        {
+            int32* Count = State.Inventory.Find(Ground.ItemId);
+            if (!Count || !Add(*Count, 1, *Count, Error)) { return Count ? false : Fail(Error, TEXT("RPG stash item is not registered.")); }
+        }
+        else if (GiveCarried(State, UnitId, Ground.ItemId, 1) == 0) { ++Index; continue; }
+        State.GroundItems.RemoveAt(Index);
+        if (!Evaluate(State, EAkUGCRpgEventType::ItemPickedUp, Ground.ItemId, UnitId, Budget, 0, Error)) { return false; }
+    }
+    return true;
+}
+
+bool FAkUGCRpgRuntime::UseItem(FName UnitId, int32 Slot, FName Target, FString* Error)
+{
+    using namespace AkUGCRpgRuntimePrivate;
+    if (!RequireStarted(Error)) { return false; }
+    FAkUGCRpgSnapshot Candidate = Snapshot;
+    const auto* Holder = Unit(Candidate, UnitId);
+    if (!Holder) { return Fail(Error, TEXT("RPG item user is not registered.")); }
+    if (!Holder->Items.IsValidIndex(Slot)) { return Fail(Error, TEXT("No item in that slot.")); }
+    const FName ItemId = Holder->Items[Slot];
+    const auto* ItemInfo = ItemDef(ItemId);
+    if (!ItemInfo || ItemInfo->UseAbility.IsNone()) { return Fail(Error, TEXT("This item cannot be used.")); }
+    bool bCast = false;
+    FString Reason;
+    int32 Budget = 0;
+    if (!TryCast(Candidate, UnitId, ItemInfo->UseAbility, Target, false, bCast, Reason, Budget, 0, Error, true)) { return false; }
+    if (!bCast) { if (Error) { *Error = Reason; } return false; }
+    if (ItemInfo->Kind == EAkUGCRpgItemKind::Consumable)
+    {
+        // The cast's events may have changed this unit's slots, so consume by slot only if it still holds the item.
+        if (auto* After = Unit(Candidate, UnitId))
+        {
+            if (After->Items.IsValidIndex(Slot) && After->Items[Slot] == ItemId) { After->Items.RemoveAt(Slot); }
+            else { After->Items.RemoveSingle(ItemId); }
+            RecomputeStats(*After);
+        }
+    }
+    Snapshot = MoveTemp(Candidate);
+    return Succeed(Error);
+}
+
+double FAkUGCRpgRuntime::EffectiveAttackDamage(FName UnitId) const
+{
+    const auto* U = Snapshot.Units.FindByPredicate([UnitId](const FAkUGCRpgUnitState& S) { return S.Id == UnitId; });
+    const auto* Def = U ? Definition(U->UnitId) : nullptr;
+    return Def ? FMath::Max(0.0, Def->AttackDamage + AttackBonus(*U)) : 0.0;
+}
+
+bool FAkUGCRpgRuntime::IsStunned(const FAkUGCRpgUnitState& U) const
+{
+    return U.Buffs.ContainsByPredicate([this](const FAkUGCRpgBuffState& B)
+    {
+        const auto* Def = Document.Buffs.FindByPredicate([&B](const FAkUGCRpgBuffDefinition& D) { return D.Id == B.BuffId; });
+        return Def && Def->bStun;
+    });
+}
+
+bool FAkUGCRpgRuntime::DealDamage(FAkUGCRpgSnapshot& State, FName TargetId, double Amount, int32& Budget, int32 EventDepth, FString* Error) const
+{
+    using namespace AkUGCRpgRuntimePrivate;
+    auto* Target = Unit(State, TargetId);
+    if (!Target) { return Fail(Error, TEXT("RPG damage target is not registered.")); }
+    if (!Target->bAlive || Amount <= 0.0) { return true; }
+    Target->CurrentHealth = FMath::Max(0.0, Target->CurrentHealth - Amount);
+    return Target->CurrentHealth > 0.0 || Kill(State, TargetId, Budget, EventDepth, Error);
+}
+
+void FAkUGCRpgRuntime::ApplyBuff(FAkUGCRpgSnapshot& State, FName UnitId, FName BuffId) const
+{
+    using namespace AkUGCRpgRuntimePrivate;
+    auto* Target = Unit(State, UnitId);
+    const auto* Def = Document.Buffs.FindByPredicate([BuffId](const FAkUGCRpgBuffDefinition& D) { return D.Id == BuffId; });
+    if (!Target || !Target->bAlive || !Def) { return; }
+    if (auto* Existing = Target->Buffs.FindByPredicate([BuffId](const FAkUGCRpgBuffState& B) { return B.BuffId == BuffId; }))
+    {
+        Existing->Remaining = Def->Duration;
+    }
+    else if (Target->Buffs.Num() < AkUGCRpgLimits::MaxBuffsPerUnit)
+    {
+        FAkUGCRpgBuffState Added; Added.BuffId = BuffId; Added.Remaining = Def->Duration;
+        Target->Buffs.Add(Added);
+    }
+}
+
+bool FAkUGCRpgRuntime::TryCast(FAkUGCRpgSnapshot& State, FName CasterId, FName AbilityId, FName ExplicitTarget, bool bAI,
+    bool& bCast, FString& Reason, int32& Budget, int32 Depth, FString* Error, bool bFromItem) const
+{
+    using namespace AkUGCRpgRuntimePrivate;
+    bCast = false;
+    const auto* Ability = Document.Abilities.FindByPredicate([AbilityId](const FAkUGCRpgAbilityDefinition& A) { return A.Id == AbilityId; });
+    const auto* Caster = Unit(State, CasterId);
+    const auto* CasterDef = Caster ? Definition(Caster->UnitId) : nullptr;
+    if (!Ability || !Caster || !CasterDef) { return Fail(Error, TEXT("RPG cast references are not registered.")); }
+    if (Depth > AkUGCRpgLimits::MaxEventDepth) { return Fail(Error, TEXT("RPG nested event depth exceeded; command rolled back.")); }
+    if (!Caster->bAlive) { Reason = TEXT("The caster is dead."); return true; }
+    if (!bFromItem && !CasterDef->Abilities.Contains(AbilityId)) { Reason = TEXT("The caster does not have this ability."); return true; }
+    if (IsStunned(*Caster)) { Reason = TEXT("The caster is stunned."); return true; }
+    if (Caster->AbilityCooldowns.FindRef(AbilityId) > 0.0) { Reason = TEXT("The ability is on cooldown."); return true; }
+    const double ManaCost = bFromItem ? 0.0 : Ability->ManaCost;
+    if (Caster->Mana < ManaCost) { Reason = TEXT("Not enough mana."); return true; }
+    const EAkUGCRpgFaction Mine = CasterDef->Faction;
+    const double Range2 = Ability->Range * Ability->Range;
+    const auto Ratio = [](const FAkUGCRpgUnitState& U) { return U.MaximumHealth > 0.0 ? U.CurrentHealth / U.MaximumHealth : 1.0; };
+    const auto HasBuff = [](const FAkUGCRpgUnitState& U, FName Buff) { return U.Buffs.ContainsByPredicate([Buff](const FAkUGCRpgBuffState& B) { return B.BuffId == Buff; }); };
+    const auto Suits = [&](const FAkUGCRpgUnitState& U)
+    {
+        const bool bRelation = Ability->Target == EAkUGCRpgAbilityTarget::Enemy ? Enemies(Mine, FactionOf(U)) : FactionOf(U) == Mine;
+        return U.bAlive && bRelation && FVector::DistSquared2D(Caster->Location, U.Location) <= Range2;
+    };
+    FName TargetId;
+    switch (Ability->Target)
+    {
+    case EAkUGCRpgAbilityTarget::Enemy:
+    case EAkUGCRpgAbilityTarget::Ally:
+        if (!ExplicitTarget.IsNone())
+        {
+            const auto* Chosen = Unit(State, ExplicitTarget);
+            if (!Chosen || !Suits(*Chosen)) { Reason = TEXT("The target is invalid for this ability or out of range."); return true; }
+            TargetId = Chosen->Id;
+            break;
+        }
+        {
+            double Best = TNumericLimits<double>::Max();
+            for (const auto& U : State.Units)
+            {
+                if (!Suits(U)) { continue; }
+                // Enemies: nearest. Allies: most wounded, skipping full-health allies for heals and holders of the buff.
+                double Score = FVector::DistSquared2D(Caster->Location, U.Location);
+                if (Ability->Target == EAkUGCRpgAbilityTarget::Ally)
+                {
+                    if ((Ability->Heal > 0.0 && Ratio(U) >= (bAI ? 0.7 : 1.0)) || (Ability->Heal <= 0.0 && !Ability->Buff.IsNone() && HasBuff(U, Ability->Buff))) { continue; }
+                    Score = Ratio(U);
+                }
+                if (Score < Best) { Best = Score; TargetId = U.Id; }
+            }
+        }
+        if (TargetId.IsNone()) { Reason = TEXT("No suitable target in range."); return true; }
+        break;
+    case EAkUGCRpgAbilityTarget::Self:
+        TargetId = CasterId;
+        break;
+    default:
+        break;
+    }
+    const auto* TargetUnit = TargetId.IsNone() ? nullptr : Unit(State, TargetId);
+    const FVector Center = TargetUnit ? TargetUnit->Location : Caster->Location;
+    const bool bHostileEffect = Ability->Target == EAkUGCRpgAbilityTarget::Enemy || Ability->Target == EAkUGCRpgAbilityTarget::NoTarget;
+    TArray<FName> Affected;
+    if (Ability->Radius > 0.0)
+    {
+        for (const auto& U : State.Units)
+        {
+            const bool bRelation = bHostileEffect ? Enemies(Mine, FactionOf(U)) : FactionOf(U) == Mine;
+            if (U.bAlive && bRelation && FVector::DistSquared2D(Center, U.Location) <= Ability->Radius * Ability->Radius) { Affected.Add(U.Id); }
+        }
+    }
+    else if (!TargetId.IsNone()) { Affected.Add(TargetId); }
+    if (bAI)
+    {
+        // AI only casts when it changes something: area spells need victims, self spells need a reason.
+        const bool bSelfWorth = (Ability->Heal > 0.0 && Ratio(*Caster) < 0.5)
+            || (!Ability->Buff.IsNone() && !HasBuff(*Caster, Ability->Buff)
+                && State.Units.ContainsByPredicate([&](const FAkUGCRpgUnitState& U)
+                    { return U.bAlive && Enemies(Mine, FactionOf(U)) && FVector::DistSquared2D(Caster->Location, U.Location) <= CasterDef->AcquireRange * CasterDef->AcquireRange; }));
+        if ((Ability->Target == EAkUGCRpgAbilityTarget::NoTarget && Affected.IsEmpty())
+            || (Ability->Target == EAkUGCRpgAbilityTarget::Self && !bSelfWorth && !(Ability->Radius > 0.0 && bHostileEffect && !Affected.IsEmpty())))
+        {
+            Reason = TEXT("Not worth casting now.");
+            return true;
+        }
+    }
+    auto* Paying = Unit(State, CasterId);
+    Paying->Mana -= ManaCost;
+    Paying->AbilityCooldowns.Add(AbilityId, Ability->Cooldown);
+    bCast = true;
+    for (const FName Id : Affected)
+    {
+        if (Ability->Heal > 0.0)
+        {
+            if (auto* Healed = Unit(State, Id); Healed && Healed->bAlive) { Healed->CurrentHealth = FMath::Min(Healed->MaximumHealth, Healed->CurrentHealth + Ability->Heal); }
+        }
+        if (!Ability->Buff.IsNone()) { ApplyBuff(State, Id, Ability->Buff); }
+        if (Ability->Damage > 0.0 && !DealDamage(State, Id, Ability->Damage, Budget, Depth, Error)) { return false; }
+    }
+    return Evaluate(State, EAkUGCRpgEventType::AbilityCast, AbilityId, CasterId, Budget, Depth, Error);
+}
+
+bool FAkUGCRpgRuntime::CastAbility(FName Caster, FName Ability, FName Target, FString* Error)
+{
+    using namespace AkUGCRpgRuntimePrivate;
+    if (!RequireStarted(Error)) { return false; }
+    FAkUGCRpgSnapshot Candidate = Snapshot;
+    if (!Unit(Candidate, Caster)) { return Fail(Error, TEXT("RPG caster is not registered.")); }
+    bool bCast = false;
+    FString Reason;
+    int32 Budget = 0;
+    if (!TryCast(Candidate, Caster, Ability, Target, false, bCast, Reason, Budget, 0, Error)) { return false; }
+    if (!bCast) { if (Error) { *Error = Reason; } return false; }
+    Snapshot = MoveTemp(Candidate);
+    return Succeed(Error);
+}
+
+bool FAkUGCRpgRuntime::IsFriendly(const FAkUGCRpgUnitState& Unit) const
+{
+    const auto* Definition = Document.Units.FindByPredicate(
+        [&Unit](const FAkUGCRpgUnitDefinition& U) { return U.Id == Unit.UnitId; });
+    return Unit.bAlive && Definition && Definition->Faction == EAkUGCRpgFaction::Friendly;
+}
+
+bool FAkUGCRpgRuntime::ResolveOperand(FAkUGCRpgSnapshot& State, const FAkUGCRpgOperand& O, FName Triggering, int64& Out, FString* Error) const
+{
+    using namespace AkUGCRpgRuntimePrivate;
+    switch (O.Type)
+    {
+    case EAkUGCRpgOperandType::Literal: Out = O.Value; return true;
+    case EAkUGCRpgOperandType::Variable:
+    {
+        const int32* Value = State.Variables.Find(O.Key);
+        if (!Value) { return Fail(Error, TEXT("RPG expression variable is not registered.")); }
+        Out = *Value; return true;
+    }
+    case EAkUGCRpgOperandType::Random: Out = State.Random.RandRange(O.Value, O.MaxValue); return true;
+    case EAkUGCRpgOperandType::ItemCount:
+    {
+        const int32* Value = State.Inventory.Find(O.Key);
+        if (!Value) { return Fail(Error, TEXT("RPG expression item is not registered.")); }
+        Out = *Value; return true;
+    }
+    case EAkUGCRpgOperandType::UnitHealth:
+    {
+        const auto* Target = Unit(State, O.Key.IsNone() ? Triggering : O.Key);
+        if (!Target) { return Fail(Error, TEXT("RPG expression unit is not registered.")); }
+        Out = static_cast<int64>(FMath::TruncToDouble(Target->CurrentHealth)); return true;
+    }
+    case EAkUGCRpgOperandType::AliveUnits:
+        Out = State.Units.FilterByPredicate([&O](const FAkUGCRpgUnitState& U) { return U.bAlive && U.UnitId == O.Key; }).Num();
+        return true;
+    case EAkUGCRpgOperandType::ElapsedSeconds: Out = static_cast<int64>(FMath::FloorToDouble(State.ElapsedGameSeconds)); return true;
+    case EAkUGCRpgOperandType::KillCount: Out = State.KillCount; return true;
+    case EAkUGCRpgOperandType::UnitMana:
+    {
+        const auto* Target = Unit(State, O.Key.IsNone() ? Triggering : O.Key);
+        if (!Target) { return Fail(Error, TEXT("RPG expression unit is not registered.")); }
+        Out = static_cast<int64>(FMath::TruncToDouble(Target->Mana)); return true;
+    }
+    case EAkUGCRpgOperandType::UnitHasBuff:
+    {
+        const auto* Target = Unit(State, Triggering);
+        if (!Target) { return Fail(Error, TEXT("RPG buff check has no current unit.")); }
+        Out = Target->Buffs.ContainsByPredicate([&O](const FAkUGCRpgBuffState& B) { return B.BuffId == O.Key; }) ? 1 : 0;
+        return true;
+    }
+    case EAkUGCRpgOperandType::UnitItemCount:
+    {
+        const auto* Target = Unit(State, Triggering);
+        if (!Target) { return Fail(Error, TEXT("RPG item count has no current unit.")); }
+        Out = Target->Items.FilterByPredicate([&O](FName Item) { return Item == O.Key; }).Num();
+        return true;
+    }
+    case EAkUGCRpgOperandType::UnitFreeSlots:
+    {
+        const auto* Target = Unit(State, O.Key.IsNone() ? Triggering : O.Key);
+        const auto* Def = Target ? Definition(Target->UnitId) : nullptr;
+        if (!Def) { return Fail(Error, TEXT("RPG expression unit is not registered.")); }
+        Out = FMath::Max(0, Def->InventorySlots - Target->Items.Num());
+        return true;
+    }
+    case EAkUGCRpgOperandType::QuestState:
+    {
+        const auto* Quest = QuestState(State, O.Key);
+        if (!Quest) { return Fail(Error, TEXT("RPG expression quest is not registered.")); }
+        Out = static_cast<int64>(Quest->State); return true;
+    }
+    case EAkUGCRpgOperandType::QuestProgress:
+    {
+        for (int32 Index = 0; Index < Document.Quests.Num(); ++Index)
+        {
+            const FAkUGCRpgQuestDefinition& Quest = Document.Quests[Index];
+            const int32 Slot = Quest.Objectives.IndexOfByPredicate(
+                [&O](const FAkUGCRpgObjectiveDefinition& Objective) { return Objective.Id == O.Key; });
+            if (Slot == INDEX_NONE) { continue; }
+            const auto* Progress = QuestState(State, Quest.Id);
+            Out = Progress && Progress->Objectives.IsValidIndex(Slot) ? Progress->Objectives[Slot] : 0;
+            return true;
+        }
+        return Fail(Error, TEXT("RPG expression objective is not registered."));
+    }
+    default: return Fail(Error, TEXT("Unknown RPG operand type."));
+    }
+}
+
+bool FAkUGCRpgRuntime::Resolve(FAkUGCRpgSnapshot& State, const FAkUGCRpgExpression& X, int32 Literal, FName Triggering, int32& Out, FString* Error) const
+{
+    using namespace AkUGCRpgRuntimePrivate;
+    if (X.IsUnused()) { Out = Literal; return true; }
+    int64 Left = 0, Right = 0;
+    if (!ResolveOperand(State, X.Left, Triggering, Left, Error)) { return false; }
+    if (X.Operator == EAkUGCRpgArithmetic::None) { return Narrow(Left, Out, Error); }
+    if (!ResolveOperand(State, X.Right, Triggering, Right, Error)) { return false; }
+    // Operands are int32-ranged, so every int64 result below is exact before narrowing.
+    switch (X.Operator)
+    {
+    case EAkUGCRpgArithmetic::Add: return Narrow(Left + Right, Out, Error);
+    case EAkUGCRpgArithmetic::Subtract: return Narrow(Left - Right, Out, Error);
+    case EAkUGCRpgArithmetic::Multiply: return Narrow(Left * Right, Out, Error);
+    case EAkUGCRpgArithmetic::Divide:
+    case EAkUGCRpgArithmetic::Modulo:
+        if (Right == 0) { return Fail(Error, TEXT("RPG expression divides by zero; command rolled back.")); }
+        return Narrow(X.Operator == EAkUGCRpgArithmetic::Divide ? Left / Right : Left % Right, Out, Error);
+    case EAkUGCRpgArithmetic::Min: return Narrow(FMath::Min(Left, Right), Out, Error);
+    case EAkUGCRpgArithmetic::Max: return Narrow(FMath::Max(Left, Right), Out, Error);
+    default: return Fail(Error, TEXT("Unknown RPG arithmetic operator."));
+    }
+}
+
+FAkUGCRpgQuestProgress* FAkUGCRpgRuntime::QuestState(FAkUGCRpgSnapshot& State, FName QuestId) const
+{
+    return State.Quests.FindByPredicate([QuestId](const FAkUGCRpgQuestProgress& Q) { return Q.QuestId == QuestId; });
+}
+
+const FAkUGCRpgQuestProgress* FAkUGCRpgRuntime::QuestState(const FAkUGCRpgSnapshot& State, FName QuestId) const
+{
+    return State.Quests.FindByPredicate([QuestId](const FAkUGCRpgQuestProgress& Q) { return Q.QuestId == QuestId; });
+}
+
+bool FAkUGCRpgRuntime::AdvanceObjective(FAkUGCRpgSnapshot& State, FName ObjectiveId, int32 Delta, int32& Budget, int32 Depth,
+    bool& bAdvanced, FString* Error) const
+{
+    using namespace AkUGCRpgRuntimePrivate;
+    bAdvanced = false;
+    for (const FAkUGCRpgQuestDefinition& Quest : Document.Quests)
+    {
+        const int32 Index = Quest.Objectives.IndexOfByPredicate(
+            [ObjectiveId](const FAkUGCRpgObjectiveDefinition& O) { return O.Id == ObjectiveId; });
+        if (Index == INDEX_NONE) { continue; }
+        auto* Progress = QuestState(State, Quest.Id);
+        if (!Progress || Progress->State != EAkUGCRpgQuestState::Active) { return Succeed(Error); }
+        const int32 Required = Quest.Objectives[Index].Required;
+        const int32* Current = Progress->Objectives.IsValidIndex(Index) ? &Progress->Objectives[Index] : nullptr;
+        if (!Current) { return Fail(Error, TEXT("RPG quest progress is out of sync with its objectives.")); }
+        const int64 Target = FMath::Min<int64>(static_cast<int64>(*Current) + FMath::Max(0, Delta), Required);
+        bAdvanced = Target != *Current;
+        Progress->Objectives[Index] = static_cast<int32>(Target);
+        // Every objective full? Then the quest completes itself and raises QuestCompleted (no triggering unit).
+        bool bAll = true;
+        for (int32 Slot = 0; Slot < Quest.Objectives.Num(); ++Slot)
+        {
+            bAll &= Progress->Objectives.IsValidIndex(Slot) && Progress->Objectives[Slot] >= Quest.Objectives[Slot].Required;
+        }
+        if (!bAll) { return Succeed(Error); }
+        Progress->State = EAkUGCRpgQuestState::Complete;
+        return Evaluate(State, EAkUGCRpgEventType::QuestCompleted, Quest.Id, NAME_None, Budget, Depth + 1, Error);
+    }
+    return Fail(Error, TEXT("RPG action objective is not registered."));
+}
+
+bool FAkUGCRpgRuntime::RecordKillForQuests(FAkUGCRpgSnapshot& State, FName UnitDefinitionId, int32& Budget, int32 Depth, FString* Error) const
+{
+    for (const FAkUGCRpgQuestDefinition& Quest : Document.Quests)
+    {
+        for (const FAkUGCRpgObjectiveDefinition& Objective : Quest.Objectives)
+        {
+            if (Objective.Kind != EAkUGCRpgObjectiveKind::Kill || Objective.Target != UnitDefinitionId) { continue; }
+            bool bAdvanced = false;
+            if (!AdvanceObjective(State, Objective.Id, 1, Budget, Depth, bAdvanced, Error)) { return false; }
+        }
+    }
+    return true;
+}
+
+bool FAkUGCRpgRuntime::Kill(FAkUGCRpgSnapshot& State, FName EntityId, int32& Budget, int32 EventDepth, FString* Error) const
+{
+    using namespace AkUGCRpgRuntimePrivate;
+    auto* Target = Unit(State, EntityId);
+    if (!Target || !Target->bAlive) { return Fail(Error, TEXT("RPG kill requires a live registered entity.")); }
+    if (EventDepth > AkUGCRpgLimits::MaxEventDepth) { return Fail(Error, TEXT("RPG nested event depth exceeded; command rolled back.")); }
+    Target->CurrentHealth = 0.0;
+    Target->bAlive = false;
+    Target->DeathTime = State.ElapsedGameSeconds;
+    Target->Order = EAkUGCRpgUnitOrder::None;
+    Target->bAutoOrder = false;
+    Target->Buffs.Reset();
+    if (State.KillCount == MAX_int32) { return Fail(Error, TEXT("RPG kill counter overflow.")); }
+    ++State.KillCount;
+    const FName DeadType = Target->UnitId;
+    const FVector DeathLocation = Target->Location;
+    // Each drop rolls independently from the seeded stream, so loot is reproducible per seed.
+    if (const auto* Def = Definition(DeadType))
+    {
+        for (const auto& Drop : Def->Drops)
+        {
+            if (State.Random.FRand() < Drop.Chance)
+            {
+                const FVector Scatter(State.Random.FRandRange(-60.0, 60.0), State.Random.FRandRange(-60.0, 60.0), 0.0);
+                AddGroundItem(State, Drop.Item, DeathLocation + Scatter);
+            }
+        }
+    }
+    // Quest objectives that count this unit definition advance before the death trigger runs.
+    if (!RecordKillForQuests(State, DeadType, Budget, EventDepth, Error)) { return false; }
+    return Evaluate(State, EAkUGCRpgEventType::UnitKilled, DeadType, EntityId, Budget, EventDepth, Error);
+}
+
+bool FAkUGCRpgRuntime::RunAction(FAkUGCRpgSnapshot& State, const FAkUGCRpgAction& A, FName Triggering, int32& Budget, int32 Depth, FString* Error) const
+{
+    using namespace AkUGCRpgRuntimePrivate;
+    int32 Amount = 0;
+    if (!Resolve(State, A.AmountExpression, A.Amount, Triggering, Amount, Error)) { return false; }
+    const FName EntityId = A.Key.IsNone() ? Triggering : A.Key;
+    switch (A.Type)
+    {
+    case EAkUGCRpgActionType::SetVariable:
+    case EAkUGCRpgActionType::AddVariable:
+    {
+        int32* Current = State.Variables.Find(A.Key);
+        if (!Current) { return Fail(Error, TEXT("RPG action variable is not registered.")); }
+        if (A.Type == EAkUGCRpgActionType::SetVariable) { *Current = Amount; return true; }
+        return Add(*Current, Amount, *Current, Error);
+    }
+    case EAkUGCRpgActionType::GiveItem:
+    case EAkUGCRpgActionType::RemoveItem:
+    {
+        int32* Current = State.Inventory.Find(A.Key);
+        if (!Current || Amount < 0) { return Fail(Error, TEXT("RPG item action needs a registered item and a nonnegative amount.")); }
+        if (A.Type == EAkUGCRpgActionType::RemoveItem) { *Current -= FMath::Min(*Current, Amount); return true; }
+        return Add(*Current, Amount, *Current, Error);
+    }
+    case EAkUGCRpgActionType::Message:
+        if (State.Messages.Num() >= AkUGCRpgLimits::MaxMessages) { State.Messages.RemoveAt(0); }
+        State.Messages.Add(Interpolate(State, A.Text));
+        return true;
+    case EAkUGCRpgActionType::DamageUnit:
+    case EAkUGCRpgActionType::HealUnit:
+    {
+        if (Amount < 0 || Amount > AkUGCRpgLimits::MaxDamage) { return Fail(Error, TEXT("RPG damage/heal amount must be 0..100000.")); }
+        auto* Target = Unit(State, EntityId);
+        if (!Target) { return Fail(Error, TEXT("RPG unit action target is not registered.")); }
+        if (!Target->bAlive) { return true; }
+        if (A.Type == EAkUGCRpgActionType::HealUnit)
+        {
+            Target->CurrentHealth = FMath::Min(Target->MaximumHealth, Target->CurrentHealth + Amount);
+            return true;
+        }
+        Target->CurrentHealth = FMath::Max(0.0, Target->CurrentHealth - Amount);
+        return Target->CurrentHealth > 0.0 || Kill(State, EntityId, Budget, Depth + 1, Error);
+    }
+    case EAkUGCRpgActionType::KillUnit:
+    {
+        const auto* Target = Unit(State, EntityId);
+        if (!Target) { return Fail(Error, TEXT("RPG unit action target is not registered.")); }
+        return !Target->bAlive || Kill(State, EntityId, Budget, Depth + 1, Error);
+    }
+    case EAkUGCRpgActionType::ReviveUnit:
+    {
+        auto* Target = Unit(State, EntityId);
+        if (!Target) { return Fail(Error, TEXT("RPG unit action target is not registered.")); }
+        if (Target->bAlive) { return true; }
+        Target->bAlive = true;
+        Target->CurrentHealth = Target->MaximumHealth;
+        Target->Location = Target->HomeLocation;
+        Target->Order = EAkUGCRpgUnitOrder::None;
+        Target->AttackCooldownRemaining = 0.0;
+        Target->Mana = Target->MaximumMana;
+        Target->AbilityCooldowns.Reset();
+        // Like Load, appearing inside a region is not an enter edge.
+        State.RegionMembership.Add(EntityId, RegionsAt(Document, Target->HomeLocation));
+        return true;
+    }
+    case EAkUGCRpgActionType::EnableTrigger:
+    case EAkUGCRpgActionType::DisableTrigger:
+    {
+        const int32 Index = Document.Triggers.IndexOfByPredicate([&A](const FAkUGCRpgTriggerDefinition& T) { return T.Id == A.Key; });
+        if (!Document.Triggers.IsValidIndex(Index)) { return Fail(Error, TEXT("RPG trigger reference is not registered.")); }
+        const auto& T = Document.Triggers[Index];
+        const bool bTimer = T.Event == EAkUGCRpgEventType::Timer;
+        if (A.Type == EAkUGCRpgActionType::DisableTrigger)
+        {
+            State.DisabledTriggers.Add(T.Id);
+            if (bTimer) { State.TimerDueTimes[Index] = -1.0; }
+        }
+        else
+        {
+            State.DisabledTriggers.Remove(T.Id);
+            if (bTimer && State.TimerDueTimes[Index] < 0.0) { State.TimerDueTimes[Index] = State.ElapsedGameSeconds + T.TimerPeriodSeconds; }
+        }
+        return true;
+    }
+    case EAkUGCRpgActionType::CreateUnit:
+    {
+        const auto* Def = Definition(A.Key);
+        const auto* Region = Document.Regions.FindByPredicate([&A](const FAkUGCRpgRegionDefinition& R) { return R.Id == A.Target; });
+        if (!Def || !Region) { return Fail(Error, TEXT("RPG CreateUnit references are not registered.")); }
+        if (Amount < 1 || Amount > AkUGCRpgLimits::MaxSpawnPerAction) { return Fail(Error, TEXT("RPG CreateUnit count must be 1..16.")); }
+        if (State.Units.Num() + Amount > AkUGCRpgLimits::MaxRuntimeUnits) { return Fail(Error, TEXT("RPG unit cap (512) reached; command rolled back.")); }
+        for (int32 Index = 0; Index < Amount; ++Index)
+        {
+            if (State.SpawnSerial == MAX_int32) { return Fail(Error, TEXT("RPG spawn serial overflow.")); }
+            FAkUGCRpgUnitState U;
+            // '#' never appears in authored IDs, so created IDs cannot collide with document references.
+            U.Id = FName(*FString::Printf(TEXT("%s#%d"), *Def->Id.ToString(), ++State.SpawnSerial));
+            U.UnitId = Def->Id;
+            U.Location = Region->Center + FVector(State.Random.FRandRange(-Region->Extent.X, Region->Extent.X),
+                State.Random.FRandRange(-Region->Extent.Y, Region->Extent.Y), 0.0);
+            U.HomeLocation = U.Location;
+            U.CurrentHealth = U.MaximumHealth = Def->MaxHealth;
+            U.Mana = U.MaximumMana = Def->MaxMana;
+            U.bAlive = true;
+            U.bSpawned = true;
+            State.RegionMembership.Add(U.Id, RegionsAt(Document, U.Location));
+            State.Units.Add(MoveTemp(U));
+        }
+        return true;
+    }
+    case EAkUGCRpgActionType::OrderMove:
+    case EAkUGCRpgActionType::OrderAttack:
+    case EAkUGCRpgActionType::OrderStop:
+    {
+        const FName TargetId = A.Target.IsNone() ? Triggering : A.Target;
+        FVector Destination = FVector::ZeroVector;
+        if (A.Type == EAkUGCRpgActionType::OrderMove)
+        {
+            const auto* Region = Document.Regions.FindByPredicate([&A](const FAkUGCRpgRegionDefinition& R) { return R.Id == A.Target; });
+            const auto* Goal = Region ? nullptr : Unit(State, TargetId);
+            if (!Region && !Goal) { return Fail(Error, TEXT("RPG OrderMove target is not registered.")); }
+            Destination = Region ? Region->Center : Goal->Location;
+        }
+        const auto* Victim = A.Type == EAkUGCRpgActionType::OrderAttack ? Unit(State, TargetId) : nullptr;
+        if (A.Type == EAkUGCRpgActionType::OrderAttack && !Victim) { return Fail(Error, TEXT("RPG OrderAttack target is not registered.")); }
+        auto* Ordered = Unit(State, EntityId);
+        if (!Ordered) { return Fail(Error, TEXT("RPG ordered unit is not registered.")); }
+        // Orders to dead units, at dead targets, or to attack oneself are no-ops, like other unit actions.
+        if (!Ordered->bAlive || (Victim && (!Victim->bAlive || Victim->Id == Ordered->Id))) { return true; }
+        Ordered->bAutoOrder = false;
+        Ordered->bAttackMove = A.Type == EAkUGCRpgActionType::OrderMove && A.Amount == 1;
+        Ordered->OrderTarget = Victim ? Victim->Id : NAME_None;
+        Ordered->OrderLocation = Destination;
+        Ordered->Order = A.Type == EAkUGCRpgActionType::OrderMove ? EAkUGCRpgUnitOrder::Move
+            : A.Type == EAkUGCRpgActionType::OrderAttack ? EAkUGCRpgUnitOrder::Attack : EAkUGCRpgUnitOrder::None;
+        return true;
+    }
+    case EAkUGCRpgActionType::CastAbility:
+    {
+        if (!Unit(State, EntityId)) { return Fail(Error, TEXT("RPG caster is not registered.")); }
+        bool bCast = false;
+        FString Reason;
+        // Not ready / no target is a no-op, so repeating timers keep working.
+        return TryCast(State, EntityId, A.Target, NAME_None, false, bCast, Reason, Budget, Depth + 1, Error);
+    }
+    case EAkUGCRpgActionType::ApplyBuff:
+    case EAkUGCRpgActionType::RemoveBuff:
+    {
+        auto* Target = Unit(State, EntityId);
+        if (!Target) { return Fail(Error, TEXT("RPG buff target is not registered.")); }
+        if (A.Type == EAkUGCRpgActionType::ApplyBuff) { ApplyBuff(State, EntityId, A.Target); }
+        else { Target->Buffs.RemoveAll([&A](const FAkUGCRpgBuffState& B) { return B.BuffId == A.Target; }); }
+        return true;
+    }
+    case EAkUGCRpgActionType::GiveUnitItem:
+    case EAkUGCRpgActionType::TakeUnitItem:
+    {
+        auto* Holder = Unit(State, EntityId);
+        if (!Holder) { return Fail(Error, TEXT("RPG item holder is not registered.")); }
+        if (Amount < 1 || Amount > AkUGCRpgLimits::MaxInventorySlots) { return Fail(Error, TEXT("RPG unit item count must be 1..6.")); }
+        // Full inventories and missing copies are no-ops, like other unit actions.
+        if (A.Type == EAkUGCRpgActionType::GiveUnitItem) { GiveCarried(State, EntityId, A.Target, Amount); return true; }
+        for (int32 Removed = 0; Removed < Amount; ++Removed) { if (Holder->Items.RemoveSingle(A.Target) == 0) { break; } }
+        RecomputeStats(*Holder);
+        return true;
+    }
+    case EAkUGCRpgActionType::CreateGroundItem:
+    {
+        const auto* Region = Document.Regions.FindByPredicate([&A](const FAkUGCRpgRegionDefinition& R) { return R.Id == A.Target; });
+        if (!Region || !ItemDef(A.Key)) { return Fail(Error, TEXT("RPG CreateGroundItem references are not registered.")); }
+        if (Amount < 1 || Amount > AkUGCRpgLimits::MaxSpawnPerAction) { return Fail(Error, TEXT("RPG CreateGroundItem count must be 1..16.")); }
+        if (State.GroundItems.Num() + Amount > AkUGCRpgLimits::MaxGroundItems) { return Fail(Error, TEXT("RPG ground item cap (256) reached; command rolled back.")); }
+        for (int32 Index = 0; Index < Amount; ++Index)
+        {
+            AddGroundItem(State, A.Key, Region->Center + FVector(State.Random.FRandRange(-Region->Extent.X, Region->Extent.X),
+                State.Random.FRandRange(-Region->Extent.Y, Region->Extent.Y), 0.0));
+        }
+        return true;
+    }
+    case EAkUGCRpgActionType::AcceptQuest:
+    {
+        auto* Quest = QuestState(State, A.Key);
+        if (!Quest) { return Fail(Error, TEXT("RPG quest is not registered.")); }
+        // Accepting always restarts the quest, so repeatable quests work.
+        Quest->State = EAkUGCRpgQuestState::Active;
+        Quest->Objectives.Init(0, Quest->Objectives.Num());
+        return Evaluate(State, EAkUGCRpgEventType::QuestAccepted, A.Key, NAME_None, Budget, Depth + 1, Error);
+    }
+    case EAkUGCRpgActionType::CompleteQuest:
+    {
+        auto* Quest = QuestState(State, A.Key);
+        if (!Quest) { return Fail(Error, TEXT("RPG quest is not registered.")); }
+        // Only an active quest can finish; repeat calls are harmless no-ops.
+        if (Quest->State != EAkUGCRpgQuestState::Active) { return true; }
+        const auto* Definition = Document.Quests.FindByPredicate([&A](const FAkUGCRpgQuestDefinition& Q) { return Q.Id == A.Key; });
+        for (int32 Slot = 0; Definition && Slot < Definition->Objectives.Num(); ++Slot)
+        {
+            if (Quest->Objectives.IsValidIndex(Slot)) { Quest->Objectives[Slot] = Definition->Objectives[Slot].Required; }
+        }
+        Quest->State = EAkUGCRpgQuestState::Complete;
+        return Evaluate(State, EAkUGCRpgEventType::QuestCompleted, A.Key, NAME_None, Budget, Depth + 1, Error);
+    }
+    case EAkUGCRpgActionType::FailQuest:
+    {
+        auto* Quest = QuestState(State, A.Key);
+        if (!Quest) { return Fail(Error, TEXT("RPG quest is not registered.")); }
+        if (Quest->State == EAkUGCRpgQuestState::Active) { Quest->State = EAkUGCRpgQuestState::Failed; }
+        return true;
+    }
+    case EAkUGCRpgActionType::AdvanceObjective:
+    {
+        if (Amount < 1 || Amount > AkUGCRpgLimits::MaxObjectiveRequired) { return Fail(Error, TEXT("RPG objective progress must be 1..999.")); }
+        bool bAdvanced = false;
+        return AdvanceObjective(State, A.Key, Amount, Budget, Depth, bAdvanced, Error);
+    }
+    default: return Fail(Error, TEXT("Unknown RPG action type."));
+    }
+}
+
+bool FAkUGCRpgRuntime::Evaluate(FAkUGCRpgSnapshot& State, EAkUGCRpgEventType Event, FName Key, FName Triggering,
+    int32& Budget, int32 Depth, FString* Error, FName OnlyTrigger) const
+{
+    using namespace AkUGCRpgRuntimePrivate;
+    for (const auto& T : Document.Triggers)
+    {
+        // Include scans and condition evaluations, not just rewarded actions, in the budget.
+        if (!Spend(Budget, Error)) { return false; }
+        if (T.Event != Event || T.EventKey != Key || (!OnlyTrigger.IsNone() && T.Id != OnlyTrigger)
+            || State.DisabledTriggers.Contains(T.Id)) { continue; }
+        if (!ExecuteTrigger(State, T, Triggering, Budget, Depth, true, Error)) { return false; }
+    }
+    return true;
+}
+
+bool FAkUGCRpgRuntime::Check(FAkUGCRpgSnapshot& State, const FAkUGCRpgCondition& C, FName Unit, bool& bPass, FString* Error) const
+{
+    using namespace AkUGCRpgRuntimePrivate;
+    int32 Left = 0, Right = 0;
+    if (C.LeftExpression.IsUnused())
+    {
+        const int32* Current = State.Variables.Find(C.Variable);
+        if (!Current) { return Fail(Error, TEXT("RPG condition variable is not registered.")); }
+        Left = *Current;
+    }
+    else if (!Resolve(State, C.LeftExpression, 0, Unit, Left, Error)) { return false; }
+    if (!Resolve(State, C.ValueExpression, C.Value, Unit, Right, Error)) { return false; }
+    bPass = Compare(Left, C.Operator, Right);
+    return true;
+}
+
+bool FAkUGCRpgRuntime::ExecuteTrigger(FAkUGCRpgSnapshot& State, const FAkUGCRpgTriggerDefinition& T, FName Unit,
+    int32& Budget, int32 Depth, bool bCheckConditions, FString* Error) const
+{
+    using namespace AkUGCRpgRuntimePrivate;
+    if (bCheckConditions)
+    {
+        for (const auto& C : T.Conditions)
+        {
+            bool bPass = false;
+            if (!Spend(Budget, Error) || !Check(State, C, Unit, bPass, Error)) { return false; }
+            if (!bPass) { return true; }
+        }
+    }
+    TArray<int32> Match;
+    if (!FAkUGCRpgDocumentCodec::MatchBlocks(T.Actions, Match, Error)) { return false; }
+    return RunBlock(State, T, Match, 0, T.Actions.Num(), Unit, Budget, Depth, Error);
+}
+
+bool FAkUGCRpgRuntime::RunBlock(FAkUGCRpgSnapshot& State, const FAkUGCRpgTriggerDefinition& T, const TArray<int32>& Match,
+    int32 Begin, int32 End, FName Unit, int32& Budget, int32 Depth, FString* Error) const
+{
+    using namespace AkUGCRpgRuntimePrivate;
+    for (int32 I = Begin; I < End; )
+    {
+        const auto& A = T.Actions[I];
+        if (!Spend(Budget, Error)) { return false; }
+        if (State.ExecutedActions == MAX_int32) { return Fail(Error, TEXT("RPG executed-action counter overflow.")); }
+        ++State.ExecutedActions;
+        switch (A.Type)
+        {
+        case EAkUGCRpgActionType::If:
+        {
+            bool bPass = false;
+            if (!Check(State, A.Condition, Unit, bPass, Error)) { return false; }
+            const int32 Middle = Match[I];
+            const int32 Close = T.Actions[Middle].Type == EAkUGCRpgActionType::Else ? Match[Middle] : Middle;
+            const bool bOk = bPass ? RunBlock(State, T, Match, I + 1, Middle, Unit, Budget, Depth, Error)
+                : Middle == Close || RunBlock(State, T, Match, Middle + 1, Close, Unit, Budget, Depth, Error);
+            if (!bOk) { return false; }
+            I = Close + 1;
+            continue;
+        }
+        case EAkUGCRpgActionType::Repeat:
+        {
+            int32 Count = 0;
+            if (!Resolve(State, A.AmountExpression, A.Amount, Unit, Count, Error)) { return false; }
+            if (Count < 0 || Count > AkUGCRpgLimits::MaxRepeatCount) { return Fail(Error, TEXT("RPG Repeat count must be 0..1000.")); }
+            for (int32 Iteration = 1; Iteration <= Count; ++Iteration)
+            {
+                if (!A.Key.IsNone())
+                {
+                    int32* Index = State.Variables.Find(A.Key);
+                    if (!Index) { return Fail(Error, TEXT("RPG Repeat index variable is not registered.")); }
+                    *Index = Iteration;
+                }
+                if (!RunBlock(State, T, Match, I + 1, Match[I], Unit, Budget, Depth, Error)) { return false; }
+            }
+            I = Match[I] + 1;
+            continue;
+        }
+        case EAkUGCRpgActionType::ForEachUnitOfType:
+        case EAkUGCRpgActionType::ForEachUnitInRegion:
+        {
+            const auto* Region = Document.Regions.FindByPredicate([&A](const FAkUGCRpgRegionDefinition& R) { return R.Id == A.Key; });
+            const bool bByType = A.Type == EAkUGCRpgActionType::ForEachUnitOfType;
+            if (!bByType && !Region) { return Fail(Error, TEXT("RPG ForEach region is not registered.")); }
+            // The group is fixed when the loop starts, like a War3 unit group.
+            TArray<FName> Group;
+            for (const auto& U : State.Units)
+            {
+                if (U.bAlive && (bByType ? U.UnitId == A.Key : Inside(U.Location, *Region))) { Group.Add(U.Id); }
+            }
+            for (const FName Picked : Group)
+            {
+                if (!RunBlock(State, T, Match, I + 1, Match[I], Picked, Budget, Depth, Error)) { return false; }
+            }
+            I = Match[I] + 1;
+            continue;
+        }
+        case EAkUGCRpgActionType::RunTrigger:
+        {
+            const auto* Target = Document.Triggers.FindByPredicate([&A](const FAkUGCRpgTriggerDefinition& Other) { return Other.Id == A.Key; });
+            if (!Target) { return Fail(Error, TEXT("RPG RunTrigger target is not registered.")); }
+            if (Depth + 1 > AkUGCRpgLimits::MaxEventDepth) { return Fail(Error, TEXT("RPG nested event depth exceeded; command rolled back.")); }
+            if (!ExecuteTrigger(State, *Target, Unit, Budget, Depth + 1, A.Amount == 1, Error)) { return false; }
+            break;
+        }
+        default:
+            if (!RunAction(State, A, Unit, Budget, Depth, Error)) { return false; }
+            break;
+        }
+        ++I;
+    }
+    return true;
+}
+
+bool FAkUGCRpgRuntime::Start(FString* Error)
+{
+    using namespace AkUGCRpgRuntimePrivate;
+    if (!bLoaded) { return Fail(Error, TEXT("RPG runtime must be loaded before Start.")); }
+    if (Snapshot.bStarted) { return Fail(Error, TEXT("RPG GameStart has already run.")); }
+    FAkUGCRpgSnapshot Candidate = Snapshot;
+    Candidate.bStarted = true;
+    // Schedule before GameStart so its actions may enable or disable timers.
+    for (int32 I = 0; I < Document.Triggers.Num(); ++I)
+    {
+        const auto& T = Document.Triggers[I];
+        Candidate.TimerDueTimes[I] = T.Event == EAkUGCRpgEventType::Timer && !Candidate.DisabledTriggers.Contains(T.Id)
+            ? T.TimerPeriodSeconds : -1.0;
+    }
+    int32 Budget = 0;
+    if (!Evaluate(Candidate, EAkUGCRpgEventType::GameStart, NAME_None, NAME_None, Budget, 0, Error)) { return false; }
+    Snapshot = MoveTemp(Candidate);
+    return Succeed(Error);
+}
+
+bool FAkUGCRpgRuntime::AdvanceTime(double DeltaSeconds, FString* Error)
+{
+    using namespace AkUGCRpgRuntimePrivate;
+    if (!RequireStarted(Error)) { return false; }
+    if (!FMath::IsFinite(DeltaSeconds) || DeltaSeconds < 0.0 || DeltaSeconds > AkUGCRpgLimits::MaxTimerPeriod)
+    { return Fail(Error, TEXT("RPG time advance requires finite 0..3600 game seconds.")); }
+    if (DeltaSeconds == 0.0) { return Succeed(Error); }
+    const double End = Snapshot.ElapsedGameSeconds + DeltaSeconds;
+    if (!FMath::IsFinite(End) || End <= Snapshot.ElapsedGameSeconds)
+    { return Fail(Error, TEXT("RPG game clock overflow or loss of precision.")); }
+    auto Candidate = Snapshot;
+    int32 Firings = 0, Budget = 0;
+    for (double Now = Snapshot.ElapsedGameSeconds; Now < End; )
+    {
+        const double SliceEnd = FMath::Min(End, Now + AkUGCRpgLimits::SimulationStep);
+        if (SliceEnd <= Now) { return Fail(Error, TEXT("RPG game clock lost precision.")); }
+        while (true)
+        {
+            int32 DueIndex = INDEX_NONE;
+            double DueTime = SliceEnd;
+            for (int32 I = 0; I < Candidate.TimerDueTimes.Num(); ++I)
+            {
+                const double Due = Candidate.TimerDueTimes[I];
+                // Strict comparison preserves document order for equal deadlines.
+                if (Due >= 0.0 && Due <= SliceEnd && (DueIndex == INDEX_NONE || Due < DueTime)) { DueIndex = I; DueTime = Due; }
+            }
+            if (DueIndex == INDEX_NONE) { break; }
+            if (++Firings > AkUGCRpgLimits::MaxTimerFiringsPerAdvance || Candidate.TimerFirings == MAX_int32)
+            { return Fail(Error, TEXT("RPG timer firing budget exceeded; time and actions rolled back.")); }
+            const auto& T = Document.Triggers[DueIndex];
+            Candidate.ElapsedGameSeconds = DueTime;
+            if (!Evaluate(Candidate, EAkUGCRpgEventType::Timer, NAME_None, NAME_None, Budget, 0, Error, T.Id)) { return false; }
+            ++Candidate.TimerFirings;
+            // An Enable/DisableTrigger action on this timer already chose its next deadline.
+            if (Candidate.TimerDueTimes[DueIndex] != DueTime) { continue; }
+            if (T.bTimerRepeating)
+            {
+                const double Next = DueTime + T.TimerPeriodSeconds;
+                if (!FMath::IsFinite(Next) || Next <= DueTime) { return Fail(Error, TEXT("RPG timer clock cannot progress.")); }
+                Candidate.TimerDueTimes[DueIndex] = Next;
+            }
+            else { Candidate.TimerDueTimes[DueIndex] = -1.0; }
+        }
+        Candidate.ElapsedGameSeconds = SliceEnd;
+        if (!Simulate(Candidate, SliceEnd - Now, Budget, Error)) { return false; }
+        Now = SliceEnd;
+    }
+    Snapshot = MoveTemp(Candidate);
+    return Succeed(Error);
+}
+
+bool FAkUGCRpgRuntime::Dispatch(EAkUGCRpgEventType Event, FName Key, FName SourceEntity, FString* Error)
+{
+    using namespace AkUGCRpgRuntimePrivate;
+    if (!RequireStarted(Error)) { return false; }
+    if (Event != EAkUGCRpgEventType::Interact && Event != EAkUGCRpgEventType::RegionEnter)
+    {
+        return Fail(Error, TEXT("Only Interact and authoritative RegionEnter may be dispatched publicly."));
+    }
+    FAkUGCRpgSnapshot Candidate = Snapshot;
+    const auto* Source = Unit(Candidate, SourceEntity);
+    if (!Source || !IsFriendly(*Source)) { return Fail(Error, TEXT("RPG event requires a live Friendly source entity.")); }
+    if (Event == EAkUGCRpgEventType::Interact)
+    {
+        const auto* Target = Unit(Candidate, Key);
+        if (!Target || !Target->bAlive) { return Fail(Error, TEXT("Interact requires a live registered target entity.")); }
+    }
+    else
+    {
+        const auto* Region = Document.Regions.FindByPredicate([Key](const FAkUGCRpgRegionDefinition& R) { return R.Id == Key; });
+        const TSet<FName>* Membership = Candidate.RegionMembership.Find(SourceEntity);
+        if (!Region || !Membership || Membership->Contains(Key) || !Inside(Source->Location, *Region))
+        {
+            return Fail(Error, TEXT("RegionEnter requires an unconsumed authoritative outside-to-inside edge; use Move."));
+        }
+        Candidate.RegionMembership.FindChecked(SourceEntity).Add(Key);
+    }
+    const FName Triggering = Event == EAkUGCRpgEventType::Interact ? Key : SourceEntity;
+    int32 Budget = 0;
+    if (!Evaluate(Candidate, Event, Key, Triggering, Budget, 0, Error)) { return false; }
+    Snapshot = MoveTemp(Candidate);
+    return Succeed(Error);
+}
+
+bool FAkUGCRpgRuntime::Damage(FName SourceEntity, FName TargetEntity, double Amount, FString* Error)
+{
+    using namespace AkUGCRpgRuntimePrivate;
+    if (!RequireStarted(Error)) { return false; }
+    if (!FMath::IsFinite(Amount) || Amount < 0.0 || Amount > AkUGCRpgLimits::MaxDamage)
+    {
+        return Fail(Error, TEXT("RPG damage must be finite and in 0..100000."));
+    }
+    FAkUGCRpgSnapshot Candidate = Snapshot;
+    const auto* Source = Unit(Candidate, SourceEntity);
+    auto* Target = Unit(Candidate, TargetEntity);
+    if (!Source || !Target || !Source->bAlive || !Target->bAlive)
+    {
+        return Fail(Error, TEXT("RPG damage requires live registered source and target entities."));
+    }
+    Target->CurrentHealth = FMath::Max(0.0, Target->CurrentHealth - Amount);
+    int32 Budget = 0;
+    if (Target->CurrentHealth == 0.0 && !Kill(Candidate, TargetEntity, Budget, 0, Error)) { return false; }
+    Snapshot = MoveTemp(Candidate);
+    return Succeed(Error);
+}
+
+bool FAkUGCRpgRuntime::Move(FName EntityId, FVector Location, FString* Error)
+{
+    using namespace AkUGCRpgRuntimePrivate;
+    if (!RequireStarted(Error)) { return false; }
+    if (!ValidLocation(Location)) { return Fail(Error, TEXT("RPG move requires finite bounded coordinates.")); }
+    FAkUGCRpgSnapshot Candidate = Snapshot;
+    const auto* Moving = Unit(Candidate, EntityId);
+    if (!Moving || !Moving->bAlive) { return Fail(Error, TEXT("RPG move requires a live registered entity.")); }
+    int32 Budget = 0; // Shared by ALL enter events caused by this atomic Move.
+    if (!Relocate(Candidate, EntityId, Location, Budget, Error)) { return false; }
+    Snapshot = MoveTemp(Candidate);
+    return Succeed(Error);
+}
+
+bool FAkUGCRpgRuntime::Relocate(FAkUGCRpgSnapshot& State, FName EntityId, FVector Location, int32& Budget, FString* Error) const
+{
+    using namespace AkUGCRpgRuntimePrivate;
+    auto* Moving = Unit(State, EntityId);
+    const TSet<FName>* PreviousPtr = State.RegionMembership.Find(EntityId);
+    if (!Moving || !Moving->bAlive || !PreviousPtr) { return Fail(Error, TEXT("RPG relocation requires a live registered entity.")); }
+    const TSet<FName> Previous = *PreviousPtr;
+    Moving->Location = Location;
+    TSet<FName> Next;
+    for (const auto& Region : Document.Regions)
+    {
+        if (!Inside(Location, Region)) { continue; }
+        Next.Add(Region.Id);
+        // Re-find each time: an enter event may kill this unit or create units (reallocating the array).
+        const auto* Now = Unit(State, EntityId);
+        if (!Previous.Contains(Region.Id) && Now && IsFriendly(*Now)
+            && !Evaluate(State, EAkUGCRpgEventType::RegionEnter, Region.Id, EntityId, Budget, 0, Error)) { return false; }
+    }
+    State.RegionMembership.Add(EntityId, MoveTemp(Next));
+    return PickUp(State, EntityId, Budget, Error);
+}
+
+bool FAkUGCRpgRuntime::Simulate(FAkUGCRpgSnapshot& State, double DeltaSeconds, int32& Budget, FString* Error) const
+{
+    using namespace AkUGCRpgRuntimePrivate;
+    // Index loop: units created by events during this step are appended and simulated in the same step.
+    for (int32 Index = 0; Index < State.Units.Num(); ++Index)
+    {
+        const auto* Def = Definition(State.Units[Index].UnitId);
+        if (!State.Units[Index].bAlive || !Def) { continue; }
+        {
+            FAkUGCRpgUnitState& Ticking = State.Units[Index];
+            Ticking.AttackCooldownRemaining = FMath::Max(0.0, Ticking.AttackCooldownRemaining - DeltaSeconds);
+            Ticking.Mana = FMath::Min(Ticking.MaximumMana, Ticking.Mana + Def->ManaRegen * DeltaSeconds);
+            for (auto& Cooldown : Ticking.AbilityCooldowns) { Cooldown.Value = FMath::Max(0.0, Cooldown.Value - DeltaSeconds); }
+            double Harm = 0.0, Mend = 0.0;
+            for (auto& B : Ticking.Buffs)
+            {
+                const auto* BuffDef = Document.Buffs.FindByPredicate([&B](const FAkUGCRpgBuffDefinition& D) { return D.Id == B.BuffId; });
+                const double Active = FMath::Min(DeltaSeconds, B.Remaining);
+                if (BuffDef) { Harm += BuffDef->DamagePerSecond * Active; Mend += BuffDef->HealPerSecond * Active; }
+                B.Remaining -= DeltaSeconds;
+            }
+            Ticking.Buffs.RemoveAll([](const FAkUGCRpgBuffState& B) { return B.Remaining <= 0.0; });
+            Ticking.CurrentHealth = FMath::Min(Ticking.MaximumHealth, Ticking.CurrentHealth + Mend);
+            if (Harm > 0.0)
+            {
+                // Lethal damage-over-time raises UnitKilled; the array may grow, so re-read by index afterwards.
+                const FName Id = Ticking.Id;
+                if (!DealDamage(State, Id, Harm, Budget, 0, Error)) { return false; }
+                if (!State.Units[Index].bAlive) { continue; }
+            }
+        }
+        FAkUGCRpgUnitState& U = State.Units[Index];
+        if (IsStunned(U)) { continue; }
+        const bool bAttackMoving = U.Order == EAkUGCRpgUnitOrder::Move && U.bAttackMove;
+        if ((U.Order == EAkUGCRpgUnitOrder::None || bAttackMoving) && Def->AcquireRange > 0.0)
+        {
+            const EAkUGCRpgFaction Mine = Def->Faction;
+            double Best = Def->AcquireRange * Def->AcquireRange;
+            FName Chosen;
+            for (const auto& Other : State.Units)
+            {
+                const double D2 = FVector::DistSquared2D(U.Location, Other.Location);
+                // Strict comparison keeps unit order on ties, so acquisition is deterministic.
+                if (Other.bAlive && Enemies(Mine, FactionOf(Other)) && (D2 < Best || (Chosen.IsNone() && D2 == Best))) { Best = D2; Chosen = Other.Id; }
+            }
+            if (!Chosen.IsNone())
+            {
+                // OrderLocation is kept as the attack-move goal to resume after this fight.
+                U.bAttackMove = bAttackMoving;
+                U.LeashAnchor = U.Location;
+                U.Order = EAkUGCRpgUnitOrder::Attack; U.OrderTarget = Chosen; U.bAutoOrder = true;
+            }
+        }
+        if (Def->AcquireRange > 0.0)
+        {
+            // AI units spend their step on the first ability that is ready and worth casting.
+            const FName Id = U.Id;
+            bool bCast = false;
+            for (const FName Ability : Def->Abilities)
+            {
+                FString Reason;
+                if (!TryCast(State, Id, Ability, NAME_None, true, bCast, Reason, Budget, 0, Error)) { return false; }
+                if (bCast) { break; }
+            }
+            // A cast may raise events that grow the array, so U must not be used after one.
+            if (bCast) { continue; }
+        }
+        if (U.Order == EAkUGCRpgUnitOrder::None) { continue; }
+        FVector Goal = U.OrderLocation;
+        double Stop = 0.0;
+        if (U.Order == EAkUGCRpgUnitOrder::Attack)
+        {
+            auto* Target = Unit(State, U.OrderTarget);
+            if (!Target || !Target->bAlive)
+            {
+                // Auto attacks resume their attack-move, or walk back to where the unit was standing.
+                if (U.bAutoOrder)
+                {
+                    U.Order = EAkUGCRpgUnitOrder::Move;
+                    if (!U.bAttackMove) { U.OrderLocation = U.LeashAnchor; }
+                }
+                else { U.Order = EAkUGCRpgUnitOrder::None; U.bAttackMove = false; }
+                U.bAutoOrder = false;
+                continue;
+            }
+            const double Leash = Def->AcquireRange * 1.5 + Def->AttackRange;
+            // Attack-move fights commit; idle acquisitions give up beyond the leash.
+            if (U.bAutoOrder && !U.bAttackMove && FVector::DistSquared2D(U.Location, U.LeashAnchor) > Leash * Leash)
+            {
+                U.Order = EAkUGCRpgUnitOrder::Move; U.OrderLocation = U.LeashAnchor; U.bAutoOrder = false;
+                Goal = U.LeashAnchor;
+            }
+            else if (FVector::DistSquared2D(U.Location, Target->Location) <= Def->AttackRange * Def->AttackRange)
+            {
+                const double Damage = FMath::Max(0.0, Def->AttackDamage + AttackBonus(U));
+                if (U.AttackCooldownRemaining > 0.0 || Damage <= 0.0) { continue; }
+                U.AttackCooldownRemaining = Def->AttackCooldown;
+                // Kill may create units; U and Target must not be used afterwards.
+                if (!DealDamage(State, Target->Id, Damage, Budget, 0, Error)) { return false; }
+                continue;
+            }
+            else { Goal = Target->Location; Stop = Def->AttackRange * 0.9; }
+        }
+        const FVector Delta = Goal - U.Location;
+        const double Distance = Delta.Size();
+        double ItemSpeed = 0.0;
+        for (const FName Item : U.Items) { if (const auto* ItemInfo = ItemDef(Item)) { ItemSpeed += ItemInfo->SpeedBonus; } }
+        const double Step = (Def->MoveSpeed + ItemSpeed) * SpeedMultiplier(U) * DeltaSeconds;
+        if (Step <= 0.0) { continue; }
+        FVector Next;
+        if (U.Order == EAkUGCRpgUnitOrder::Move && Distance <= Step) { Next = Goal; U.Order = EAkUGCRpgUnitOrder::None; U.bAttackMove = false; }
+        else
+        {
+            const double Travel = FMath::Min(Step, Distance - Stop);
+            if (Travel <= 0.0) { continue; }
+            Next = U.Location + Delta / Distance * Travel;
+        }
+        const FName Id = U.Id;
+        if (!ValidLocation(Next)) { return Fail(Error, TEXT("RPG unit simulation left the spatial budget.")); }
+        if (!Relocate(State, Id, Next, Budget, Error)) { return false; }
+    }
+    // Corpses of created units decay; document units stay so they can be revived and referenced.
+    State.Units.RemoveAll([&State](const FAkUGCRpgUnitState& U)
+    {
+        const bool bDecayed = U.bSpawned && !U.bAlive && State.ElapsedGameSeconds - U.DeathTime >= AkUGCRpgLimits::CorpseSeconds;
+        if (bDecayed) { State.RegionMembership.Remove(U.Id); }
+        return bDecayed;
+    });
+    return true;
+}

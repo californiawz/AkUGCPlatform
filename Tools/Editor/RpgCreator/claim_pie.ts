@@ -1,0 +1,11 @@
+import * as UE from "ue";
+import {$ref,$unref} from "puerts";
+const editor=UE.EditorSubsystemBlueprintLibrary.GetEditorSubsystem_EditorOnly(UE.UnrealEditorSubsystem.StaticClass()) as UE.UnrealEditorSubsystem;
+const world=editor.GetGameWorld_EditorOnly();if(!world||world.GetName()!=="RPG_CreatorDemo")throw new Error("Wrong PIE world");
+const rpg=UE.SubsystemBlueprintLibrary.GetWorldSubsystem(world,UE.AkUGCRpgWorldSubsystem.StaticClass()) as UE.AkUGCRpgWorldSubsystem;
+const e=$ref('');
+if(!rpg.MoveUnit('hero',new UE.Vector(-200,0,0),e)||!rpg.Interact('hero','quest_giver',e))throw new Error($unref(e));
+const s=rpg.GetSnapshot();if(s.Variables.Get('quest_state')!==3||s.Inventory.Get('token')!==1||s.Variables.Get('gold')!==100)throw new Error('Reward gate failed');
+if(!rpg.Interact('hero','quest_giver',e))throw new Error($unref(e));
+const after=rpg.GetSnapshot();if(after.Inventory.Get('token')!==1||after.Variables.Get('gold')!==100)throw new Error('Repeat reward');
+console.log('MCP_RESULT:'+JSON.stringify({verified:true,state:3,kills:after.KillCount,gold:100,token:1,repeatReward:false}));

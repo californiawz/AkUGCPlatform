@@ -6,6 +6,10 @@
 #include "Widgets/Docking/SDockTab.h"
 #include "Widgets/SAkUGCCreatorPanel.h"
 #include "Copilot/AkUGCCopilotTransport.h"
+#include "Rpg/AkUGCRpgCreatorSubsystem.h"
+#include "Widgets/SAkUGCRpgCreatorPanel.h"
+
+namespace { const FName RpgCreatorTabName(TEXT("AkUGCRpgCreator")); }
 
 const FName FAkUGCEditorModule::CreatorTabName(TEXT("AkUGCCreator"));
 
@@ -18,6 +22,10 @@ void FAkUGCEditorModule::StartupModule()
         .SetDisplayName(FText::FromString(TEXT("AkUGC Creator Studio")))
         .SetMenuType(ETabSpawnerMenuType::Hidden);
 
+    FGlobalTabmanager::Get()->RegisterNomadTabSpawner(RpgCreatorTabName,
+        FOnSpawnTab::CreateRaw(this, &FAkUGCEditorModule::SpawnRpgCreatorTab))
+        .SetDisplayName(FText::FromString(TEXT("AkUGC RPG 玩法工坊")))
+        .SetMenuType(ETabSpawnerMenuType::Enabled);
     UToolMenus::RegisterStartupCallback(
         FSimpleMulticastDelegate::FDelegate::CreateRaw(this, &FAkUGCEditorModule::RegisterMenus));
 }
@@ -33,6 +41,7 @@ void FAkUGCEditorModule::ShutdownModule()
     UToolMenus::UnRegisterStartupCallback(this);
     UToolMenus::UnregisterOwner(this);
     FGlobalTabmanager::Get()->UnregisterNomadTabSpawner(CreatorTabName);
+    FGlobalTabmanager::Get()->UnregisterNomadTabSpawner(RpgCreatorTabName);
 }
 
 void FAkUGCEditorModule::RegisterMenus()
@@ -62,6 +71,15 @@ TSharedRef<SDockTab> FAkUGCEditorModule::SpawnCreatorTab(const FSpawnTabArgs& Ar
         [
             SNew(SAkUGCCreatorPanel, Subsystem)
         ];
+    CreatorTabs.Add(Tab);
+    return Tab;
+}
+
+TSharedRef<SDockTab> FAkUGCEditorModule::SpawnRpgCreatorTab(const FSpawnTabArgs& Args)
+{
+    auto* Subsystem = GEditor ? GEditor->GetEditorSubsystem<UAkUGCRpgCreatorSubsystem>() : nullptr;
+    TSharedRef<SDockTab> Tab = SNew(SDockTab).TabRole(ETabRole::NomadTab)
+        [SNew(SAkUGCRpgCreatorPanel, Subsystem)];
     CreatorTabs.Add(Tab);
     return Tab;
 }

@@ -1,0 +1,255 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Rpg/AkUGCRpgDocument.h"
+#include "AkUGCRpgRuntime.generated.h"
+
+UENUM(BlueprintType)
+enum class EAkUGCRpgUnitOrder : uint8
+{
+    None,
+    Move,
+    Attack
+};
+
+USTRUCT(BlueprintType)
+struct AKUGCCORE_API FAkUGCRpgBuffState
+{
+    GENERATED_BODY()
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    FName BuffId;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    double Remaining = 0.0;
+};
+
+USTRUCT(BlueprintType)
+struct AKUGCCORE_API FAkUGCRpgGroundItem
+{
+    GENERATED_BODY()
+
+    /** "<itemId>@<serial>"; '@' never appears in authored IDs. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    FName Id;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    FName ItemId;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    FVector Location = FVector::ZeroVector;
+};
+
+USTRUCT(BlueprintType)
+struct AKUGCCORE_API FAkUGCRpgUnitState
+{
+    GENERATED_BODY()
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    FName Id;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    FName UnitId;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    FVector Location = FVector::ZeroVector;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    double CurrentHealth = 0.0;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    double MaximumHealth = 0.0;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    bool bAlive = false;
+    /** Revive location and AI leash anchor: authored location, or the spawn point of a created unit. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    FVector HomeLocation = FVector::ZeroVector;
+    /** Created by CreateUnit; such units get "<unitId>#<serial>" IDs and are removed CorpseSeconds after death. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    bool bSpawned = false;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    EAkUGCRpgUnitOrder Order = EAkUGCRpgUnitOrder::None;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    FName OrderTarget;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    FVector OrderLocation = FVector::ZeroVector;
+    /** Attack chosen by acquisition AI, not by an author/player order. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    bool bAutoOrder = false;
+    /** Move is an attack-move; on an auto attack it means "resume the move to OrderLocation afterwards". */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    bool bAttackMove = false;
+    /** Where an idle unit acquired its target; it gives up beyond the leash and walks back here. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    FVector LeashAnchor = FVector::ZeroVector;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    double AttackCooldownRemaining = 0.0;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    double DeathTime = 0.0;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    double Mana = 0.0;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    double MaximumMana = 0.0;
+    /** Remaining game seconds per ability; absent or <= 0 means ready. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    TMap<FName, double> AbilityCooldowns;
+    /** At most MaxBuffsPerUnit; cleared on death. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    TArray<FAkUGCRpgBuffState> Buffs;
+    /** Carried items in slot order (at most the definition's InventorySlots); kept through death and revive. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    TArray<FName> Items;
+};
+
+USTRUCT(BlueprintType)
+struct AKUGCCORE_API FAkUGCRpgQuestProgress
+{
+    GENERATED_BODY()
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    FName QuestId;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    EAkUGCRpgQuestState State = EAkUGCRpgQuestState::Inactive;
+    /** Aligned with the quest definition's Objectives; each value is clamped to that objective's Required. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    TArray<int32> Objectives;
+};
+
+USTRUCT(BlueprintType)
+struct AKUGCCORE_API FAkUGCRpgSnapshot
+{
+    GENERATED_BODY()
+
+    /** Work-local global variables; never persistent MMO/account state. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    TMap<FName, int32> Variables;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    TMap<FName, int32> Inventory;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    TArray<FAkUGCRpgUnitState> Units;
+    /** Oldest to newest, retaining the last MaxMessages messages. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    TArray<FString> Messages;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    int32 ExecutedActions = 0;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    int32 KillCount = 0;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    bool bStarted = false;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    double ElapsedGameSeconds = 0.0;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    int32 TimerFirings = 0;
+    /** Initialised from document bEnabled, then changed by Enable/DisableTrigger actions. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    TSet<FName> DisabledTriggers;
+    /** Per document trigger; negative means not scheduled. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    TArray<double> TimerDueTimes;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    int32 SpawnSerial = 0;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    TArray<FAkUGCRpgGroundItem> GroundItems;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    int32 GroundSerial = 0;
+    /** One entry per document quest, in document order; progress is aligned with its objectives. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    TArray<FAkUGCRpgQuestProgress> Quests;
+
+    FRandomStream Random;
+    TMap<FName, TSet<FName>> RegionMembership;
+};
+
+/** Single-threaded, pure native C++ ECA evaluator; no UObject/world/script/file/network access.
+ * Every command is atomic, including health, messages, region membership, timers, random state and rewards.
+ * Triggers run in document order and evaluate AND conditions against current command state.
+ * Lethal Damage/KillUnit actions emit UnitKilled immediately and RunTrigger calls another trigger; both nest
+ * up to MaxEventDepth and share the command's operation budget, which also bounds every loop.
+ */
+class AKUGCCORE_API FAkUGCRpgRuntime
+{
+public:
+    /** Successful load resets this instance; invalid load preserves the old runtime. */
+    bool Load(const FAkUGCRpgDocument& Document, FString* Error = nullptr);
+    /** Only between Load and Start. Load resets the seed to a fixed default for reproducible tests. */
+    bool SetRandomSeed(int32 Seed, FString* Error = nullptr);
+    /** Emits GameStart once; initial region membership does not emit RegionEnter. */
+    bool Start(FString* Error = nullptr);
+    /** Only live Friendly sources may Interact/RegionEnter. UnitKilled/GameStart are private.
+     * Interact key must be a live registered target. RegionEnter also requires an actual
+     * unconsumed authoritative outside-to-inside edge; Move normally consumes that edge.
+     */
+    bool Dispatch(EAkUGCRpgEventType Event, FName Key, FName SourceEntity, FString* Error = nullptr);
+    /** Both source/target must be live. Any faction may damage any faction, including self.
+     * Legal amount: finite 0..100000. No range, unit attack-damage or quest policy checks.
+     * Death keeps the unit state and internally emits UnitKilled exactly once.
+     */
+    bool Damage(FName SourceEntity, FName TargetEntity, double Amount, FString* Error = nullptr);
+    /** Any live unit may move; only Friendly units emit region-enter events. */
+    bool Move(FName EntityId, FVector Location, FString* Error = nullptr);
+    /** Player/authority cast of an ability the caster owns. Target None picks automatically; an explicit target
+     * must suit the ability (enemy/ally) and be within range. Fails without side effects when not castable.
+     */
+    bool CastAbility(FName Caster, FName Ability, FName Target, FString* Error = nullptr);
+    /** Uses the carried item in Slot: casts its UseAbility (no ownership or mana needed; cooldown keyed by the
+     * ability) and consumes Consumables. Fails without side effects when not usable.
+     */
+    bool UseItem(FName UnitId, int32 Slot, FName Target, FString* Error = nullptr);
+    /** Definition damage plus equipment and buff bonuses (never below 0); 0 for unknown units. */
+    double EffectiveAttackDamage(FName UnitId) const;
+    /** Atomic game-time advance. Timers fire at exact due times (document order on ties); units move/attack in
+     * SimulationStep slices between them, so unit outcomes may differ slightly with chunking. No wall clock.
+     */
+    bool AdvanceTime(double DeltaSeconds, FString* Error = nullptr);
+    const FAkUGCRpgDocument& GetDocument() const { return Document; }
+    FAkUGCRpgSnapshot GetSnapshot() const { return Snapshot; }
+
+private:
+    bool RequireStarted(FString* Error) const;
+    bool IsFriendly(const FAkUGCRpgUnitState& Unit) const;
+    /** Depth 0 for commands; action-caused events run at Depth + 1. Triggering may be None. */
+    bool Evaluate(FAkUGCRpgSnapshot& State, EAkUGCRpgEventType Event, FName Key, FName Triggering,
+        int32& Budget, int32 Depth, FString* Error, FName OnlyTrigger = NAME_None) const;
+    bool ExecuteTrigger(FAkUGCRpgSnapshot& State, const FAkUGCRpgTriggerDefinition& Trigger, FName Unit,
+        int32& Budget, int32 Depth, bool bCheckConditions, FString* Error) const;
+    /** Executes Actions[Begin, End) of one trigger; Unit is the current (triggering or picked) unit. */
+    bool RunBlock(FAkUGCRpgSnapshot& State, const FAkUGCRpgTriggerDefinition& Trigger, const TArray<int32>& Match,
+        int32 Begin, int32 End, FName Unit, int32& Budget, int32 Depth, FString* Error) const;
+    bool Check(FAkUGCRpgSnapshot& State, const FAkUGCRpgCondition& Condition, FName Unit, bool& bPass, FString* Error) const;
+    bool RunAction(FAkUGCRpgSnapshot& State, const FAkUGCRpgAction& Action, FName Triggering,
+        int32& Budget, int32 Depth, FString* Error) const;
+    bool Kill(FAkUGCRpgSnapshot& State, FName EntityId, int32& Budget, int32 EventDepth, FString* Error) const;
+    /** Shared by Move and simulation: relocates a live unit and raises Friendly RegionEnter edges. */
+    bool Relocate(FAkUGCRpgSnapshot& State, FName EntityId, FVector Location, int32& Budget, FString* Error) const;
+    bool Simulate(FAkUGCRpgSnapshot& State, double DeltaSeconds, int32& Budget, FString* Error) const;
+    const FAkUGCRpgUnitDefinition* Definition(FName UnitId) const;
+    /** Reduces health and raises UnitKilled (at EventDepth) when lethal; dead targets are ignored. */
+    bool DealDamage(FAkUGCRpgSnapshot& State, FName TargetId, double Amount, int32& Budget, int32 EventDepth, FString* Error) const;
+    void ApplyBuff(FAkUGCRpgSnapshot& State, FName UnitId, FName BuffId) const;
+    /** bAI adds "worth casting" checks. Sets Reason (and returns true with bCast false) when not castable. */
+    /** bFromItem skips the ownership and mana checks for item use. */
+    bool TryCast(FAkUGCRpgSnapshot& State, FName CasterId, FName AbilityId, FName ExplicitTarget, bool bAI,
+        bool& bCast, FString& Reason, int32& Budget, int32 Depth, FString* Error, bool bFromItem = false) const;
+    const FAkUGCRpgItemDefinition* ItemDef(FName ItemId) const;
+    /** Recomputes item-derived maxima, moving current health/mana by the same delta (clamped). */
+    void RecomputeStats(FAkUGCRpgUnitState& Unit) const;
+    /** Adds up to Count copies of a carried item while slots are free; returns how many were added. */
+    int32 GiveCarried(FAkUGCRpgSnapshot& State, FName UnitId, FName ItemId, int32 Count) const;
+    /** False only when the ground item cap is reached (the drop is skipped, not an error). */
+    bool AddGroundItem(FAkUGCRpgSnapshot& State, FName ItemId, FVector Location) const;
+    /** Friendly units collect nearby ground items; raises ItemPickedUp per item. */
+    bool PickUp(FAkUGCRpgSnapshot& State, FName UnitId, int32& Budget, FString* Error) const;
+    EAkUGCRpgFaction FactionOf(const FAkUGCRpgUnitState& Unit) const;
+    double SpeedMultiplier(const FAkUGCRpgUnitState& Unit) const;
+    double AttackBonus(const FAkUGCRpgUnitState& Unit) const;
+    bool IsStunned(const FAkUGCRpgUnitState& Unit) const;
+    bool Resolve(FAkUGCRpgSnapshot& State, const FAkUGCRpgExpression& Expression, int32 Literal, FName Triggering,
+        int32& Out, FString* Error) const;
+    bool ResolveOperand(FAkUGCRpgSnapshot& State, const FAkUGCRpgOperand& Operand, FName Triggering,
+        int64& Out, FString* Error) const;
+    /** Quest progress entry for a registered quest, or nullptr. */
+    FAkUGCRpgQuestProgress* QuestState(FAkUGCRpgSnapshot& State, FName QuestId) const;
+    const FAkUGCRpgQuestProgress* QuestState(const FAkUGCRpgSnapshot& State, FName QuestId) const;
+    /** Adds Delta to one objective of an Active quest (clamped), then completes the quest when every objective is full. */
+    bool AdvanceObjective(FAkUGCRpgSnapshot& State, FName ObjectiveId, int32 Delta, int32& Budget, int32 Depth,
+        bool& bAdvanced, FString* Error) const;
+    /** Counts a death toward every Active quest objective that targets this unit definition. */
+    bool RecordKillForQuests(FAkUGCRpgSnapshot& State, FName UnitDefinitionId, int32& Budget, int32 Depth, FString* Error) const;
+
+    FAkUGCRpgDocument Document;
+    FAkUGCRpgSnapshot Snapshot;
+    bool bLoaded = false;
+};
