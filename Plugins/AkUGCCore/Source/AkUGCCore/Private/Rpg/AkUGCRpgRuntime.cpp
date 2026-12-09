@@ -122,6 +122,10 @@ bool FAkUGCRpgRuntime::Load(const FAkUGCRpgDocument& InDocument, FString* Error)
     Candidate.TimerDueTimes.Init(-1.0, InDocument.Triggers.Num());
     Candidate.Random.Initialize(AkUGCRpgRuntimePrivate::DefaultRandomSeed);
     Document = InDocument;
+    // Grid pathing needs authored height so units follow real terrain; patch-only documents keep sliding.
+    bHasNavGrid = false;
+    NavGrid = FAkUGCRpgNavGrid();
+    if (AkUGCRpgHasHeightmap(InDocument)) { bHasNavGrid = AkUGCRpgBuildNavGrid(InDocument, NavGrid); }
     Snapshot = MoveTemp(Candidate);
     bLoaded = true;
     return AkUGCRpgRuntimePrivate::Succeed(Error);
@@ -1121,12 +1125,97 @@ bool FAkUGCRpgRuntime::Move(FName EntityId, FVector Location, FString* Error)
     // Blocking is 2D; a unit already standing inside an obstacle may still step out of it below.
     if (AkUGCRpgIsBlockedAt(Document, Location) && !AkUGCRpgIsBlockedAt(Document, Moving->Location))
     {
-        return Fail(Error, TEXT("RPG move destination is blocked by terrain or a doodad."));
+        // With a nav grid a blocked click becomes "walk as close as you can" instead of a hard refusal.
+        TArray<FVector2D> Points;
+        const FVector2D Goal2D(Location.X, Location.Y);
+        if (!bHasNavGrid || !NavGrid.FindPath(FVector2D(Moving->Location.X, Moving->Location.Y), Goal2D, Points)
+            || Points.IsEmpty())
+        {
+            return Fail(Error, TEXT("RPG move destination is blocked by terrain or a doodad."));
+        }
+        auto* Ordered = Unit(Candidate, EntityId);
+        if (!Ordered || !Ordered->bAlive) { return Fail(Error, TEXT("RPG move requires a live registered entity.")); }
+        const FVector2D Last = Points.Last();
+        Ordered->Order = EAkUGCRpgUnitOrder::Move;
+        Ordered->OrderTarget = NAME_None;
+        Ordered->OrderLocation = FVector(Last.X, Last.Y, AkUGCRpgGroundHeight(Document, Last));
+        Ordered->bAttackMove = false;
+        Ordered->bAutoOrder = false;
+        Ordered->Path.Reset();
+        for (const FVector2D& Point : Points)
+        {
+            Ordered->Path.Add(FVector(Point.X, Point.Y, AkUGCRpgGroundHeight(Document, Point)));
+        }
+        // The final waypoint is the standing spot, so the leftover leg to the blocked click is dropped.
+        if (!Ordered->Path.IsEmpty()) { Ordered->Path.Pop(); }
+        Ordered->PathGoal = FVector(Ordered->OrderLocation.X, Ordered->OrderLocation.Y, 0.0);
+        Ordered->bPathPlanned = true;
+        Snapshot = MoveTemp(Candidate);
+        return Succeed(Error);
     }
     int32 Budget = 0; // Shared by ALL enter events caused by this atomic Move.
     if (!Relocate(Candidate, EntityId, Location, Budget, Error)) { return false; }
+    // A teleport supersedes any planned route.
+    if (auto* Moved = Unit(Candidate, EntityId)) { Moved->Path.Reset(); Moved->bPathPlanned = false; Moved->PathGoal = FVector::ZeroVector; }
     Snapshot = MoveTemp(Candidate);
     return Succeed(Error);
+}
+
+bool FAkUGCRpgRuntime::OrderMove(FName EntityId, FVector Location, FString* Error)
+{
+    using namespace AkUGCRpgRuntimePrivate;
+    if (!RequireStarted(Error)) { return false; }
+    if (!ValidLocation(Location)) { return Fail(Error, TEXT("RPG move requires finite bounded coordinates.")); }
+    FAkUGCRpgSnapshot Candidate = Snapshot;
+    const auto* Moving = Unit(Candidate, EntityId);
+    if (!Moving || !Moving->bAlive) { return Fail(Error, TEXT("RPG move requires a live registered entity.")); }
+    // Blocking is 2D; a unit already standing inside an obstacle may still walk out of it.
+    const bool bBlockedGoal = AkUGCRpgIsBlockedAt(Document, Location) && !AkUGCRpgIsBlockedAt(Document, Moving->Location);
+    FVector Goal = Location;
+    TArray<FVector2D> Detour;
+    if (bBlockedGoal)
+    {
+        // Walk as close as the nav grid allows; without one the click is refused like before.
+        if (!bHasNavGrid || !NavGrid.FindPath(FVector2D(Moving->Location.X, Moving->Location.Y),
+            FVector2D(Location.X, Location.Y), Detour) || Detour.IsEmpty())
+        {
+            return Fail(Error, TEXT("RPG move destination is blocked by terrain or a doodad."));
+        }
+        const FVector2D Last = Detour.Last();
+        Detour.Pop();
+        Goal = FVector(Last.X, Last.Y, 0.0);
+    }
+    auto* Ordered = Unit(Candidate, EntityId);
+    if (!Ordered || !Ordered->bAlive) { return Fail(Error, TEXT("RPG move requires a live registered entity.")); }
+    Ordered->Order = EAkUGCRpgUnitOrder::Move;
+    Ordered->OrderTarget = NAME_None;
+    Ordered->OrderLocation = FVector(Goal.X, Goal.Y, AkUGCRpgGroundHeight(Document, FVector2D(Goal.X, Goal.Y)));
+    Ordered->bAttackMove = false;
+    Ordered->bAutoOrder = false;
+    if (bBlockedGoal)
+    {
+        Ordered->Path.Reset();
+        for (const FVector2D& Point : Detour) { Ordered->Path.Add(FVector(Point.X, Point.Y, AkUGCRpgGroundHeight(Document, Point))); }
+        Ordered->PathGoal = Ordered->OrderLocation;
+        Ordered->bPathPlanned = true;
+    }
+    else { PlanPath(*Ordered, FVector2D(Goal.X, Goal.Y)); }
+    Snapshot = MoveTemp(Candidate);
+    return Succeed(Error);
+}
+
+void FAkUGCRpgRuntime::PlanPath(FAkUGCRpgUnitState& Unit, const FVector2D& Goal) const
+{
+    Unit.Path.Reset();
+    Unit.PathGoal = FVector(Goal.X, Goal.Y, AkUGCRpgGroundHeight(Document, Goal));
+    Unit.bPathPlanned = true;
+    if (!bHasNavGrid) { return; }
+    TArray<FVector2D> Points;
+    if (!NavGrid.FindPath(FVector2D(Unit.Location.X, Unit.Location.Y), Goal, Points)) { return; }
+    for (const FVector2D& Point : Points)
+    {
+        Unit.Path.Add(FVector(Point.X, Point.Y, AkUGCRpgGroundHeight(Document, Point)));
+    }
 }
 
 bool FAkUGCRpgRuntime::Relocate(FAkUGCRpgSnapshot& State, FName EntityId, FVector Location, int32& Budget, FString* Error) const
@@ -1254,21 +1343,44 @@ bool FAkUGCRpgRuntime::Simulate(FAkUGCRpgSnapshot& State, double DeltaSeconds, i
             }
             else { Goal = Target->Location; Stop = Def->AttackRange * 0.9; }
         }
-        const FVector Delta = Goal - U.Location;
+        // Grid navigation: with a heightmap the unit walks A* waypoints, so walls and rivers are routed around.
+        FVector SteerGoal = Goal;
+        if (bHasNavGrid)
+        {
+            const FVector2D Goal2D(Goal.X, Goal.Y);
+            const double GoalDrift = FVector2D::DistSquared(FVector2D(U.PathGoal.X, U.PathGoal.Y), Goal2D);
+            if (U.Path.IsEmpty() && (!U.bPathPlanned || GoalDrift > FMath::Square(NavGrid.CellSize))) { PlanPath(U, Goal2D); }
+            while (!U.Path.IsEmpty()
+                && FVector::DistSquared2D(U.Location, U.Path[0]) <= FMath::Square(AkUGCRpgLimits::PathArrivalRadius))
+            {
+                U.Path.RemoveAt(0);
+            }
+            if (!U.Path.IsEmpty()) { SteerGoal = U.Path[0]; }
+        }
+        const FVector Delta = SteerGoal - U.Location;
         const double Distance = Delta.Size();
+        const double GoalDistance = FVector::Dist2D(U.Location, Goal);
         double ItemSpeed = 0.0;
         for (const FName Item : U.Items) { if (const auto* ItemInfo = ItemDef(Item)) { ItemSpeed += ItemInfo->SpeedBonus; } }
         const double Step = (Def->MoveSpeed + ItemSpeed) * SpeedMultiplier(U) * DeltaSeconds;
         if (Step <= 0.0) { continue; }
         FVector Next;
-        if (U.Order == EAkUGCRpgUnitOrder::Move && Distance <= Step) { Next = Goal; U.Order = EAkUGCRpgUnitOrder::None; U.bAttackMove = false; }
+        if (U.Order == EAkUGCRpgUnitOrder::Move && GoalDistance <= Step)
+        {
+            Next = Goal; U.Order = EAkUGCRpgUnitOrder::None; U.bAttackMove = false;
+            U.Path.Reset(); U.bPathPlanned = false;
+        }
         else
         {
-            const double Travel = FMath::Min(Step, Distance - Stop);
+            // Stop short only on the final leg; intermediate waypoints are walked through.
+            const double Allowance = FVector::DistSquared2D(SteerGoal, Goal) <= 1.0 ? Stop : 0.0;
+            const double Travel = FMath::Min(Step, Distance - Allowance);
             if (Travel <= 0.0) { continue; }
             Next = U.Location + Delta / Distance * Travel;
         }
         const FName Id = U.Id;
+        // Heightmap documents keep every unit on the ground it is walking over.
+        if (bHasNavGrid) { Next.Z = AkUGCRpgGroundHeight(Document, FVector2D(Next.X, Next.Y)); }
         if (!ValidLocation(Next)) { return Fail(Error, TEXT("RPG unit simulation left the spatial budget.")); }
         // 2D obstacles stop the straight step; axis-aligned sliding keeps moving units rounding corners.
         if (!AkUGCRpgIsBlockedAt(Document, U.Location) && AkUGCRpgIsBlockedAt(Document, Next))

@@ -12,7 +12,8 @@ public class AkUGCAssetRuntime : ModuleRules
             "CoreUObject",
             "Engine",
             "AkUGCCore",
-            "AkUGCSandbox"
+            "AkUGCSandbox",
+            "ProceduralMeshComponent"
         });
     }
 }

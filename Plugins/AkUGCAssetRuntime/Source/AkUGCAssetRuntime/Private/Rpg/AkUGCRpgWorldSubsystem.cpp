@@ -9,6 +9,21 @@
 #include "Engine/World.h"
 #include "Engine/StaticMesh.h"
 #include "Materials/MaterialInterface.h"
+#include "ProceduralMeshComponent.h"
+
+namespace
+{
+    /** Terrain material presets, indexed by EAkUGCRpgTerrainKind (Grass, Dirt, Water, Stone). */
+    const TCHAR* TerrainMaterialPath(uint8 KindIndex)
+    {
+        static const TCHAR* const Paths[] = {
+            TEXT("/Game/WoWAuthorized/OrcCitadel/M_OrcEarth.M_OrcEarth"),
+            TEXT("/Game/Art/Materials/M_StoneGround.M_StoneGround"),
+            TEXT("/Game/Village/Materials/Inst/MI_River_Water.MI_River_Water"),
+            TEXT("/Game/Art/Materials/M_StoneWall.M_StoneWall") };
+        return Paths[KindIndex < UE_ARRAY_COUNT(Paths) ? KindIndex : 0];
+    }
+}
 
 bool UAkUGCRpgWorldSubsystem::DoesSupportWorldType(EWorldType::Type Type) const
 {
@@ -78,7 +93,8 @@ void UAkUGCRpgWorldSubsystem::ClearVisuals()
     for (auto& Pair : Visuals) { if (AActor* Actor = Pair.Value.Get()) { Actor->Destroy(); } }
     for (auto& Pair : GroundVisuals) { if (AActor* Actor = Pair.Value.Get()) { Actor->Destroy(); } }
     for (auto& Weak : Environment) { if (AActor* Actor = Weak.Get()) { Actor->Destroy(); } }
-    Visuals.Reset(); GroundVisuals.Reset(); Environment.Reset();
+    for (auto& Weak : TerrainSections) { if (AActor* Actor = Weak.Get()) { Actor->Destroy(); } }
+    Visuals.Reset(); GroundVisuals.Reset(); Environment.Reset(); TerrainSections.Reset();
 }
 
 void UAkUGCRpgWorldSubsystem::CloseProject()
@@ -213,7 +229,9 @@ bool UAkUGCRpgWorldSubsystem::MovePlayerTo(const FVector& Location, FString& Err
 {
     if (!RequirePlayable(Error) || Location.ContainsNaN() || FMath::Abs(Location.X) > 5000 || FMath::Abs(Location.Y) > 5000)
     { if (Error.IsEmpty()) { Error = TEXT("目标点超出了试玩区域。"); } return false; }
-    PlayerMoveTarget = FVector(Location.X, Location.Y, 0); bMoving = true; return true;
+    // Walking is a runtime Move order, so heightmap documents route the click through the nav grid.
+    if (!Runtime.OrderMove(GetPlayerEntityId(), Location, &Error)) { LastStatus = PlayerFacing(Error); return false; }
+    PlayerMoveTarget = FVector(Location.X, Location.Y, 0); bMoving = false; UpdateVisuals(); return true;
 }
 
 void UAkUGCRpgWorldSubsystem::Tick(float DeltaTime)
@@ -226,35 +244,13 @@ void UAkUGCRpgWorldSubsystem::Tick(float DeltaTime)
         bMoving = false;
         return; // Failed time commands are atomic; never continue movement on a rejected tick.
     }
-    if (bMoving)
-    {
-        const auto S = Runtime.GetSnapshot(); const FName Id = GetPlayerEntityId();
-        const auto* Unit = S.Units.FindByPredicate([&](const auto& U) { return U.Id == Id; });
-        if (Unit && Unit->bAlive)
-        {
-            const FVector Delta = PlayerMoveTarget - Unit->Location;
-            const FVector Next = Unit->Location + Delta.GetClampedToMaxSize(350.0 * DeltaTime);
-            FString Error;
-            if (!Runtime.Move(Id, Next, &Error)) { LastStatus = PlayerFacing(Error); bMoving = false; }
-            else if (Delta.SizeSquared() < 100) { bMoving = false; }
-        }
-        else { bMoving = false; }
-    }
     UpdateVisuals();
 }
 
 double UAkUGCRpgWorldSubsystem::GroundHeightAt(const FVector& Location) const
 {
-    double Height = 0.0;
-    for (const FAkUGCRpgTerrainPatch& Patch : Runtime.GetDocument().Terrain)
-    {
-        if (FMath::Abs(Location.X - Patch.Center.X) <= Patch.Extent.X
-            && FMath::Abs(Location.Y - Patch.Center.Y) <= Patch.Extent.Y)
-        {
-            Height = FMath::Max(Height, Patch.Center.Z);
-        }
-    }
-    return Height;
+    // The document owns the surface: heightmap blend first, then authored plateaus on top of it.
+    return AkUGCRpgGroundHeight(Runtime.GetDocument(), FVector2D(Location.X, Location.Y));
 }
 
 UStaticMeshComponent* UAkUGCRpgWorldSubsystem::AddPart(AActor* Owner, const TCHAR* MeshPath, const TCHAR* MaterialPath,
@@ -289,16 +285,76 @@ void UAkUGCRpgWorldSubsystem::RebuildVisuals()
     UpdateVisuals();
 }
 
+void UAkUGCRpgWorldSubsystem::RebuildHeightmapMesh()
+{
+    const FAkUGCRpgHeightmap& Map = Runtime.GetDocument().Heightmap;
+    if (Map.Columns < 2 || Map.Rows < 2 || Map.Heights.Num() != Map.Columns * Map.Rows) { return; }
+    // One shared vertex lattice on the cell edges, so neighbouring cells never crack apart.
+    const int32 GridX = Map.Columns + 1;
+    const int32 GridY = Map.Rows + 1;
+    TArray<FVector> Lattice;
+    Lattice.SetNumUninitialized(GridX * GridY);
+    for (int32 Row = 0; Row < GridY; ++Row)
+    {
+        for (int32 Column = 0; Column < GridX; ++Column)
+        {
+            const double X = Map.Origin.X + (Column - 0.5) * Map.CellSize;
+            const double Y = Map.Origin.Y + (Row - 0.5) * Map.CellSize;
+            bool bCovered = false;
+            const double Z = AkUGCRpgHeightmapHeightAt(Map, FVector2D(X, Y), &bCovered);
+            Lattice[Row * GridX + Column] = FVector(X, Y, bCovered ? Z : Map.Origin.Z);
+        }
+    }
+    const TArray<EAkUGCRpgTerrainKind>* Surfaces = Map.Surfaces.Num() == Map.Columns * Map.Rows ? &Map.Surfaces : nullptr;
+    for (uint8 KindIndex = 0; KindIndex < 4; ++KindIndex)
+    {
+        TArray<FVector> Verts; TArray<int32> Tris; TArray<FVector> Normals; TArray<FVector2D> UVs; TArray<FProcMeshTangent> Tangents;
+        for (int32 Row = 0; Row + 1 < GridY; ++Row)
+        {
+            for (int32 Column = 0; Column + 1 < GridX; ++Column)
+            {
+                const EAkUGCRpgTerrainKind Kind = Surfaces
+                    ? (*Surfaces)[FMath::Min(Row, Map.Rows - 1) * Map.Columns + FMath::Min(Column, Map.Columns - 1)]
+                    : EAkUGCRpgTerrainKind::Grass;
+                if (static_cast<uint8>(Kind) != KindIndex) { continue; }
+                const int32 Base = Verts.Add(Lattice[Row * GridX + Column]);
+                Verts.Add(Lattice[Row * GridX + Column + 1]);
+                Verts.Add(Lattice[(Row + 1) * GridX + Column + 1]);
+                Verts.Add(Lattice[(Row + 1) * GridX + Column]);
+                Tris.Append({ Base, Base + 3, Base + 1, Base + 3, Base + 2, Base + 1 });
+                // Flat normals per quad keep the faceted, hand-painted look of a war3 heightmap.
+                const FVector Normal = FVector::CrossProduct(Verts[Base + 3] - Verts[Base], Verts[Base + 1] - Verts[Base]).GetSafeNormal();
+                const FVector Up = Normal.Z < 0.0 ? -Normal : Normal;
+                for (int32 Corner = 0; Corner < 4; ++Corner) { Normals.Add(Up); }
+                UVs.Append({ FVector2D(Verts[Base].X, Verts[Base].Y) / 256.0, FVector2D(Verts[Base + 1].X, Verts[Base + 1].Y) / 256.0,
+                    FVector2D(Verts[Base + 2].X, Verts[Base + 2].Y) / 256.0, FVector2D(Verts[Base + 3].X, Verts[Base + 3].Y) / 256.0 });
+                for (int32 Corner = 0; Corner < 4; ++Corner) { Tangents.Add(FProcMeshTangent(1.0, 0.0, 0.0)); }
+            }
+        }
+        if (Tris.IsEmpty() || !GetWorld()) { continue; }
+        auto* Actor = GetWorld()->SpawnActor<AActor>(FVector::ZeroVector, FRotator::ZeroRotator);
+        if (!Actor) { continue; }
+        auto* Mesh = NewObject<UProceduralMeshComponent>(Actor);
+        Actor->AddInstanceComponent(Mesh);
+        Actor->SetRootComponent(Mesh);
+        Mesh->SetMobility(EComponentMobility::Movable);
+        Mesh->RegisterComponent();
+        Mesh->CreateMeshSection_LinearColor(0, Verts, Tris, Normals, UVs, TArray<FLinearColor>(), Tangents, false);
+        if (auto* M = LoadObject<UMaterialInterface>(nullptr, TerrainMaterialPath(KindIndex))) { Mesh->SetMaterial(0, M); }
+        // Collision stays query-only so clicks reach the ground; blocking is decided by the document.
+        Mesh->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+        Mesh->SetCollisionResponseToAllChannels(ECR_Ignore);
+        Mesh->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
+        TerrainSections.Add(Actor);
+    }
+}
+
 void UAkUGCRpgWorldSubsystem::RebuildGeometry()
 {
     // Authored terrain and props are built from engine primitives plus fixed material presets: the document
     // names a preset, never an asset path, so user projects cannot load arbitrary content.
-    static const TCHAR* const TerrainMaterials[] = {
-        TEXT("/Game/WoWAuthorized/OrcCitadel/M_OrcEarth.M_OrcEarth"),
-        TEXT("/Game/Art/Materials/M_StoneGround.M_StoneGround"),
-        TEXT("/Game/Village/Materials/Inst/MI_River_Water.MI_River_Water"),
-        TEXT("/Game/Art/Materials/M_StoneWall.M_StoneWall") };
     const FAkUGCRpgDocument& Doc = Runtime.GetDocument();
+    RebuildHeightmapMesh();
     for (const FAkUGCRpgTerrainPatch& Patch : Doc.Terrain)
     {
         // Cube is 100cm; scale by the patch size and hang the block below its top surface.
@@ -312,7 +368,7 @@ void UAkUGCRpgWorldSubsystem::RebuildGeometry()
         C->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
         C->SetCollisionResponseToAllChannels(ECR_Ignore); C->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
         const uint8 KindIndex = static_cast<uint8>(Patch.Kind);
-        if (auto* M = LoadObject<UMaterialInterface>(nullptr, TerrainMaterials[KindIndex < UE_ARRAY_COUNT(TerrainMaterials) ? KindIndex : 0]))
+        if (auto* M = LoadObject<UMaterialInterface>(nullptr, TerrainMaterialPath(KindIndex)))
         {
             C->SetMaterial(0, M);
         }
@@ -438,7 +494,9 @@ void UAkUGCRpgWorldSubsystem::UpdateVisuals()
         Actor->SetActorHiddenInGame(!Unit.bAlive); Actor->SetActorEnableCollision(Unit.bAlive);
         const FVector Prev = PreviousLocations.FindRef(Unit.Id);
         const FVector Movement = Unit.Location - Prev;
-        Actor->SetActorLocation(Unit.Location + FVector(0,0,90 + GroundHeightAt(Unit.Location)));
+        // Heightmap documents already carry the ground height in Location.Z; plateaus only raise the visual.
+        const double StandingZ = FMath::Max(Unit.Location.Z, GroundHeightAt(Unit.Location));
+        Actor->SetActorLocation(FVector(Unit.Location.X, Unit.Location.Y, StandingZ + 90.0));
         if (Movement.SizeSquared2D() > 0.01) { Actor->SetActorRotation(FRotator(0,Movement.Rotation().Yaw,0)); }
         PreviousLocations.Add(Unit.Id,Unit.Location);
     }

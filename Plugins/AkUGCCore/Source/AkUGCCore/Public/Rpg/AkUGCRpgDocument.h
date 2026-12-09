@@ -69,6 +69,21 @@ namespace AkUGCRpgLimits
     inline constexpr double MaxDoodadHeight = 5000.0;
     inline constexpr double MinDoodadScale = 0.25;
     inline constexpr double MaxDoodadScale = 4.0;
+    /** Authored heightmap: a Columns x Rows grid of walkable heights. */
+    inline constexpr int32 MinHeightmapCellsPerAxis = 4;
+    inline constexpr int32 MaxHeightmapCellsPerAxis = 64;
+    inline constexpr int32 MaxHeightmapCells = 4096;
+    /** World size of one heightmap cell in centimetres. */
+    inline constexpr double MinHeightmapCellSize = 50.0;
+    inline constexpr double MaxHeightmapCellSize = 2000.0;
+    /** Tallest height a unit may climb from one nav cell to its neighbour; steeper cells block ground units. */
+    inline constexpr double MaxWalkableStep = 120.0;
+    /** Navigation grid cell size used when a document has geometry but no heightmap. */
+    inline constexpr double DefaultNavCellSize = 200.0;
+    /** Waypoint cap of one A* path. */
+    inline constexpr int32 MaxPathWaypoints = 512;
+    /** A unit counts as standing on a waypoint within this 2D distance. */
+    inline constexpr double PathArrivalRadius = 30.0;
 }
 
 UENUM(BlueprintType)
@@ -564,6 +579,32 @@ struct AKUGCCORE_API FAkUGCRpgDoodadDefinition
     bool bBlocking = true;
 };
 
+/** Authored heightmap: a regular grid of walkable heights with a per-cell surface kind.
+ * Origin is the world position of the centre of cell (0,0); Heights are relative to Origin.Z, so
+ * translating the grid moves the terrain without reshaping it. Row 0 is the lowest Y (north edge).
+ */
+USTRUCT(BlueprintType)
+struct AKUGCCORE_API FAkUGCRpgHeightmap
+{
+    GENERATED_BODY()
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FVector Origin = FVector::ZeroVector;
+    /** World size of one cell in centimetres (both axes). */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    double CellSize = 200.0;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    int32 Columns = 16;
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    int32 Rows = 16;
+    /** Exactly Columns*Rows heights relative to Origin.Z, row-major (index = Row*Columns + Column). */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    TArray<double> Heights;
+    /** Optional Columns*Rows surface kinds; empty means every cell is Grass. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    TArray<EAkUGCRpgTerrainKind> Surfaces;
+};
+
 USTRUCT(BlueprintType)
 struct AKUGCCORE_API FAkUGCRpgVariableDefinition
 {
@@ -688,6 +729,9 @@ struct AKUGCCORE_API FAkUGCRpgDocument
     /** Optional, written only when non-empty: authored decorative props. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
     TArray<FAkUGCRpgDoodadDefinition> Doodads;
+    /** Optional: authored heightmap terrain. May coexist with Terrain patches; the taller surface wins. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FAkUGCRpgHeightmap Heightmap;
 };
 
 /** Movement-blocking radius (cm) of a doodad kind at scale 1; 0 when the kind never blocks. */
@@ -698,11 +742,50 @@ AKUGCCORE_API double AkUGCRpgDoodadBlockingRadius(EAkUGCRpgDoodadKind Kind);
  */
 AKUGCCORE_API bool AkUGCRpgIsBlockedAt(const FAkUGCRpgDocument& Document, FVector Location, FName* OutObstacle = nullptr);
 
-/** True when Document has authored geometry at all (patches or doodads). */
+/** True when Document has authored geometry at all (patches, doodads or a heightmap). */
 inline bool AkUGCRpgHasGeometry(const FAkUGCRpgDocument& Document)
 {
-    return !Document.Terrain.IsEmpty() || !Document.Doodads.IsEmpty();
+    return !Document.Terrain.IsEmpty() || !Document.Doodads.IsEmpty() || !Document.Heightmap.Heights.IsEmpty();
 }
+
+/** True when the document carries a usable heightmap grid. */
+AKUGCCORE_API bool AkUGCRpgHasHeightmap(const FAkUGCRpgDocument& Document);
+
+/** World XY of the centre of cell (Column, Row). */
+AKUGCCORE_API FVector2D AkUGCRpgHeightmapCellCenter(const FAkUGCRpgHeightmap& Map, int32 Column, int32 Row);
+
+/** True when XY is inside the heightmap footprint (cells are sampled by their centres, edges extend half a cell). */
+AKUGCCORE_API bool AkUGCRpgHeightmapContains(const FAkUGCRpgHeightmap& Map, const FVector2D& XY);
+
+/** Bilinearly interpolated world Z of the heightmap at XY; returns 0 and sets bOutCovered=false outside the grid. */
+AKUGCCORE_API double AkUGCRpgHeightmapHeightAt(const FAkUGCRpgHeightmap& Map, const FVector2D& XY, bool* bOutCovered = nullptr);
+
+/** Highest walkable surface at XY: the heightmap sample, or the taller authored patch top (never below 0). */
+AKUGCCORE_API double AkUGCRpgGroundHeight(const FAkUGCRpgDocument& Document, const FVector2D& XY);
+
+/** Surface kind of the nearest heightmap cell; Grass when the document has no heightmap or XY is outside it. */
+AKUGCCORE_API EAkUGCRpgTerrainKind AkUGCRpgSurfaceAt(const FAkUGCRpgDocument& Document, const FVector2D& XY);
+
+/** Heightmap sculpting modes: Raise/Lower add Strength, Flatten pulls toward the centre height, Paint recolours. */
+UENUM(BlueprintType)
+enum class EAkUGCRpgTerrainBrush : uint8
+{
+    Raise,
+    Lower,
+    Flatten,
+    Paint,
+};
+
+/** Rebuilds a flat heightmap of Columns x Rows cells at 0 and Grass surfaces, keeping Origin/CellSize. */
+AKUGCCORE_API void AkUGCRpgInitHeightmap(FAkUGCRpgDocument& Document, int32 Columns, int32 Rows, double CellSize,
+    const FVector2D& Origin);
+
+/** Applies one circular brush stroke around Center (world XY) and returns the number of affected cells.
+ * Falloff is smooth (1 at the centre, 0 at RadiusCm); heights clamp to +/-MaxTerrainHeight.
+ * Paint only writes the surface kind, so it ignores StrengthCm. Heavily invalid input affects nothing.
+ */
+AKUGCCORE_API int32 AkUGCRpgApplyTerrainBrush(FAkUGCRpgDocument& Document, const FVector2D& Center, double RadiusCm,
+    double StrengthCm, EAkUGCRpgTerrainBrush Brush, EAkUGCRpgTerrainKind Surface = EAkUGCRpgTerrainKind::Grass);
 
 /** Strict lower-camel-case JSON, exact enum strings, required fields, no aliases or extensions.
  * All IDs are globally unique (FName/case-insensitive), non-None ASCII identifiers.

@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Rpg/AkUGCRpgDocument.h"
+#include "Rpg/AkUGCRpgNavigation.h"
 #include "AkUGCRpgRuntime.generated.h"
 
 UENUM(BlueprintType)
@@ -92,6 +93,15 @@ struct AKUGCCORE_API FAkUGCRpgUnitState
     /** Carried items in slot order (at most the definition's InventorySlots); kept through death and revive. */
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
     TArray<FName> Items;
+    /** Remaining A* waypoints (XY on the nav grid, Z at ground height); empty when the unit walks straight. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    TArray<FVector> Path;
+    /** Goal the current Path was planned for; a moved goal within one cell reuses the plan. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    FVector PathGoal = FVector::ZeroVector;
+    /** True when a plan was made for PathGoal, so an empty Path means "already there", not "replan every step". */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    bool bPathPlanned = false;
 };
 
 USTRUCT(BlueprintType)
@@ -180,6 +190,10 @@ public:
     bool Damage(FName SourceEntity, FName TargetEntity, double Amount, FString* Error = nullptr);
     /** Any live unit may move; only Friendly units emit region-enter events. */
     bool Move(FName EntityId, FVector Location, FString* Error = nullptr);
+    /** Walks to Location over time instead of teleporting: sets a Move order and, when the document has
+     * a nav grid, a waypoint path around blocking geometry. A blocked click walks as close as possible.
+     */
+    bool OrderMove(FName EntityId, FVector Location, FString* Error = nullptr);
     /** Player/authority cast of an ability the caster owns. Target None picks automatically; an explicit target
      * must suit the ability (enemy/ally) and be within range. Fails without side effects when not castable.
      */
@@ -248,8 +262,13 @@ private:
         bool& bAdvanced, FString* Error) const;
     /** Counts a death toward every Active quest objective that targets this unit definition. */
     bool RecordKillForQuests(FAkUGCRpgSnapshot& State, FName UnitDefinitionId, int32& Budget, int32 Depth, FString* Error) const;
+    /** Plans (or clears) the unit's waypoint list toward Goal using the nav grid. Runs on replan only. */
+    void PlanPath(FAkUGCRpgUnitState& Unit, const FVector2D& Goal) const;
 
     FAkUGCRpgDocument Document;
     FAkUGCRpgSnapshot Snapshot;
+    /** Walkability grid of the loaded document; only heightmap documents get one (see AkUGCRpgBuildNavGrid). */
+    FAkUGCRpgNavGrid NavGrid;
+    bool bHasNavGrid = false;
     bool bLoaded = false;
 };

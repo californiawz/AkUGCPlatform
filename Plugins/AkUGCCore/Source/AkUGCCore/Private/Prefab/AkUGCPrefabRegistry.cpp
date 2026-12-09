@@ -2,7 +2,7 @@
 
 namespace
 {
-    bool Fail(FString* OutError, const FString& Message)
+    bool PrefabFail(FString* OutError, const FString& Message)
     {
         if (OutError)
         {
@@ -21,7 +21,7 @@ bool FAkUGCPrefabRegistry::Register(const FAkUGCPrefabDefinition& Definition, FS
 
     if (Definitions.Contains(Definition.PrefabId))
     {
-        return Fail(OutError, FString::Printf(TEXT("Prefab '%s' is already registered."), *Definition.PrefabId.ToString()));
+        return PrefabFail(OutError, FString::Printf(TEXT("Prefab '%s' is already registered."), *Definition.PrefabId.ToString()));
     }
 
     Definitions.Add(Definition.PrefabId, Definition);
@@ -41,7 +41,7 @@ bool FAkUGCPrefabRegistry::RegisterBatch(
         }
         if (WorkingDefinitions.Contains(Definition.PrefabId))
         {
-            return Fail(OutError, FString::Printf(
+            return PrefabFail(OutError, FString::Printf(
                 TEXT("Prefab '%s' is already registered."),
                 *Definition.PrefabId.ToString()));
         }
@@ -92,15 +92,15 @@ bool FAkUGCPrefabRegistry::CreateEntityRecord(
     const FAkUGCPrefabDefinition* Definition = Find(PrefabId);
     if (!Definition)
     {
-        return Fail(OutError, FString::Printf(TEXT("Prefab '%s' is not registered."), *PrefabId.ToString()));
+        return PrefabFail(OutError, FString::Printf(TEXT("Prefab '%s' is not registered."), *PrefabId.ToString()));
     }
     if (!EntityId.IsValid())
     {
-        return Fail(OutError, TEXT("Entity ID must be a valid GUID."));
+        return PrefabFail(OutError, TEXT("Entity ID must be a valid GUID."));
     }
     if (Transform.ContainsNaN())
     {
-        return Fail(OutError, TEXT("Entity transform contains a non-finite value."));
+        return PrefabFail(OutError, TEXT("Entity transform contains a non-finite value."));
     }
 
     OutEntity = FAkUGCEntityRecord{};
@@ -133,43 +133,43 @@ bool FAkUGCPrefabRegistry::ValidateDefinition(const FAkUGCPrefabDefinition& Defi
 {
     if (Definition.PrefabId.IsNone())
     {
-        return Fail(OutError, TEXT("Prefab ID is required."));
+        return PrefabFail(OutError, TEXT("Prefab ID is required."));
     }
 
     const FString PrefabIdString = Definition.PrefabId.ToString();
     if (!PrefabIdString.Contains(TEXT(".")))
     {
-        return Fail(OutError, TEXT("Prefab ID must be namespaced, for example 'official.gameplay.base'."));
+        return PrefabFail(OutError, TEXT("Prefab ID must be namespaced, for example 'official.gameplay.base'."));
     }
 
     if (Definition.DefinitionVersion < 1)
     {
-        return Fail(OutError, TEXT("Prefab definition version must be positive."));
+        return PrefabFail(OutError, TEXT("Prefab definition version must be positive."));
     }
 
     if (Definition.DisplayName.TrimStartAndEnd().IsEmpty())
     {
-        return Fail(OutError, TEXT("Prefab display name is required."));
+        return PrefabFail(OutError, TEXT("Prefab display name is required."));
     }
 
     if (Definition.EntityType.IsNone())
     {
-        return Fail(OutError, TEXT("Prefab entity type is required."));
+        return PrefabFail(OutError, TEXT("Prefab entity type is required."));
     }
 
     if (Definition.SupportedPlatforms == 0)
     {
-        return Fail(OutError, TEXT("Prefab must support at least one target platform."));
+        return PrefabFail(OutError, TEXT("Prefab must support at least one target platform."));
     }
 
     if (Definition.Placement.MinimumScale.GetMin() <= 0.0)
     {
-        return Fail(OutError, TEXT("Prefab minimum scale must be positive."));
+        return PrefabFail(OutError, TEXT("Prefab minimum scale must be positive."));
     }
 
     if ((Definition.Placement.MaximumScale - Definition.Placement.MinimumScale).GetMin() < 0.0)
     {
-        return Fail(OutError, TEXT("Prefab maximum scale must be greater than or equal to minimum scale."));
+        return PrefabFail(OutError, TEXT("Prefab maximum scale must be greater than or equal to minimum scale."));
     }
 
     TSet<FName> ComponentTypeIds;
@@ -177,17 +177,17 @@ bool FAkUGCPrefabRegistry::ValidateDefinition(const FAkUGCPrefabDefinition& Defi
     {
         if (Component.TypeId.IsNone())
         {
-            return Fail(OutError, TEXT("Default component type ID is required."));
+            return PrefabFail(OutError, TEXT("Default component type ID is required."));
         }
         if (ComponentTypeIds.Contains(Component.TypeId))
         {
-            return Fail(OutError, FString::Printf(
+            return PrefabFail(OutError, FString::Printf(
                 TEXT("Default component '%s' is duplicated."),
                 *Component.TypeId.ToString()));
         }
         if (Component.SchemaVersion < 1)
         {
-            return Fail(OutError, FString::Printf(
+            return PrefabFail(OutError, FString::Printf(
                 TEXT("Default component '%s' schema version must be positive."),
                 *Component.TypeId.ToString()));
         }
@@ -199,36 +199,36 @@ bool FAkUGCPrefabRegistry::ValidateDefinition(const FAkUGCPrefabDefinition& Defi
     {
         if (Property.ComponentTypeId.IsNone())
         {
-            return Fail(OutError, TEXT("Editable property component type ID is required."));
+            return PrefabFail(OutError, TEXT("Editable property component type ID is required."));
         }
         if (!ComponentTypeIds.Contains(Property.ComponentTypeId))
         {
-            return Fail(OutError, FString::Printf(
+            return PrefabFail(OutError, FString::Printf(
                 TEXT("Editable property component '%s' does not exist in default components."),
                 *Property.ComponentTypeId.ToString()));
         }
         if (Property.PropertyId.IsNone())
         {
-            return Fail(OutError, TEXT("Editable property ID is required."));
+            return PrefabFail(OutError, TEXT("Editable property ID is required."));
         }
 
         const FString PropertyKey = Property.ComponentTypeId.ToString() + TEXT(".") + Property.PropertyId.ToString();
         if (PropertyKeys.Contains(PropertyKey))
         {
-            return Fail(OutError, FString::Printf(TEXT("Editable property '%s' is duplicated."), *PropertyKey));
+            return PrefabFail(OutError, FString::Printf(TEXT("Editable property '%s' is duplicated."), *PropertyKey));
         }
         if (Property.DefaultValue.Type != Property.ValueType)
         {
-            return Fail(OutError, FString::Printf(TEXT("Editable property '%s' default value type does not match its schema."), *PropertyKey));
+            return PrefabFail(OutError, FString::Printf(TEXT("Editable property '%s' default value type does not match its schema."), *PropertyKey));
         }
         if ((Property.bHasMinimum && !FMath::IsFinite(Property.Minimum))
             || (Property.bHasMaximum && !FMath::IsFinite(Property.Maximum)))
         {
-            return Fail(OutError, FString::Printf(TEXT("Editable property '%s' range must be finite."), *PropertyKey));
+            return PrefabFail(OutError, FString::Printf(TEXT("Editable property '%s' range must be finite."), *PropertyKey));
         }
         if (Property.bHasMinimum && Property.bHasMaximum && Property.Minimum > Property.Maximum)
         {
-            return Fail(OutError, FString::Printf(TEXT("Editable property '%s' has an invalid numeric range."), *PropertyKey));
+            return PrefabFail(OutError, FString::Printf(TEXT("Editable property '%s' has an invalid numeric range."), *PropertyKey));
         }
 
         const double DefaultNumericValue = Property.DefaultValue.NumberValue;
@@ -237,7 +237,7 @@ bool FAkUGCPrefabRegistry::ValidateDefinition(const FAkUGCPrefabDefinition& Defi
                 || (Property.bHasMinimum && DefaultNumericValue < Property.Minimum)
                 || (Property.bHasMaximum && DefaultNumericValue > Property.Maximum)))
         {
-            return Fail(OutError, FString::Printf(TEXT("Editable property '%s' default value is outside its range."), *PropertyKey));
+            return PrefabFail(OutError, FString::Printf(TEXT("Editable property '%s' default value is outside its range."), *PropertyKey));
         }
         if (Property.ValueType == EAkUGCValueType::Integer)
         {
@@ -246,26 +246,26 @@ bool FAkUGCPrefabRegistry::ValidateDefinition(const FAkUGCPrefabDefinition& Defi
             if ((Property.bHasMinimum && Property.Minimum >= Int64ExclusiveUpper)
                 || (Property.bHasMaximum && Property.Maximum < Int64Lower))
             {
-                return Fail(OutError, FString::Printf(TEXT("Editable property '%s' integer range excludes all int64 values."), *PropertyKey));
+                return PrefabFail(OutError, FString::Printf(TEXT("Editable property '%s' integer range excludes all int64 values."), *PropertyKey));
             }
             if (Property.bHasMinimum && Property.Minimum > Int64Lower
                 && Property.DefaultValue.IntegerValue < static_cast<int64>(FMath::CeilToDouble(Property.Minimum)))
             {
-                return Fail(OutError, FString::Printf(TEXT("Editable property '%s' default value is below its range."), *PropertyKey));
+                return PrefabFail(OutError, FString::Printf(TEXT("Editable property '%s' default value is below its range."), *PropertyKey));
             }
             if (Property.bHasMaximum && Property.Maximum < Int64ExclusiveUpper
                 && Property.DefaultValue.IntegerValue > static_cast<int64>(FMath::FloorToDouble(Property.Maximum)))
             {
-                return Fail(OutError, FString::Printf(TEXT("Editable property '%s' default value is above its range."), *PropertyKey));
+                return PrefabFail(OutError, FString::Printf(TEXT("Editable property '%s' default value is above its range."), *PropertyKey));
             }
         }
         if (Property.ValueType == EAkUGCValueType::Vector && Property.DefaultValue.VectorValue.ContainsNaN())
         {
-            return Fail(OutError, FString::Printf(TEXT("Editable property '%s' vector default must be finite."), *PropertyKey));
+            return PrefabFail(OutError, FString::Printf(TEXT("Editable property '%s' vector default must be finite."), *PropertyKey));
         }
         if (Property.ValueType == EAkUGCValueType::Rotator && Property.DefaultValue.RotatorValue.ContainsNaN())
         {
-            return Fail(OutError, FString::Printf(TEXT("Editable property '%s' rotator default must be finite."), *PropertyKey));
+            return PrefabFail(OutError, FString::Printf(TEXT("Editable property '%s' rotator default must be finite."), *PropertyKey));
         }
         PropertyKeys.Add(PropertyKey);
     }

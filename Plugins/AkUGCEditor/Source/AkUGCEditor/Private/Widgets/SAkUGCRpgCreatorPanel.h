@@ -20,6 +20,7 @@ private:
     void BuildTriggers();
     void BuildQuests();
     void BuildTerrain();
+    void BuildHeightmap();
     void Mutate(TFunction<void(FAkUGCRpgDocument&)> Edit);
     TSharedRef<SWidget> Choice(const FString& Label,const TArray<FString>& Options,TFunction<void(int32)> Select);
     TSharedRef<SWidget> Reference(FName Value,const TArray<FName>& Ids,TFunction<void(FName)> Select);
@@ -38,7 +39,10 @@ private:
     TArray<FName> EventReferences(EAkUGCRpgEventType Type) const;
     void SetEvent(FName Id,EAkUGCRpgEventType Type);
     TWeakObjectPtr<UAkUGCRpgCreatorSubsystem> Subsystem;
-    TSharedPtr<SVerticalBox> UnitsBox,WorldBox,TriggersBox,QuestBox,TerrainBox;
+    TSharedPtr<SVerticalBox> UnitsBox,WorldBox,TriggersBox,QuestBox,TerrainBox,HeightmapBox;
+    // Height brush settings live on the panel so the buttons keep their values between rebuilds.
+    double BrushCenterX=0.0,BrushCenterY=0.0,BrushRadius=600.0,BrushStrength=120.0;
+    int32 BrushSurface=0;
     TSharedPtr<class SWidgetSwitcher> SectionSwitcher;
     TSet<FName> ExpandedElements;
     TSet<FName> CollapsedTriggers;

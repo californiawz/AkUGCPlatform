@@ -163,4 +163,19 @@
 - 示例 Content/Rpg/Examples/TerrainRun.json：一块不阻挡的草台地、一道阻挡的石墙脊、一小片土地与一个水池，加 10 个装饰物（树/岩石/栅栏/木箱/图腾），配 3 个触发器演示走到高地与击杀野狼的反馈。试玩：-RpgExample=TerrainRun。
 - 验证：新增 AkUGC.Core.Rpg.TerrainValidation / TerrainBlocking / TerrainSimulation 三项，覆盖严格编解码与默认值拒绝、像素级阻挡判定与“站进障碍可走出”、以及 Simulate 沿石墙绕行到目标；AkUGC.Core.Rpg 共 28 项全部通过，Tools/Tests/verify_rpg_boundary.py 通过（通用运行时仍不含任何示例标识）。PIE 截图确认草台地、石墙脊与单位抬升正常绘制。
 - 已知限制：阻挡是纯 2D 矩形/圆形，没有高度图与纹理刷子，水面不流动也不参与通行；寻路只有“轴向滑动”，不是 A*，复杂凹形障碍仍可能卡住；装饰物不可破坏、不参与碰撞查询；面板的地形页签只做过自动化与截图验证，没有逐控件人手点测；玩家点击移动的目标高度仍固定 0（落点在高地时会走回地面高度）。
-- 仍未实现（对照 War3 编辑器）：高度图/纹理刷子与地形化 A* 寻路、可破坏装饰物与采集、对话框与任务 UI 的玩家自定义布局、数组与局部变量、触发器调试器（单步/观察变量）、多人同步与地图打包分发。
+- 仍未实现（对照 War3 编辑器）：纹理刷子、可破坏装饰物与采集、对话框与任务 UI 的玩家自定义布局、数组与局部变量、触发器调试器（单步/观察变量）、多人同步与地图打包分发。
+
+## 第十二轮：高度图与网格 A* 寻路
+
+- 目标：把地表从“拼方块”升级成真正的高度图，并让单位沿着可走格网用 A* 过河、绕悬崖，而不是只会轴向滑动。作者在面板里用刷子抬地、挖坑、平整与上色，不再只靠地形块。
+- 文档层：新增可选顶层对象 heightmap（origin/cellSize/columns/rows/heights/surfaces）。范围与预算：轴节点数 4..64、总节点 ≤4096、格宽 50..2000 厘米、高度 |h|≤5000、surfaces 与 heights 等长且落在 0..3。严格编码：字段顺序固定、heights 必须恰好 columns*rows 个数字、全 Grass 的 surfaces 必须省略。校验以 heights 为真值来源（`!Heights.IsEmpty() || !Surfaces.IsEmpty()` 视为声明了高度图），因此“写了但写坏”会明确报错，而不是被悄悄忽略。
+- 采样语义：格网存的是节点高度，`AkUGCRpgHeightmapCellCenter` 返回节点位置（`Origin + 节点索引*CellSize`），AABB 从 `Origin ± CellSize/2` 起算覆盖 Cells*CellSize。地面高度 `AkUGCRpgGroundHeight` = 高度图插值与地形块顶面取较大值，因此已有地形块文档高度不变。
+- 地形刷子：`AkUGCRpgApplyTerrainBrush(Doc, Center, RadiusCm, StrengthCm, Brush, Surface)` 支持 Raise/Lower/Flatten/Paint，半径内按余弦衰减修改节点，越界节点自动跳过；纯 Core 函数，编辑器面板与脚本共用。
+- 寻路：新增 FAkUGCRpgNavGrid + `AkUGCRpgBuildNavGrid`。格宽默认 200 厘米，AABB 外扩两格；格中心落在阻挡地形块/装饰物或水面 → 不可走，第二遍把相邻节点落差 >120 厘米的格也标为不可走（严格大于）。A* 走 8 邻域、固定展开序、禁止切角、堆用 (F, index) 稳定 tie-break，最后用 25% 格宽的步长做视线平滑，输出 ≤512 个航点。只有含高度图的文档才建网格，纯地形块文档保留原轴向滑动，避免改变既有示例手感。
+- 运行时：Move 仍是瞬移语义（脚本用），目标被挡时若已有网格就退化为一条 Move 指令 + 路径；新增 `OrderMove(EntityId, Location, Error)` 是“走过去”语义，被挡时用 A* 取路径并设置 Order=Move，Simulate 每片按路径推进、按 Stop 半径结束，并在有网格时把 Z 贴合地面高度。修复一处真实回归：Simulate 里 `Distance <= KINDA_SMALL_NUMBER` 的提前 continue 会跳过 Relocate/PickUp 的副作用，导致区域触发与拾取静默失效（GnollRaidExample 守卫全灭），该分支已删除。
+- 运行时表现：新增 RebuildHeightmapMesh，用 ProceduralMeshComponent 为 Grass/Dirt/Water/Stone 各建一个 section；顶点取 (columns+1)*(rows+1) 的格边公共网格以避免缝裂，按格表面决定两个三角形进哪个 section，法线按面片给（保留手工地图的棱面感），UV 用世界坐标 /256 平铺。碰撞只开 Visibility 查询，点击地面仍能命中。`GroundHeightAt` 改为直接读文档，单位落位取 `max(Location.Z, 地面高度)`，高度图文档不会重复叠加两次高度。
+- 玩家移动：HUD 点地改为下发 `Runtime.OrderMove`，由 Simulate 沿 A* 路径走，因此点击能真正绕开水域与悬崖，不再由 Tick 手动直线推 350cm/s。
+- 作者面板：新增第 6 页签「地形高度图」。文档没有高度图时提供“创建 16×16 高度图（200 厘米格）”按钮；已有时显示格网尺寸、原点与水面格子数，并提供中心 X/Y、半径、强度、表面下拉与抬高/降低/平整/上色四个刷子按钮（每次一次撤销）。
+- 示例 Content/Rpg/Examples/HeightmapRun.json：16×16、格宽 200、原点 (-1500,-1500)，西侧缓坡（峰值 110 厘米）、x≈100 处一条水面河列（第 7/8 行为 -18 厘米浅滩渡口）、东北 560 厘米石顶悬崖，配 3 个装饰物与 3 个触发器。试玩：-RpgExample=HeightmapRun。
+- 验证：新增 AkUGC.Core.Rpg.HeightmapValidation / HeightmapSampling / NavigationPath / HeightmapSimulation / HeightmapExample 五项；`Automation RunTests AkUGC` 全量 148 项无失败，Tools/Tests/verify_rpg_boundary.py 通过。PIE 截图确认高度图地表（缓坡、水面、东北悬崖棱面）与单位站位正常绘制。
+- 已知限制：水面只阻挡地面单位（没有游泳/飞行）；相邻格落差阈值固定 120 厘米，面板不可调；纯地形块文档仍走轴向滑动而不是 A*；高度图网格每次重建都重建顶点缓冲（4096 格量级尚可，大地图上连续刷会有停顿）；纹理刷子仍是单一表面色，没有多层混合与过渡。

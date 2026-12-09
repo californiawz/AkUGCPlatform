@@ -66,7 +66,9 @@ private:
     void RebuildVisuals();
     /** Spawns authored terrain platforms and doodads into Environment (engine primitives, preset materials). */
     void RebuildGeometry();
-    /** Highest authored terrain top under a 2D point (0 when there is no platform); units stand on it. */
+    /** Builds one procedural mesh section per heightmap surface kind; empty without a heightmap. */
+    void RebuildHeightmapMesh();
+    /** Highest authored terrain under a 2D point (heightmap or platform); units stand on it. */
     double GroundHeightAt(const FVector& Location) const;
     /** Spawns one static-mesh part under a prop actor; unregistered parts go with their owner. */
     class UStaticMeshComponent* AddPart(AActor* Owner, const TCHAR* MeshPath, const TCHAR* MaterialPath,
@@ -81,6 +83,8 @@ private:
     TMap<FName,TWeakObjectPtr<AActor>> Visuals;
     TMap<FName,TWeakObjectPtr<AActor>> GroundVisuals;
     TArray<TWeakObjectPtr<AActor>> Environment;
+    /** Heightmap terrain sections, one procedural mesh actor per surface kind. */
+    TArray<TWeakObjectPtr<AActor>> TerrainSections;
     TMap<FName,double> AttackReadyTime;
     TMap<FName,FVector> PreviousLocations;
     FVector PlayerMoveTarget = FVector::ZeroVector;

@@ -309,11 +309,87 @@ namespace AkUGCRpgDocumentPrivate
         return !Out.IsEmpty() || Fail(Error, FString::Printf(TEXT("%s must be omitted when empty."), Key));
     }
 
+    /** Arrays of plain numbers (heightmaps), capped by Limit. */
+    bool NumberArray(const FObject& Object, const TCHAR* Key, TArray<double>& Out, int32 Limit, FString* Error)
+    {
+        const FValue Value = Field(Object, Key, EJson::Array);
+        if (!Value.IsValid() || Value->AsArray().Num() > Limit)
+        {
+            return Fail(Error, FString::Printf(TEXT("%s exceeds its array budget or is not an array."), Key));
+        }
+        Out.Reset();
+        for (const FValue& Entry : Value->AsArray())
+        {
+            if (!Entry.IsValid() || Entry->Type != EJson::Number || !FMath::IsFinite(Entry->AsNumber()))
+            {
+                return Fail(Error, FString::Printf(TEXT("%s must contain only finite numbers."), Key));
+            }
+            Out.Add(Entry->AsNumber());
+        }
+        return true;
+    }
+
+    /** Absent clears the heightmap; a present one must be canonical (exact cell count, no default surfaces). */
+    bool ReadHeightmap(const FObject& O, const TCHAR* Key, FAkUGCRpgHeightmap& Out, FString* E)
+    {
+        Out = FAkUGCRpgHeightmap();
+        if (!Has(O, Key)) { return true; }
+        const FValue Value = Field(O, Key, EJson::Object);
+        if (!Value.IsValid()
+            || !Fields(Value->AsObject(), { TEXT("origin"), TEXT("cellSize"), TEXT("columns"), TEXT("rows"), TEXT("heights") },
+                E, { TEXT("surfaces") }))
+        {
+            return Fail(E, TEXT("heightmap must be an object with origin/cellSize/columns/rows/heights."));
+        }
+        const FObject H = Value->AsObject();
+        if (!ReadVector(H, TEXT("origin"), Out.Origin, E)
+            || !Number(H, TEXT("cellSize"), Out.CellSize, E)
+            || !Integer(H, TEXT("columns"), Out.Columns, E)
+            || !Integer(H, TEXT("rows"), Out.Rows, E)) { return false; }
+        if (Out.Columns < AkUGCRpgLimits::MinHeightmapCellsPerAxis || Out.Columns > AkUGCRpgLimits::MaxHeightmapCellsPerAxis
+            || Out.Rows < AkUGCRpgLimits::MinHeightmapCellsPerAxis || Out.Rows > AkUGCRpgLimits::MaxHeightmapCellsPerAxis)
+        {
+            return Fail(E, TEXT("heightmap columns/rows must be 4..64."));
+        }
+        if (Out.CellSize < AkUGCRpgLimits::MinHeightmapCellSize || Out.CellSize > AkUGCRpgLimits::MaxHeightmapCellSize)
+        {
+            return Fail(E, TEXT("heightmap cellSize must be 50..2000."));
+        }
+        const int32 Cells = Out.Columns * Out.Rows;
+        if (!NumberArray(H, TEXT("heights"), Out.Heights, AkUGCRpgLimits::MaxHeightmapCells, E)) { return false; }
+        if (Out.Heights.Num() != Cells) { return Fail(E, TEXT("heightmap heights must contain exactly columns*rows entries.")); }
+        for (const double Height : Out.Heights)
+        {
+            if (FMath::Abs(Height) > AkUGCRpgLimits::MaxTerrainHeight)
+            {
+                return Fail(E, TEXT("heightmap heights must stay within ±5000."));
+            }
+        }
+        Out.Surfaces.Reset();
+        if (!Has(H, TEXT("surfaces"))) { return true; }
+        TArray<double> Raw;
+        if (!NumberArray(H, TEXT("surfaces"), Raw, AkUGCRpgLimits::MaxHeightmapCells, E)) { return false; }
+        if (Raw.Num() != Cells) { return Fail(E, TEXT("heightmap surfaces must contain exactly columns*rows entries.")); }
+        bool bAnySurface = false;
+        Out.Surfaces.SetNum(Cells);
+        for (int32 Index = 0; Index < Cells; ++Index)
+        {
+            const double Value2 = Raw[Index];
+            if (Value2 < 0.0 || Value2 > 3.0 || FMath::TruncToDouble(Value2) != Value2)
+            {
+                return Fail(E, TEXT("heightmap surfaces must be integer indices 0..3."));
+            }
+            Out.Surfaces[Index] = static_cast<EAkUGCRpgTerrainKind>(static_cast<uint8>(Value2));
+            bAnySurface = bAnySurface || Out.Surfaces[Index] != EAkUGCRpgTerrainKind::Grass;
+        }
+        return bAnySurface || Fail(E, TEXT("surfaces must be omitted when every cell is Grass."));
+    }
+
     bool ReadDocument(const FObject& O, FAkUGCRpgDocument& D, FString* E)
     {
         if (!Fields(O, { TEXT("schemaVersion"), TEXT("displayName"), TEXT("units"), TEXT("items"),
             TEXT("entities"), TEXT("regions"), TEXT("variables"), TEXT("triggers") }, E, { TEXT("abilities"), TEXT("buffs"), TEXT("quests"),
-            TEXT("terrain"), TEXT("doodads") })
+            TEXT("terrain"), TEXT("doodads"), TEXT("heightmap") })
             || !Integer(O, TEXT("schemaVersion"), D.SchemaVersion, E)
             || !String(O, TEXT("displayName"), D.DisplayName, AkUGCRpgLimits::MaxDisplayNameLength, E)) { return false; }
         return Array(O, TEXT("units"), D.Units, AkUGCRpgLimits::MaxUnits,
@@ -491,7 +567,8 @@ namespace AkUGCRpgDocumentPrivate
                 if (!Blocking.IsValid()) { return Fail(E, TEXT("bBlocking must be a boolean.")); }
                 V.bBlocking = Blocking->AsBool();
                 return true;
-            }, E);
+            }, E)
+            && ReadHeightmap(O, TEXT("heightmap"), D.Heightmap, E);
     }
 
     FObject WriteVector(const FVector& V)
@@ -689,6 +766,30 @@ namespace AkUGCRpgDocumentPrivate
                 return I;
             });
         }
+        if (AkUGCRpgHasHeightmap(D))
+        {
+            const FAkUGCRpgHeightmap& H = D.Heightmap;
+            FObject Map = MakeShared<FJsonObject>();
+            Map->SetObjectField(TEXT("origin"), WriteVector(H.Origin));
+            Map->SetNumberField(TEXT("cellSize"), H.CellSize);
+            Map->SetNumberField(TEXT("columns"), H.Columns);
+            Map->SetNumberField(TEXT("rows"), H.Rows);
+            TArray<FValue> Heights;
+            for (const double Height : H.Heights) { Heights.Add(MakeShared<FJsonValueNumber>(Height)); }
+            Map->SetArrayField(TEXT("heights"), Heights);
+            const bool bAnySurface = H.Surfaces.ContainsByPredicate(
+                [](EAkUGCRpgTerrainKind Kind) { return Kind != EAkUGCRpgTerrainKind::Grass; });
+            if (bAnySurface)
+            {
+                TArray<FValue> Surfaces;
+                for (const EAkUGCRpgTerrainKind Kind : H.Surfaces)
+                {
+                    Surfaces.Add(MakeShared<FJsonValueNumber>(static_cast<uint8>(Kind)));
+                }
+                Map->SetArrayField(TEXT("surfaces"), Surfaces);
+            }
+            O->SetObjectField(TEXT("heightmap"), Map);
+        }
         return O;
     }
 }
@@ -779,6 +880,41 @@ bool FAkUGCRpgDocumentCodec::Validate(const FAkUGCRpgDocument& D, FString* Error
             || !FMath::IsFinite(Doodad.Scale) || Doodad.Scale < AkUGCRpgLimits::MinDoodadScale || Doodad.Scale > AkUGCRpgLimits::MaxDoodadScale)
         {
             return Fail(Error, TEXT("Invalid RPG doodad: yaw within ±180, scale 0.25..4, finite placement."));
+        }
+    }
+    // Heights are the source of truth: a present-but-broken grid must fail instead of silently vanishing.
+    const FAkUGCRpgHeightmap& Heightmap = D.Heightmap;
+    const bool bDeclaredHeightmap = !Heightmap.Heights.IsEmpty() || !Heightmap.Surfaces.IsEmpty();
+    if (bDeclaredHeightmap)
+    {
+        const FAkUGCRpgHeightmap& H = D.Heightmap;
+        if (H.Columns < AkUGCRpgLimits::MinHeightmapCellsPerAxis || H.Columns > AkUGCRpgLimits::MaxHeightmapCellsPerAxis
+            || H.Rows < AkUGCRpgLimits::MinHeightmapCellsPerAxis || H.Rows > AkUGCRpgLimits::MaxHeightmapCellsPerAxis
+            || !FMath::IsFinite(H.CellSize) || H.CellSize < AkUGCRpgLimits::MinHeightmapCellSize
+            || H.CellSize > AkUGCRpgLimits::MaxHeightmapCellSize
+            || !Vector(H.Origin) || H.Heights.Num() != H.Columns * H.Rows)
+        {
+            return Fail(Error, TEXT("Invalid RPG heightmap: 4..64 cells per axis, cellSize 50..2000, heights = columns*rows."));
+        }
+        for (const double Height : H.Heights)
+        {
+            if (!FMath::IsFinite(Height) || FMath::Abs(Height) > AkUGCRpgLimits::MaxTerrainHeight)
+            {
+                return Fail(Error, TEXT("Invalid RPG heightmap: heights must be finite and within ±5000."));
+            }
+        }
+        if (!H.Surfaces.IsEmpty())
+        {
+            bool bAnySurface = false;
+            for (const EAkUGCRpgTerrainKind Kind : H.Surfaces)
+            {
+                if (static_cast<uint8>(Kind) >= UE_ARRAY_COUNT(TerrainKinds)) { return Fail(Error, TEXT("Invalid RPG heightmap surface kind.")); }
+                bAnySurface = bAnySurface || Kind != EAkUGCRpgTerrainKind::Grass;
+            }
+            if (H.Surfaces.Num() != H.Columns * H.Rows || !bAnySurface)
+            {
+                return Fail(Error, TEXT("Invalid RPG heightmap: surfaces must match columns*rows and never be all Grass."));
+            }
         }
     }
     if (D.Abilities.Num() > AkUGCRpgLimits::MaxAbilities || D.Buffs.Num() > AkUGCRpgLimits::MaxBuffs)
@@ -1320,3 +1456,124 @@ bool AkUGCRpgIsBlockedAt(const FAkUGCRpgDocument& Document, FVector Location, FN
     if (OutObstacle) { *OutObstacle = NAME_None; }
     return false;
 }
+
+bool AkUGCRpgHasHeightmap(const FAkUGCRpgDocument& Document)
+{
+    const FAkUGCRpgHeightmap& Map = Document.Heightmap;
+    return Map.Columns > 0 && Map.Rows > 0 && Map.CellSize > 0.0 && Map.Heights.Num() == Map.Columns * Map.Rows;
+}
+
+FVector2D AkUGCRpgHeightmapCellCenter(const FAkUGCRpgHeightmap& Map, int32 Column, int32 Row)
+{
+    return FVector2D(Map.Origin.X + Column * Map.CellSize, Map.Origin.Y + Row * Map.CellSize);
+}
+
+bool AkUGCRpgHeightmapContains(const FAkUGCRpgHeightmap& Map, const FVector2D& XY)
+{
+    if (Map.Columns <= 0 || Map.Rows <= 0 || Map.CellSize <= 0.0) { return false; }
+    const double Half = Map.CellSize * 0.5;
+    const double MinX = Map.Origin.X - Half;
+    const double MinY = Map.Origin.Y - Half;
+    return XY.X >= MinX && XY.X <= MinX + Map.Columns * Map.CellSize
+        && XY.Y >= MinY && XY.Y <= MinY + Map.Rows * Map.CellSize;
+}
+
+double AkUGCRpgHeightmapHeightAt(const FAkUGCRpgHeightmap& Map, const FVector2D& XY, bool* bOutCovered)
+{
+    if (bOutCovered) { *bOutCovered = false; }
+    if (!AkUGCRpgHeightmapContains(Map, XY)) { return 0.0; }
+    if (bOutCovered) { *bOutCovered = true; }
+    // Cell centres sit on the Origin grid, so the sample is a plain bilinear blend of the four nearest heights.
+    const double LocalX = FMath::Clamp((XY.X - Map.Origin.X) / Map.CellSize, 0.0, Map.Columns - 1.0);
+    const double LocalY = FMath::Clamp((XY.Y - Map.Origin.Y) / Map.CellSize, 0.0, Map.Rows - 1.0);
+    const int32 Column = FMath::Clamp(FMath::FloorToInt(LocalX), 0, Map.Columns - 1);
+    const int32 Row = FMath::Clamp(FMath::FloorToInt(LocalY), 0, Map.Rows - 1);
+    const int32 NextColumn = FMath::Min(Column + 1, Map.Columns - 1);
+    const int32 NextRow = FMath::Min(Row + 1, Map.Rows - 1);
+    const double FracX = FMath::Clamp(LocalX - Column, 0.0, 1.0);
+    const double FracY = FMath::Clamp(LocalY - Row, 0.0, 1.0);
+    const auto Height = [&Map](int32 C, int32 R) { return Map.Heights[R * Map.Columns + C]; };
+    const double Bottom = FMath::Lerp(Height(Column, Row), Height(NextColumn, Row), FracX);
+    const double Top = FMath::Lerp(Height(Column, NextRow), Height(NextColumn, NextRow), FracX);
+    return Map.Origin.Z + FMath::Lerp(Bottom, Top, FracY);
+}
+
+double AkUGCRpgGroundHeight(const FAkUGCRpgDocument& Document, const FVector2D& XY)
+{
+    // The heightmap is a smooth surface; patches are plateaus. A unit always stands on the higher one.
+    double Height = AkUGCRpgHeightmapContains(Document.Heightmap, XY)
+        ? AkUGCRpgHeightmapHeightAt(Document.Heightmap, XY) : 0.0;
+    for (const FAkUGCRpgTerrainPatch& Patch : Document.Terrain)
+    {
+        if (FMath::Abs(XY.X - Patch.Center.X) <= Patch.Extent.X && FMath::Abs(XY.Y - Patch.Center.Y) <= Patch.Extent.Y)
+        {
+            Height = FMath::Max(Height, Patch.Center.Z);
+        }
+    }
+    return Height;
+}
+
+EAkUGCRpgTerrainKind AkUGCRpgSurfaceAt(const FAkUGCRpgDocument& Document, const FVector2D& XY)
+{
+    const FAkUGCRpgHeightmap& Map = Document.Heightmap;
+    if (Map.Surfaces.Num() != Map.Columns * Map.Rows || !AkUGCRpgHeightmapContains(Map, XY))
+    {
+        return EAkUGCRpgTerrainKind::Grass;
+    }
+    const int32 Column = FMath::Clamp(FMath::RoundToInt((XY.X - Map.Origin.X) / Map.CellSize), 0, Map.Columns - 1);
+    const int32 Row = FMath::Clamp(FMath::RoundToInt((XY.Y - Map.Origin.Y) / Map.CellSize), 0, Map.Rows - 1);
+    return Map.Surfaces[Row * Map.Columns + Column];
+}
+
+void AkUGCRpgInitHeightmap(FAkUGCRpgDocument& Document, int32 Columns, int32 Rows, double CellSize, const FVector2D& Origin)
+{
+    FAkUGCRpgHeightmap& Map = Document.Heightmap;
+    Map = FAkUGCRpgHeightmap();
+    Map.Columns = FMath::Clamp(Columns, AkUGCRpgLimits::MinHeightmapCellsPerAxis, AkUGCRpgLimits::MaxHeightmapCellsPerAxis);
+    Map.Rows = FMath::Clamp(Rows, AkUGCRpgLimits::MinHeightmapCellsPerAxis, AkUGCRpgLimits::MaxHeightmapCellsPerAxis);
+    Map.CellSize = FMath::Clamp(CellSize, AkUGCRpgLimits::MinHeightmapCellSize, AkUGCRpgLimits::MaxHeightmapCellSize);
+    Map.Origin = FVector(Origin.X, Origin.Y, 0.0);
+    Map.Heights.Init(0.0, Map.Columns * Map.Rows);
+}
+
+int32 AkUGCRpgApplyTerrainBrush(FAkUGCRpgDocument& Document, const FVector2D& Center, double RadiusCm,
+    double StrengthCm, EAkUGCRpgTerrainBrush Brush, EAkUGCRpgTerrainKind Surface)
+{
+    FAkUGCRpgHeightmap& Map = Document.Heightmap;
+    if (!AkUGCRpgHasHeightmap(Document) || !FMath::IsFinite(Center.X) || !FMath::IsFinite(Center.Y)
+        || !FMath::IsFinite(RadiusCm) || RadiusCm <= 0.0 || !FMath::IsFinite(StrengthCm)
+        || static_cast<uint8>(Surface) >= 4)
+    {
+        return 0;
+    }
+    // Flatten needs the untouched centre height, sampled before any cell is written (Heights are Origin-relative).
+    const double Basis = AkUGCRpgHeightmapHeightAt(Map, Center) - Map.Origin.Z;
+    int32 Affected = 0;
+    for (int32 Row = 0; Row < Map.Rows; ++Row)
+    {
+        for (int32 Column = 0; Column < Map.Columns; ++Column)
+        {
+            const double Distance = FVector2D::Distance(AkUGCRpgHeightmapCellCenter(Map, Column, Row), Center);
+            if (Distance > RadiusCm) { continue; }
+            // Smooth circular falloff: full strength at the centre, nothing at the rim.
+            const double Falloff = FMath::Cos(Distance / RadiusCm * HALF_PI);
+            const int32 Index = Row * Map.Columns + Column;
+            if (Brush == EAkUGCRpgTerrainBrush::Paint)
+            {
+                if (Map.Surfaces.Num() != Map.Heights.Num()) { Map.Surfaces.Init(EAkUGCRpgTerrainKind::Grass, Map.Heights.Num()); }
+                Map.Surfaces[Index] = Surface;
+            }
+            else
+            {
+                double& Height = Map.Heights[Index];
+                if (Brush == EAkUGCRpgTerrainBrush::Raise) { Height += StrengthCm * Falloff; }
+                else if (Brush == EAkUGCRpgTerrainBrush::Lower) { Height -= StrengthCm * Falloff; }
+                else { Height = FMath::Lerp(Height, Basis, FMath::Clamp(Falloff, 0.0, 1.0)); }
+                Height = FMath::Clamp(Height, -AkUGCRpgLimits::MaxTerrainHeight, AkUGCRpgLimits::MaxTerrainHeight);
+            }
+            ++Affected;
+        }
+    }
+    return Affected;
+}
+
