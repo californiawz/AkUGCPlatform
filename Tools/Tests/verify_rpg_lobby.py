@@ -164,9 +164,9 @@ def verify(args):
         guest.wait_for(f"{PROBE} role=guest snapshot=", 300)
         host.wait_for(f"{PROBE} role=host start started=1", 300)
         host.wait_for(f"{PROBE} role=host frame=", 180)
-        # The guest's own frame counter is asserted only as "known limitation" below: its runtime refuses to start
-        # without authority (see the ADR), so it can never advance Client.GetFrame() on this build.
-        guest.wait_for("started=1", 180)
+        # The guest now simulates too: it loads the host's document, applies the host's frames and reports a hash
+        # per frame, so its own frame counter has to move.
+        guest.wait_for(f"{PROBE} role=guest frame=", 240)
 
         host_text, guest_text = host.text(), guest.text()
         host_snap, guest_snap = last_snapshot(host_text, "host"), last_snapshot(guest_text, "guest")
@@ -187,11 +187,16 @@ def verify(args):
 
         check("host_sees_itself", host_self == "host", f"self={host_self}")
         check("guest_knows_its_seat_name", guest_self == "guest", f"self={guest_self}")
-        both_opened = (re.search(r"\[AkUGCRpgLobbyProbe\] role=host snapshot=.*? panel=1 ", host_text) is not None
-                       and re.search(r"\[AkUGCRpgLobbyProbe\] role=guest snapshot=.*? panel=1 ", guest_text) is not None)
-        check("both_panels_opened", both_opened, "panel=1 seen on both peers")
-        check("start_closed_both_panels", host_panel == "0" and guest_panel == "0",
-              f"host={host_panel} guest={guest_panel}")
+        both_opened = (re.search(r"\[AkUGCRpgLobbyProbe\] role=host panel=1", host_text) is not None
+                       and re.search(r"\[AkUGCRpgLobbyProbe\] role=guest panel=1", guest_text) is not None)
+        check("both_panels_opened", both_opened, "panel=1 logged by both peers")
+        host_panel_last = re.findall(r"\[AkUGCRpgLobbyProbe\] role=host panel=(\d)", host_text)
+        guest_panel_last = re.findall(r"\[AkUGCRpgLobbyProbe\] role=guest panel=(\d)", guest_text)
+        check("start_closed_both_panels",
+              bool(host_panel_last) and bool(guest_panel_last)
+              and host_panel_last[-1] == "0" and guest_panel_last[-1] == "0",
+              f"host={host_panel_last[-1] if host_panel_last else None} "
+              f"guest={guest_panel_last[-1] if guest_panel_last else None}")
         check("two_players_seated", host_players == str(args.seats) and guest_players == str(args.seats),
               f"host={host_players} guest={guest_players}")
         check("same_lobby_snapshot", host_sig == guest_sig,
@@ -223,13 +228,17 @@ def verify(args):
         check("guest_pressed_ready_over_rpc", f"{PROBE} role=guest ready sent" in guest_text,
               tail(guest_text, 5))
         check("host_started_only_after_ready", f"{PROBE} role=host start started=1" in host_text, "")
-        check("host_reached_frame_zero", re.search(r"\[AkUGCRpgLobbyProbe\] role=host frame=(\d+)", host_text) is not None, "")
-        # A guest cannot simulate: UAkUGCRpgWorldSubsystem::StartProject refuses NM_Client, so the join stops at
-        # "join refused by the local document". Asserting the refusal keeps the limitation visible instead of
-        # letting a silent partial pass look like a full pass.
-        check("guest_simulation_is_known_blocked",
-              "join refused by the local document" in guest_text,
-              "guest runtime refuses to start without authority")
+        host_frame = re.search(r"\[AkUGCRpgLobbyProbe\] role=host frame=(\d+)", host_text)
+        guest_frame = re.search(r"\[AkUGCRpgLobbyProbe\] role=guest frame=(\d+)", guest_text)
+        check("host_reached_frame_zero", host_frame is not None, host_frame.group(0) if host_frame else "")
+        check("guest_reached_frame_zero", guest_frame is not None, guest_frame.group(0) if guest_frame else "")
+        check("guest_simulates_the_hosts_map",
+              "join refused by the local document" not in guest_text and "cannot start guest" not in guest_text,
+              tail(guest_text, 3))
+        # The guest reports a checksum per applied frame and the host compares it: a silent divergence would show up
+        # here as a desync status instead of a passing lobby.
+        check("no_desync_was_reported", "desync: " not in host_text and "desync: " not in guest_text,
+              "the host compares every guest frame hash")
 
         failed = [entry for entry in checks if not entry["passed"]]
         result = {

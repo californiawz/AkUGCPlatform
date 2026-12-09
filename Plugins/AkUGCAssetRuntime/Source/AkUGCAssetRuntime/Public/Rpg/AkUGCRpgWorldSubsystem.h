@@ -65,6 +65,13 @@ public:
     bool IsExternalClock() const { return bExternalClock; }
     /** Hands the clock to a room (true) or takes it back (false); visuals are driven by RefreshPresentation. */
     void SetExternalClock(bool bEnabled) { bExternalClock = bEnabled; }
+    /**
+     * A lockstep guest simulates the host's document on its own machine; this lets it load and start a world that
+     * the plain client path refuses (there is no authority here, the room is the authority).
+     */
+    void SetClientSimulation(bool bEnabled) { bClientSimulation = bEnabled; }
+    UFUNCTION(BlueprintPure, Category="UGC|RPG")
+    bool IsClientSimulation() const { return bClientSimulation; }
     /** Re-renders the current snapshot without advancing time; external clock drivers call this each tick. */
     void RefreshPresentation() { UpdateVisuals(); PlayPendingSounds(); }
     /** Trigger debugger switch: while on, every executed action is appended to the snapshot's DebugTrace. */
@@ -125,6 +132,8 @@ private:
     FVector PlayerMoveTarget = FVector::ZeroVector;
     bool bMoving = false;
     bool bLoaded = false;
+    /** True while a lockstep room owns this world: the client side then loads and starts like the host does. */
+    bool bClientSimulation = false;
     /** A lockstep room advances the runtime; this subsystem must not advance it a second time. */
     bool bExternalClock = false;
     FString LastStatus;

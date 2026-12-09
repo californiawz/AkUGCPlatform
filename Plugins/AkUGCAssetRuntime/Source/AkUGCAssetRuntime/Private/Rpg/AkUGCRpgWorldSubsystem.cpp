@@ -39,7 +39,10 @@ TStatId UAkUGCRpgWorldSubsystem::GetStatId() const
 
 bool UAkUGCRpgWorldSubsystem::IsTickable() const
 {
-    return bLoaded && Runtime.GetSnapshot().bStarted && GetWorld() && GetWorld()->GetNetMode() != NM_Client;
+    // A room's guest ticks too: its world is real, only the clock belongs to the host (bExternalClock keeps this
+    // tick down to presentation, the frames arrive through the net subsystem).
+    return bLoaded && Runtime.GetSnapshot().bStarted && GetWorld()
+        && (GetWorld()->GetNetMode() != NM_Client || bClientSimulation);
 }
 
 void UAkUGCRpgWorldSubsystem::Deinitialize()
@@ -60,13 +63,16 @@ bool UAkUGCRpgWorldSubsystem::RequirePlayable(FString& Error) const
 
 bool UAkUGCRpgWorldSubsystem::LoadProjectJson(const FString& Json, FString& Error)
 {
-    if (!GetWorld() || GetWorld()->GetNetMode() == NM_Client)
+    // The host owns the world it was given; a room's guest owns a copy of the host's world and replays its frames,
+    // so the client guard only applies outside lockstep (bClientSimulation is set by the room before this call).
+    if (!GetWorld() || (GetWorld()->GetNetMode() == NM_Client && !bClientSimulation))
     {
         Error = TEXT("加载玩法需要权威世界。"); return false;
     }
     FAkUGCRpgDocument Candidate;
     if (!FAkUGCRpgDocumentCodec::FromJson(Json, Candidate, &Error) || !Runtime.Load(Candidate, &Error)) { return false; }
-    Runtime.SetRandomSeed(static_cast<int32>(FDateTime::UtcNow().GetTicks() & MAX_int32));
+    // Peers must roll the same numbers: the seed is a function of the document, never of the wall clock.
+    Runtime.SetRandomSeed(FAkUGCRpgRuntime::DocumentSeed(Json));
     ClearVisuals();
     bLoaded = true; bMoving = false; AttackReadyTime.Reset(); PreviousLocations.Reset();
     RebuildVisuals();
@@ -83,7 +89,7 @@ bool UAkUGCRpgWorldSubsystem::LoadExample(FString& Error)
 
 bool UAkUGCRpgWorldSubsystem::StartProject(FString& Error)
 {
-    if (!bLoaded || !GetWorld() || GetWorld()->GetNetMode() == NM_Client)
+    if (!bLoaded || !GetWorld() || (GetWorld()->GetNetMode() == NM_Client && !bClientSimulation))
     { Error = TEXT("没有已加载的玩法文档。"); return false; }
     if (!Runtime.Start(&Error)) { return false; }
     LastStatus = TEXT("左键点地面移动，点 NPC 交互，点附近的敌人攻击。");

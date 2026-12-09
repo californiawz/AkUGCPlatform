@@ -434,3 +434,19 @@
 - 验证（真实数字）：Build.bat `Result: Succeeded`（`Saved/Logs/RpgBuild28f.log`）；定向 `Automation RunTests AkUGC.Core.Rpg.LobbyDualPeer` **3/3** 通过；全量 `Automation RunTests AkUGC` **253** 项全部通过、0 失败（上一轮基线 250 + 本轮 3，`Saved/Logs/RpgFull7.log`）；`python Tools/Tests/verify_rpg_lobby.py` **passed=true、20/20 检查通过、耗时 50.0 秒**（`Saved/Acceptance/RpgLobby/20261209_172954/lobby_result.json`）；`Tools/Tests/verify_rpg_boundary.py` 通过。
 - 已知限制：这套验收需要两个编辑器进程（本机约 50 秒，冷启动更久），只能在同一台机器上跑，**不是跨设备验证**；`-nullrhi`，所以验的是"面板显示/隐藏与行内容"，不是鼠标点在按钮上的像素路径（真实点击仍靠 F8/PIE 手测）；端口是临时取的自由端口，没有防火墙/跨网段场景；只覆盖两人房，3~12 座与关位/换座/洗牌的多端表现仍是 Core 单进程断言；客人不能模拟（见上），因此"两端画面一致"这一步现在还证不了；探针是产品代码里的一个命令开关，`-RpgLobbyProbe=` 之外的分支不受影响，但它是本轮唯一"为测试而存在"的代码，后续如果接入真正的自动化框架应该把它搬走。
 - 仍未实现（对照 War3 编辑器）：客户端侧的世界模拟（guest 真正跑起来）；服务器权威校验与防作弊；观战与回放播放器 UI；动态帧长与远端插值；跨设备/跨网络的多端验收。
+
+## 第二十九轮：客机真的跑起来了（客户端模拟 + 帧 0 重基线）
+
+- 目标：上一轮的验收把话说得很直白——帧中继、哈希校验、回放全通，但**客人从来没有真正模拟过**：`UAkUGCRpgWorldSubsystem::LoadProjectJson/StartProject` 见到 `NM_Client` 就直接拒绝，`GuestJoined` 停在 `join refused by the local document`，`Client.GetFrame()` 永远是 0。本轮把这条补上：客人现在会加载主机下发的文档、启动它、按主机下发的帧推进，并且**校验和与主机一致**（不触发 desync）。
+- 关键设计：客户端要能模拟，但**不能**变成「客户端也能自己开一局」。所以不是拆掉守卫，而是加一个显式开关 `SetClientSimulation(bool)`：只有 `GuestJoined` 在加入房间时打开它，`StopRoom` 关掉。守卫变成 `NetMode == NM_Client && !bClientSimulation`，语义是"这是房间的客机，房间才是权威"，而不是"客户端随便跑"。`IsTickable()` 同样放行（客人只做表现，因为 `bExternalClock` 已经让世界不再自己走时间）。
+- 三个必须一起解决的隐患，缺一个就是帧 0 desync：
+  1. **随机种子是墙钟**：`LoadProjectJson` 原来用 `FDateTime::UtcNow()` 播种，两台机器永远不同。改成 `FAkUGCRpgRuntime::DocumentSeed(Json)`（文档文本的 CRC32），种子成为文档的纯函数——同一张图，两台机器同一随机流。这也顺手让单人局变得可复现。
+  2. **主机在大厅期间偷偷跑了世界**：房间存在之前，主机世界按自己的时钟滴答了 1~2 秒，那些 tick 是客机无法复现的状态。现在 `OpenLobby` 成功即 `SetExternalClock(true)`（大厅不是模拟），房间关掉时再还回去。
+  3. **帧 0 不是"文档原样"**：即便冻结了时钟，主机在大厅之前的那些 tick 已经写进了状态。`StartMatchFromLobby` 现在在配置中继前**重新加载并启动一次文档**（重基线），让两台机器的帧 0 都从 tick 0 开始。这不是 hack：war3 进游戏时也是重新初始化地图。
+- 握手补了座位顺序：客机要按槽位应用命令，就必须知道主机那份 `Launch.Players`。`ClientRpgJoined` 从 `(Slot, PlayerId, DocumentJson, MapHash)` 扩到 `(Slot, PlayerId, RoomPlayers[], DocumentJson, MapHash)`；`StartGuest` 也接受 `RoomPlayers`（空则退回文档作者列表，再空则退回"我一个座"——示例文档 `players` 是空的，否则 `Configure` 会因为 0 个槽位拒绝，而 0 槽位在旧日志里表现为"每帧都不是这个房间的槽位"）。
+- 验收脚本升级：`verify_rpg_lobby.py` 现在等客人自己的 `frame=` 证据，并把上一轮那条 `guest_simulation_is_known_blocked` 换成三条真断言——`guest_reached_frame_zero`、`guest_simulates_the_hosts_map`（日志里不得出现 `join refused by the local document` / `cannot start guest`）、`no_desync_was_reported`（主机每帧比对客机哈希，任何分歧都会以 `desync:` 出现）。面板证据也改成事件驱动：`ShowLobbyPanel` 在开/关时各打一行 `role=… panel=1|0`，因为关闭面板之后不会再有任何快照广播。
+- 探针快照日志从 tick 改成事件驱动（`BroadcastLobbyState` / `GuestLobbyState` 里各打一行）：一帧内可能连收两份快照，tick 采样会漏掉中间那份，验收就会拿"开局前最后一帧"和"开局后"错配去比座位行（本轮真被这坑绊了一次）。
+- 验证（真实数字）：Build.bat `Result: Succeeded`（`Saved/Logs/RpgBuild29e.log`）；定向 `Automation RunTests AkUGC.Core.Rpg.RuntimeDocumentSeed` 1/1 通过；全量 `Automation RunTests AkUGC` **254** 项全部通过、0 失败（上一轮 253 + 本轮 1，`Saved/Logs/RpgFull8.log`）；`python Tools/Tests/verify_rpg_lobby.py` **passed=true、20 项检查全通过、41.8 秒**，证据里 host `frame=1`、guest `frame=1`（随后 guest 推进到 `frame 6 (0 buffered)`），全程无 `desync:`（`Saved/Acceptance/RpgLobby/20261209_174530/lobby_result.json`）；`Tools/Tests/verify_rpg_boundary.py` 通过。
+- 过程中被验收抓到的真实问题（记录以免重犯）：先只放开守卫 → 帧 0 立刻 desync（客机 8674d4… 每轮稳定、主机每轮不同）；再冻结时钟 → 仍然 desync（大厅之前那 1 秒的 tick 还在）；直到加了"开局前重基线"才一致。这三步说明**上一轮的 `no_desync` 断言是必须的**，只测"客人有帧了"会漏掉真正的分歧。
+- 已知限制：客机只验证到"帧被应用且哈希一致"，**客机的画面表现没有肉眼验收**（nullrhi，靠 `RefreshPresentation` 的可信度）；重基线会在开局瞬间重建一次场景（视觉上是瞬移，war3 进图本身就有加载）；`-RpgNet=join` 的独立入口仍要求座位名（`-RpgPlayer=`），不经过大厅时命令槽位退回"我一个座"；随机种子现在全确定（同图同流），如果将来要"每局不同"就得在握手协议里加一个共享 seed 字段；`ClientRpgJoined` 的签名变了，旧版本客户端不能和新主机混跑（没有协议版本号，同版本发布内自洽）。
+- 仍未实现（对照 War3 编辑器）：服务器权威校验与防作弊；观战与回放播放器 UI；动态帧长与远端插值（客机现在是"收到即应用"，没有插值）；跨设备/跨网络的多端验收。

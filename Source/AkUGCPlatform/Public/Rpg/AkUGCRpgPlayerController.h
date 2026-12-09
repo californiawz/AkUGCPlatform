@@ -73,10 +73,10 @@ public:
     /** Guest -> host: the state hash of a frame it just applied, so the host can catch a divergence. */
     UFUNCTION(Server, Reliable)
     void ServerRpgHash(int32 Frame, const FString& Hash);
-    /** Host -> guest: your seat, the map document everyone must replay, and the hash it must produce. */
+    /** Host -> guest: your seat, the room's seat order everyone must apply commands in, the map document and its hash. */
     UFUNCTION(Client, Reliable)
-    void ClientRpgJoined(int32 Slot, const FString& PlayerId, const FString& DocumentJson,
-        const FString& MapHash);
+    void ClientRpgJoined(int32 Slot, const FString& PlayerId, const TArray<FString>& RoomPlayers,
+        const FString& DocumentJson, const FString& MapHash);
     /** Host -> guest: a committed frame with one command per slot. */
     UFUNCTION(Client, Reliable)
     void ClientRpgFrame(const FString& FrameJson);

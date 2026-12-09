@@ -1,4 +1,5 @@
 #include "Rpg/AkUGCRpgRuntime.h"
+#include "Misc/Crc.h"
 
 namespace AkUGCRpgRuntimePrivate
 {
@@ -261,6 +262,13 @@ bool FAkUGCRpgRuntime::SetRandomSeed(int32 Seed, FString* Error)
     if (!bLoaded || Snapshot.bStarted) { return Fail(Error, TEXT("RPG random seed may only change between Load and Start.")); }
     Snapshot.Random.Initialize(Seed);
     return Succeed(Error);
+}
+
+int32 FAkUGCRpgRuntime::DocumentSeed(const FString& DocumentJson)
+{
+    // CRC32 rather than a random draw: the value has to be a pure function of the text both peers loaded. The mask
+    // keeps it inside the positive int32 range the runtime's stream expects.
+    return static_cast<int32>(FCrc::StrCrc32(*DocumentJson) & 0x7fffffff);
 }
 
 bool FAkUGCRpgRuntime::RequireStarted(FString* Error) const

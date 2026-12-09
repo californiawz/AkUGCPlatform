@@ -354,6 +354,14 @@ public:
     bool Load(const FAkUGCRpgDocument& Document, FString* Error = nullptr);
     /** Only between Load and Start. Load resets the seed to a fixed default for reproducible tests. */
     bool SetRandomSeed(int32 Seed, FString* Error = nullptr);
+    /**
+     * The seed every peer must use for a given document.
+     *
+     * Lockstep only works when both machines roll the same numbers, and a wall-clock seed is the one value that can
+     * never match across two processes. Deriving it from the document text means two peers that loaded the same map
+     * start from the same random stream with nothing extra on the wire.
+     */
+    static int32 DocumentSeed(const FString& DocumentJson);
     /** Trigger debugger: records one FAkUGCRpgDebugStep per executed action into Snapshot.DebugTrace.
      * Off by default, so shipped play pays nothing; toggling never changes rule outcomes.
      */

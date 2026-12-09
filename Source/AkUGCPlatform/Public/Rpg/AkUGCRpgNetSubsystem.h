@@ -55,11 +55,13 @@ public:
     UFUNCTION(BlueprintCallable, Category = "UGC|RPG|Net")
     bool StartHost(FString& Error);
     /**
-     * Joins as one authored slot. The two hashes are the map consistency gate: an empty host hash means "the
-     * host did not tell us what it runs", which is not verified here (standalone local start).
+     * Joins as one authored slot. `RoomPlayers` is the room's seat order (the list every peer's command slots line up
+     * with); an empty list falls back to the document's own players. The two hashes are the map consistency gate: an
+     * empty host hash means "the host did not tell us what it runs", which is not verified here (local start).
      */
     UFUNCTION(BlueprintCallable, Category = "UGC|RPG|Net")
-    bool StartGuest(FName PlayerId, const FString& LocalMapHash, const FString& HostMapHash, FString& Error);
+    bool StartGuest(FName PlayerId, const TArray<FName>& RoomPlayers, const FString& LocalMapHash,
+        const FString& HostMapHash, FString& Error);
     void StopRoom(const FString& Reason);
 
     UFUNCTION(BlueprintPure, Category = "UGC|RPG|Net")
@@ -94,7 +96,8 @@ public:
     bool HostReportHash(AAkUGCRpgPlayerController* PC, int32 Frame, const FString& Hash);
 
     // --- client side, driven by the Client RPCs.
-    void GuestJoined(int32 Slot, FName PlayerId, const FString& DocumentJson, const FString& HostMapHash);
+    void GuestJoined(int32 Slot, FName PlayerId, const TArray<FName>& RoomPlayers, const FString& DocumentJson,
+        const FString& HostMapHash);
     void GuestReceiveFrame(const FString& FrameJson);
     void GuestDesync(const FString& Detail);
     void GuestClosed(const FString& Reason);
@@ -184,8 +187,6 @@ private:
     bool bLobbyProbeWarned = false;
     double LobbyProbeElapsed = 0.0;
     double LobbyProbeNextReadyAt = 0.0;
-    FString LobbyProbeHostSig;
-    FString LobbyProbeGuestSig;
 
     FAkUGCRpgRoomRelay Relay;
     FAkUGCRpgRoomClient Client;

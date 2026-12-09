@@ -188,8 +188,8 @@ bool UAkUGCRpgNetSubsystem::StartHost(FString& Error)
     return true;
 }
 
-bool UAkUGCRpgNetSubsystem::StartGuest(FName PlayerId, const FString& LocalMapHash, const FString& HostMapHash,
-    FString& Error)
+bool UAkUGCRpgNetSubsystem::StartGuest(FName PlayerId, const TArray<FName>& RoomPlayers,
+    const FString& LocalMapHash, const FString& HostMapHash, FString& Error)
 {
     auto* RpgSubsystem = Rpg();
     if (!RpgSubsystem)
@@ -197,10 +197,19 @@ bool UAkUGCRpgNetSubsystem::StartGuest(FName PlayerId, const FString& LocalMapHa
         Error = TEXT("no rpg world subsystem");
         return false;
     }
-    TArray<FName> Players;
-    for (const FAkUGCRpgPlayerDefinition& Player : RpgSubsystem->GetDocument().Players)
+    TArray<FName> Players = RoomPlayers;
+    if (Players.Num() == 0)
     {
-        Players.Add(Player.Id);
+        for (const FAkUGCRpgPlayerDefinition& Player : RpgSubsystem->GetDocument().Players)
+        {
+            Players.Add(Player.Id);
+        }
+    }
+    if (Players.Num() == 0)
+    {
+        // A document with no authored players still has one seat: the one this machine just took. Without this the
+        // room would configure zero command slots and every frame would be rejected as "not a slot of this room".
+        Players.Add(PlayerId);
     }
     if (!Client.Configure(Players, PlayerId, AkUGCRpgNetRecipe::FrameMilliseconds, &Error))
     {
@@ -235,6 +244,13 @@ void UAkUGCRpgNetSubsystem::StopRoom(const FString& Reason)
     Role = EAkUGCRpgRoomRole::None;
     bHasPendingInput = false;
     Client = FAkUGCRpgRoomClient();
+    // The room is gone, so this machine is an ordinary client again: it may no longer load or start a world on its
+    // own, and the clock goes back to the world subsystem.
+    if (auto* RpgSubsystem = Rpg())
+    {
+        RpgSubsystem->SetExternalClock(false);
+        RpgSubsystem->SetClientSimulation(false);
+    }
 }
 
 bool UAkUGCRpgNetSubsystem::SubmitLocalInput(EAkUGCRpgNetCommandType Type, FName Actor, FName Key, FName Target,
@@ -529,11 +545,16 @@ bool UAkUGCRpgNetSubsystem::HostAccept(AAkUGCRpgPlayerController* PC, const FStr
     // The join carries the map, exactly like war3 handing every peer the same terrain: a peer that has to fetch
     // the document separately could quietly replay a different world.
     FString DocumentJson;
+    TArray<FString> RoomPlayers;
     if (auto* RpgSubsystem = Rpg())
     {
         FAkUGCRpgDocumentCodec::ToJson(RpgSubsystem->GetDocument(), DocumentJson, &Error);
+        for (const FAkUGCRpgPlayerDefinition& Definition : RpgSubsystem->GetDocument().Players)
+        {
+            RoomPlayers.Add(Definition.Id.ToString());
+        }
     }
-    PC->ClientRpgJoined(Slot.Slot, Slot.Player.ToString(), DocumentJson, MapHash);
+    PC->ClientRpgJoined(Slot.Slot, Slot.Player.ToString(), RoomPlayers, DocumentJson, MapHash);
     NoteStatus(FString::Printf(TEXT("'%s' joined on connection %d slot %d"),
         *Slot.Player.ToString(), ConnectionId, Slot.Slot));
     DrainEvents();
@@ -601,14 +622,19 @@ bool UAkUGCRpgNetSubsystem::HostReportHash(AAkUGCRpgPlayerController* PC, int32 
     return true;
 }
 
-void UAkUGCRpgNetSubsystem::GuestJoined(int32 Slot, FName PlayerId, const FString& DocumentJson,
-    const FString& HostMapHash)
+void UAkUGCRpgNetSubsystem::GuestJoined(int32 Slot, FName PlayerId, const TArray<FName>& RoomPlayers,
+    const FString& DocumentJson, const FString& HostMapHash)
 {
     auto* RpgSubsystem = Rpg();
     if (!RpgSubsystem)
     {
         return;
     }
+    // This machine is about to simulate a world it has no authority over, which is exactly what a lockstep guest
+    // is; the switch has to be on before the document is loaded or the world subsystem refuses it.
+    RpgSubsystem->SetClientSimulation(true);
+    // And the world must not advance on its own for even one tick: the only thing that may move it is a host frame.
+    RpgSubsystem->SetExternalClock(true);
     FString Error;
     // The host's document is the map: the guest replays that world, not whatever it happened to have loaded.
     if (!DocumentJson.IsEmpty()
@@ -624,7 +650,7 @@ void UAkUGCRpgNetSubsystem::GuestJoined(int32 Slot, FName PlayerId, const FStrin
     {
         ComputeMapHash(DocumentJson, LocalMapHash);
     }
-    if (!StartGuest(PlayerId, LocalMapHash, HostMapHash, Error))
+    if (!StartGuest(PlayerId, RoomPlayers, LocalMapHash, HostMapHash, Error))
     {
         NoteStatus(FString::Printf(TEXT("cannot start guest: %s"), *Error));
         return;
@@ -904,6 +930,11 @@ void UAkUGCRpgNetSubsystem::BroadcastLobbyState()
         }
         PC->ClientRpgLobbyState(LobbyJson);
     }
+    if (LobbyProbeRequested())
+    {
+        // One line per broadcast, so the acceptance run sees the room exactly as it was sent.
+        LobbyProbeLogSnapshot(TEXT("host"));
+    }
 }
 
 FString UAkUGCRpgNetSubsystem::DescribeLobby() const
@@ -983,6 +1014,9 @@ bool UAkUGCRpgNetSubsystem::OpenLobby(FString& Error, int32 RequestedSeats)
     {
         return false;
     }
+    // A lobby is not a simulation. The host's world stops the moment a room exists, because every tick it kept for
+    // itself during the lobby is a state no guest can ever reproduce - that is exactly a frame-0 desync.
+    RpgSubsystem->SetExternalClock(true);
 
     // The map list is what this machine actually has installed. A package manifest does not carry a seat count,
     // so each package's document is read to know how many seats choosing it must open.
@@ -1144,6 +1178,14 @@ bool UAkUGCRpgNetSubsystem::HostLobbyIntent(const FString& Op, const FString& Ar
         return false;
     }
     BroadcastLobbyState();
+    if (Lobby.IsClosed())
+    {
+        // The room died before frame 0 (host left): the world it had frozen goes back to this machine.
+        if (auto* RpgSubsystem = Rpg())
+        {
+            RpgSubsystem->SetExternalClock(false);
+        }
+    }
     OutMessage = DescribeLobby();
     return true;
 }
@@ -1167,6 +1209,23 @@ bool UAkUGCRpgNetSubsystem::StartMatchFromLobby(FString& OutMessage)
     {
         OutMessage = FString::Printf(TEXT("start refused: %s"), *Error);
         return false;
+    }
+    // Frame 0 has to be the document as authored. The host may have been simulating for a while before anybody
+    // opened a room, and every one of those ticks is a state the guest can never reproduce - which is a desync
+    // that looks like a network bug. Re-load and re-start, so both machines begin from the same tick 0.
+    FString DocumentJson;
+    FString DocumentError;
+    const bool bHaveDocument = FAkUGCRpgDocumentCodec::ToJson(RpgSubsystem->GetDocument(), DocumentJson,
+        &DocumentError);
+    if (!bHaveDocument)
+    {
+        UE_LOG(LogTemp, Warning, TEXT("[AkUGCRpgLobby] guests get no map document: %s"), *DocumentError);
+    }
+    else if (!(RpgSubsystem->LoadProjectJson(DocumentJson, DocumentError)
+        && RpgSubsystem->StartProject(DocumentError)))
+    {
+        UE_LOG(LogTemp, Warning, TEXT("[AkUGCRpgLobby] could not re-baseline the map before frame 0: %s"),
+            *DocumentError);
     }
     if (!Relay.Configure(Launch.Players, AkUGCRpgNetRecipe::FrameMilliseconds, AkUGCRpgNetRecipe::PeerTimeoutSeconds,
         AkUGCRpgNetRecipe::MaxTimeoutsBeforeDrop, &Error))
@@ -1200,14 +1259,6 @@ bool UAkUGCRpgNetSubsystem::StartMatchFromLobby(FString& OutMessage)
 
     // Guests that were already waiting in the lobby take their relay seats in lobby order, then receive the map
     // plus the hash everyone must produce: the same handshake a plain -RpgNet=join performs.
-    FString DocumentJson;
-    FString DocumentError;
-    const bool bHaveDocument = FAkUGCRpgDocumentCodec::ToJson(RpgSubsystem->GetDocument(), DocumentJson,
-        &DocumentError);
-    if (!bHaveDocument)
-    {
-        UE_LOG(LogTemp, Warning, TEXT("[AkUGCRpgLobby] guests get no map document: %s"), *DocumentError);
-    }
     for (const FName& Player : Launch.Players)
     {
         AAkUGCRpgPlayerController* PC = nullptr;
@@ -1234,7 +1285,15 @@ bool UAkUGCRpgNetSubsystem::StartMatchFromLobby(FString& OutMessage)
         }
         if (bHaveDocument)
         {
-            PC->ClientRpgJoined(GuestSlot.Slot, GuestSlot.Player.ToString(), DocumentJson, MapHash);
+            // The seat order is part of the handshake: the guest applies frame commands by slot, so it has to know
+            // the same list the host configured the relay with.
+            TArray<FString> RoomPlayers;
+            RoomPlayers.Reserve(Launch.Players.Num());
+            for (const FName& RoomPlayer : Launch.Players)
+            {
+                RoomPlayers.Add(RoomPlayer.ToString());
+            }
+            PC->ClientRpgJoined(GuestSlot.Slot, GuestSlot.Player.ToString(), RoomPlayers, DocumentJson, MapHash);
         }
     }
     NoteStatus(FString::Printf(TEXT("hosting '%s' as '%s' for %d slots"), *Lobby.GetMapTitle(),
@@ -1256,6 +1315,12 @@ void UAkUGCRpgNetSubsystem::GuestLobbyState(const FString& Json)
     GuestLobby = MoveTemp(Restored);
     LobbyJson = Json;
     UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobby] %s"), *DescribeLobby());
+    if (LobbyProbeRequested())
+    {
+        // Logged here rather than from the tick: two snapshots can arrive inside one frame, and the acceptance run
+        // needs every state the guest actually received, not just the one that happened to survive to the next tick.
+        LobbyProbeLogSnapshot(TEXT("guest"));
+    }
 }
 
 FName UAkUGCRpgNetSubsystem::LobbyNameFor(AAkUGCRpgPlayerController* PC) const
@@ -1343,18 +1408,10 @@ void UAkUGCRpgNetSubsystem::LobbyProbeTick(float DeltaTime)
             UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=host open ok=%d seats=%d maps=%d%s%s"),
                 bOpened ? 1 : 0, Lobby.GetSeatCount(), Lobby.GetMapChoices().Num(),
                 bOpened ? TEXT("") : TEXT(" error="), bOpened ? TEXT("") : *OpenError);
-            LobbyProbeLogSnapshot(TEXT("host"));
-            // Remember what was just printed, so the tick below does not print the very same snapshot twice.
-            LobbyProbeHostSig = Lobby.Signature();
         }
         if (Lobby.IsOpen())
         {
-            const FString Sig = Lobby.Signature();
-            if (Sig != LobbyProbeHostSig)
-            {
-                LobbyProbeHostSig = Sig;
-                LobbyProbeLogSnapshot(TEXT("host"));
-            }
+            // Snapshots are logged where they are broadcast; the tick only decides when the match may start.
             // Start only once the lobby itself says it may: that is the guest's ready flag arriving over the wire,
             // not a local assumption. bForce is what the UE entry uses, so the rule under test is CanStart's.
             FString Refusal;
@@ -1373,7 +1430,6 @@ void UAkUGCRpgNetSubsystem::LobbyProbeTick(float DeltaTime)
                 }
                 UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=host start started=%d players=%d"),
                     Lobby.IsStarted() ? 1 : 0, Lobby.GetPlayerCount());
-                LobbyProbeHostSig.Reset();
             }
             if (!bLobbyProbeStarted && !bLobbyProbeWarned && LobbyProbeElapsed >= 20.0)
             {
@@ -1395,12 +1451,6 @@ void UAkUGCRpgNetSubsystem::LobbyProbeTick(float DeltaTime)
     // Guest: everything it knows arrives in snapshots, so its probe is a reader plus one legal intent.
     if (GuestLobby.IsOpen() || GuestLobby.IsClosed())
     {
-        const FString Sig = GuestLobby.Signature();
-        if (Sig != LobbyProbeGuestSig)
-        {
-            LobbyProbeGuestSig = Sig;
-            LobbyProbeLogSnapshot(TEXT("guest"));
-        }
         // Ready up through the same path a click takes: intent to the host, answer as a new snapshot.
         FAkUGCRpgLobbyView SelfView;
         FString ViewError;

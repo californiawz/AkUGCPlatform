@@ -92,6 +92,7 @@ void AAkUGCRpgPlayerController::ShowLobbyPanel(bool bShow)
     if (!IsLocalController()) { return; }
     UWorld* World = GetWorld();
     UGameViewportClient* Viewport = World ? World->GetGameViewport() : nullptr;
+    auto* Net = World ? World->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr;
     if (!Viewport)
     {
         // A dedicated server, a headless test run or a closed viewport: no panel exists to show, and saying so
@@ -121,6 +122,12 @@ void AAkUGCRpgPlayerController::ShowLobbyPanel(bool bShow)
         Mode.SetWidgetToFocus(LobbyWidget);
         Mode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
         SetInputMode(Mode);
+        if (UAkUGCRpgNetSubsystem::LobbyProbeRequested())
+        {
+            // Panel visibility is its own evidence: no snapshot follows the click that closes it.
+            UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=%s panel=1"),
+                Net && Net->IsHosting() ? TEXT("host") : TEXT("guest"));
+        }
         return;
     }
     if (LobbyWidget.IsValid())
@@ -131,6 +138,11 @@ void AAkUGCRpgPlayerController::ShowLobbyPanel(bool bShow)
     LobbyPanel.Reset();
     bShowMouseCursor = false;
     SetInputMode(FInputModeGameOnly());
+    if (UAkUGCRpgNetSubsystem::LobbyProbeRequested())
+    {
+        UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=%s panel=0"),
+            Net && Net->IsHosting() ? TEXT("host") : TEXT("guest"));
+    }
 }
 
 void AAkUGCRpgPlayerController::RpgLobbyUI(const FString& Args)
@@ -182,7 +194,7 @@ void AAkUGCRpgPlayerController::RpgNet(const FString& Mode)
     else if (Mode.Equals(TEXT("join"), ESearchCase::IgnoreCase))
     {
         // A local join has no host to ask, so there is nothing to verify the map against: both hashes are empty.
-        const bool bJoined = Net->StartGuest(Net->GetLocalPlayerSlot(), FString(), FString(), Error);
+        const bool bJoined = Net->StartGuest(Net->GetLocalPlayerSlot(), TArray<FName>(), FString(), FString(), Error);
         UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] join: %s"), bJoined ? TEXT("ok") : *Error);
     }
     else
@@ -252,11 +264,17 @@ void AAkUGCRpgPlayerController::ServerRpgHash_Implementation(int32 Frame, const 
 }
 
 void AAkUGCRpgPlayerController::ClientRpgJoined_Implementation(int32 Slot, const FString& PlayerId,
-    const FString& DocumentJson, const FString& MapHash)
+    const TArray<FString>& RoomPlayers, const FString& DocumentJson, const FString& MapHash)
 {
     if (auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr)
     {
-        Net->GuestJoined(Slot, FName(*PlayerId), DocumentJson, MapHash);
+        TArray<FName> Players;
+        Players.Reserve(RoomPlayers.Num());
+        for (const FString& RoomPlayer : RoomPlayers)
+        {
+            Players.Add(FName(*RoomPlayer));
+        }
+        Net->GuestJoined(Slot, FName(*PlayerId), Players, DocumentJson, MapHash);
     }
 }
 
