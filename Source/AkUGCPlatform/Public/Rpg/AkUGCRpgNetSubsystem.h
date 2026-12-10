@@ -263,8 +263,13 @@ private:
     int32 RejoinChunkIndex = INDEX_NONE;
     /** Guest: which rejoin chunks this machine actually holds, so it can report a SACK instead of a bare index. */
     TArray<bool> RejoinReceived;
-    /** Host: the one deliberate chunk loss (-RpgRejoinDropChunk) is spent. */
-    bool bRejoinDropSpent = false;
+    /** Host: how many more times the configured chunk is thrown away (-RpgRejoinDropCount). */
+    int32 RejoinDropRemaining = 0;
+    int32 RejoinDropChunk = INDEX_NONE;
+    int32 RejoinDropSpent = 0;
+    /** Probe: how many times it has retried a failed rejoin, and the failure count it last reacted to. */
+    int32 ProbeRejoinAttempts = 0;
+    int32 LastProbeRejoinFailures = 0;
     /** Guest: chunks that arrived out of order and are waiting for the hole in front of them. */
     TMap<int32, TArray<FString>> PendingRejoinFrameChunks;
     /** Guest: the first chunk that has not been applied yet; the rejoin is only done when it passes the last. */

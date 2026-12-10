@@ -1849,17 +1849,36 @@ void UAkUGCRpgNetSubsystem::PumpRejoinChunks()
         }
         return static_cast<int32>(INDEX_NONE);
     }();
+    static const int32 DropCount = []
+    {
+        FString Value;
+        if (FParse::Value(FCommandLine::Get(), TEXT("RpgRejoinDropCount="), Value))
+        {
+            return FMath::Max(1, FCString::Atoi(*Value));
+        }
+        return 1;
+    }();
+    if (RejoinDropChunk != DropChunk)
+    {
+        RejoinDropChunk = DropChunk;
+        RejoinDropRemaining = DropChunk == INDEX_NONE ? 0 : DropCount;
+        RejoinDropSpent = 0;
+    }
     for (const int32 Index : Due)
     {
         if (!RejoinChunks.IsValidIndex(Index))
         {
             continue;
         }
-        if (Index == DropChunk && !bRejoinDropSpent)
+        if (Index == RejoinDropChunk && RejoinDropRemaining > 0)
         {
-            bRejoinDropSpent = true;
-            UE_LOG(LogTemp, Warning, TEXT("[AkUGCRpgNet] REJOIN dropped chunk %d/%d on purpose"), Index + 1,
-                RejoinChunks.Num());
+            // Deliberate repeated loss: with enough drops the sender hits its resend limit and the flow fails,
+            // which is the behaviour this switch exists to exercise.
+            --RejoinDropRemaining;
+            ++RejoinDropSpent;
+            UE_LOG(LogTemp, Warning,
+                TEXT("[AkUGCRpgNet] REJOIN dropped chunk %d/%d on purpose (%d left)"), Index + 1,
+                RejoinChunks.Num(), RejoinDropRemaining);
             continue;
         }
         TArray<FString> FrameJsons;
@@ -2051,6 +2070,17 @@ void UAkUGCRpgNetSubsystem::LobbyProbeTick(float DeltaTime)
         bLobbyProbeBadTicketSent = true;
         PC->ServerRpgRejoin(GetLocalLobbyName().ToString(), TEXT("00000000-0000-bad"));
         UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=guest rejoin attempted with a forged ticket"));
+        return;
+    }
+    // Retry after a failure: a player who reads "rejoin failed" presses R again, and the probe does too. Bounded so
+    // a genuinely broken flow cannot turn the acceptance run into an endless loop.
+    if (PC && Link.NeedsRejoin() && Link.GetRejoinFailures() > LastProbeRejoinFailures && ProbeRejoinAttempts < 4)
+    {
+        LastProbeRejoinFailures = Link.GetRejoinFailures();
+        ++ProbeRejoinAttempts;
+        PC->RequestRejoin();
+        UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=guest rejoin retried after %d failure(s)"),
+            Link.GetRejoinFailures());
         return;
     }
     if (PC && Link.NeedsRejoin() && !bLobbyProbeRejoinSent)

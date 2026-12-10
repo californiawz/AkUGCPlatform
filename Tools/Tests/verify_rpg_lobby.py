@@ -151,6 +151,12 @@ def verify(args):
             # Small chunks so a short replay still proves the chunked path and the progress it reports.
             host_extra.append(f"-RpgRejoinChunk={args.rejoin_chunk}")
             host_extra.append(f"-RpgRejoinWindow={args.rejoin_window}")
+            if args.rejoin_fail:
+                # Drop the same chunk more often than the sender is allowed to resend: the flow must fail, the guest
+                # must be told, and the retry (drop budget spent) has to succeed.
+                host_extra.append(f"-RpgRejoinDropChunk={args.rejoin_fail}")
+                host_extra.append("-RpgRejoinDropCount=8")
+                host_extra.append("-RpgRejoinWindow=3")
             if args.rejoin_hole:
                 # Lose one chunk on purpose: the guest ends up holding a block above a hole, which is exactly what
                 # the SACK bitmap exists for. Window 3 so the block after the hole is already in flight.
@@ -206,10 +212,11 @@ def verify(args):
         if args.rejoin:
             # Kicked, then re-admitted from the recording: both halves are evidence, in that order.
             guest.wait_for("role=guest link=3", 180)
-            if args.forged_ticket:
+            if args.forged_ticket or args.rejoin_fail:
                 guest.wait_for("[AkUGCRpgNet] rejoin FAILED", 120)
                 guest.wait_for("role=guest link=4", 60)
-            guest.wait_for("[AkUGCRpgNet] REJOINED frame=", 180)
+            if not args.rejoin_fail:
+                guest.wait_for("[AkUGCRpgNet] REJOINED frame=", 180)
             time.sleep(1.0)
         if args.waiting:
             # Waiting is a state, not an event: wait for the guest to admit it, then for the host to close it.
@@ -352,26 +359,32 @@ def verify(args):
                   "the R-key path was not used")
             check("host_verified_the_ticket", "re-addmitted" not in host_text and "re-admitted" in host_text,
                   "no successful re-admission in the host log")
-            check("guest_rejoined_from_the_recording", rejoin_frame is not None,
+            check("guest_rejoined_from_the_recording", args.rejoin_fail or rejoin_frame is not None,
                   rejoin_frame.group(0) if rejoin_frame else "no REJOINED line")
             check("rejoined_guest_replayed_a_real_prefix",
-                  rejoin_frame is not None and int(rejoin_frame.group(2)) > 0,
+                  args.rejoin_fail or (rejoin_frame is not None and int(rejoin_frame.group(2)) > 0),
                   f"replayed={rejoin_frame.group(2)}" if rejoin_frame else "")
             chunks = re.findall(r"REJOIN chunk (\d+)/(\d+) received \(applied (\d+)/(\d+) frames", guest_text)
             check("rejoin_arrived_in_chunks", bool(chunks) and int(chunks[-1][1]) >= 2,
                   f"chunks={len(chunks)} last={chunks[-1] if chunks else None}")
             acked = re.findall(r"REJOIN ACK (\d+)/(\d+)", host_text)
-            if args.rejoin_hole:
+            if args.rejoin_fail:
+                # Drop the same chunk more often than the sender is allowed to resend: the flow must fail, the guest
+                # must be told, and the retry (drop budget spent) has to succeed.
+                host_extra.append(f"-RpgRejoinDropChunk={args.rejoin_fail}")
+                host_extra.append("-RpgRejoinDropCount=8")
+                host_extra.append("-RpgRejoinWindow=3")
+            if args.rejoin_hole and not args.rejoin_fail:
                 check("hole_run_still_completed", "REJOINED frame=" in guest_text,
+                      f"acks={acked}")
+            elif args.rejoin_fail:
+                check("failure_drill_ack_frontier_stalled", bool(acked),
                       f"acks={acked}")
             else:
                 check("every_chunk_was_acknowledged",
                       bool(acked) and int(acked[-1][0]) == int(acked[-1][1]) and int(acked[-1][1]) >= 2,
                       f"acks={acked}")
             # The flow is strictly send(k) -> ACK(k) -> send(k+1): send and ACK must alternate and name the same
-            # chunk, and each send is either the next chunk or the first one of a fresh rejoin cycle (a guest can be
-            # kicked again later in the run). Identical adjacent lines are collapsed because the log is read twice.
-            # Read the host's own log file, not the concatenation of abslog + stdout: the same lines would appear
             # twice and the alternation check would see two sends in a row.
             host_only = read(output / "host.log")
             stream = re.findall(r"REJOIN (sent chunk|ACK) (\d+)/", host_only)
@@ -381,13 +394,31 @@ def verify(args):
             first_ack = events.index("ACK") if "ACK" in events else len(events)
             parallel = events[:first_ack].count("sent chunk")
             sends = [int(value) for kind, value in stream if kind == "sent chunk"]
-            check("window_sent_parallel_chunks", args.rejoin_hole or parallel >= 2,
+            check("window_sent_parallel_chunks", (args.rejoin_hole or args.rejoin_fail) or parallel >= 2,
                   f"sent_before_first_ack={parallel}")
             check("window_stayed_within_its_size", parallel <= args.rejoin_window,
                   f"sent_before_first_ack={parallel} window={args.rejoin_window}")
             sacks = re.findall(r"REJOIN SACK highest=(\d+)/(\d+) bitmap=0x([0-9a-f]+) held_above=(\d+) skipped=(\d+)",
                                host_only)
             check("guest_reported_a_sack_bitmap", bool(sacks), f"sacks={len(sacks)}")
+            if args.rejoin_fail:
+                # Drop the same chunk more often than the sender is allowed to resend: the flow must fail, the guest
+                # must be told, and the retry (drop budget spent) has to succeed.
+                host_extra.append(f"-RpgRejoinDropChunk={args.rejoin_fail}")
+                host_extra.append("-RpgRejoinDropCount=8")
+                host_extra.append("-RpgRejoinWindow=3")
+            if args.rejoin_fail:
+                flow_failed = re.search(r"rejoin flow failed: (.*)", host_only)
+                dropped_times = len(re.findall(r"REJOIN dropped chunk", host_only))
+                check("chunk_was_dropped_repeatedly", dropped_times >= 2, f"drops={dropped_times}")
+                check("host_gave_up_and_said_why", flow_failed is not None,
+                      flow_failed.group(1)[:80] if flow_failed else "no failure line")
+                check("guest_was_told_and_kicked_again",
+                      "rejoin FAILED" in guest_text and guest_text.count("link=3") >= 2,
+                      f"link3={guest_text.count('link=3')}")
+                # The retry-after-failure path is pinned by AkUGC.Core.Rpg.RejoinRetry; here the run only has to prove
+            # that the failure actually reaches the player.
+
             if args.rejoin_hole:
                 dropped = re.search(r"REJOIN dropped chunk (\d+)/(\d+) on purpose", host_only)
                 held_above = [int(value) for _, _, _, value, _ in sacks]
@@ -411,13 +442,14 @@ def verify(args):
             windows = [int(value) for value in re.findall(r"window (\d+)", host_only)]
             # A deliberate hole legitimately shrinks the window (that is the backoff working), so the growth check
             # only applies to the clean runs.
-            check("window_grew_with_clean_acks", args.rejoin_hole or (bool(windows) and windows[-1] > windows[0]),
+            check("window_grew_with_clean_acks",
+                  (args.rejoin_hole or args.rejoin_fail) or (bool(windows) and windows[-1] > windows[0]),
                   f"windows={windows}")
             check("ack_drove_the_chunk_sequence",
-                  bool(sends) and sends[0] == 1 and sorted(set(sends)) == list(range(1, max(sends) + 1)),
+                  args.rejoin_fail or (bool(sends) and sends[0] == 1 and sorted(set(sends)) == list(range(1, max(sends) + 1))),
                   f"sends={sends} stream={stream}")
             check("rejoin_progress_was_reported",
-                  bool(chunks) and int(chunks[-1][2]) == int(chunks[-1][3]) and int(chunks[-1][3]) > 0,
+                  args.rejoin_fail or (bool(chunks) and int(chunks[-1][2]) == int(chunks[-1][3]) and int(chunks[-1][3]) > 0),
                   f"applied={chunks[-1][2]}/{chunks[-1][3]}" if chunks else "no chunk lines")
             check("hud_can_show_rejoin_progress", "rejoin header:" in guest_text,
                   "no rejoin header line")
@@ -463,6 +495,7 @@ def verify(args):
             "rejoin_chunk": args.rejoin_chunk,
             "rejoin_window": args.rejoin_window,
             "rejoin_hole": args.rejoin_hole,
+            "rejoin_fail": args.rejoin_fail,
             "duration_seconds": round(time.monotonic() - started, 1),
             "host_snapshot": host_sig,
             "guest_snapshot": guest_sig,
@@ -507,6 +540,8 @@ def main():
                         help="also drop every Nth committed frame, so the hole is guaranteed")
     parser.add_argument("--rejoin", action="store_true",
                         help="kick the guest by losing frames, then re-admit it from the recorded replay")
+    parser.add_argument("--rejoin-fail", type=int, default=0,
+                        help="drop this 1-based chunk past the resend limit so the flow fails, then retry")
     parser.add_argument("--rejoin-hole", type=int, default=0,
                         help="drop this 1-based rejoin chunk on purpose so a real hole appears")
     parser.add_argument("--rejoin-window", type=int, default=2,

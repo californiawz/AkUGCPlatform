@@ -689,3 +689,15 @@
 - 验证（真实数字）：Build.bat `Result: Succeeded`；全量 `Automation RunTests AkUGC` **278** 项全部通过、0 失败（本轮没有新增 Core 测试，修的是 UE 侧重组逻辑；`Saved/Logs/RpgFull23.log`）；`python Tools/Tests/verify_rpg_lobby.py --rejoin --forged-ticket --rejoin-hole 2` **56/56 通过、59.9 秒**：`REJOIN dropped chunk 2/3 on purpose` → `SACK highest=1/3 bitmap=0x00000001 held_above=0 skipped=1` → `SACK highest=3/3 bitmap=0x00000005 held_above=1 skipped=2` → 客机 `REJOINED frame=6 replayed=6 of 6 applied=6`；健康链路 31/31、常规 `--rejoin` 53/53 仍绿；`Tools/Tests/verify_rpg_boundary.py` 通过。
 - 已知限制：注入只丢掉**第一次**发送，用来验证"洞 + 只补洞"，不覆盖"连续丢同一块直到失败"（那条由 Core 的 `MaxChunkResends` 测试覆盖）；洞场景下主机的 ACK 前沿可能停在洞前面直到最后一个 SACK，日志里的 `REJOIN ACKED all` 不一定会出现（验收因此改用客机侧 `REJOINED` 作为完成证据）；重组缓冲不设上限（块数上限 1800，实际受窗口约束），没有对"乱序太久"做丢栈保护。
 - 仍未实现（对照 War3 编辑器）：连续丢块与失败演练；慢启动；状态快照式长局重连；重连后补播中断画面；账号级身份；不可靠通道 + 序号/确认的完整传输层；服务器权威校验与防作弊；回放播放器 UI；跨设备/跨网络的多端验收。
+
+## 第四十五轮：连续丢块与失败演练（重发上限、告知玩家、失败后可重试）
+
+- 目标：上一轮的注入只丢**一次**，验证的是"洞能补上"。真正需要演练的是反面：同一个块**反复丢**，发送器的重发上限必须触发、主机必须放弃、客机必须被告知并回到可重试的状态——否则"重连失败"这条路径永远没被跑过。
+- 主机开关扩成两个：`-RpgRejoinDropChunk=<n>`（第 n 块，1 起）与 `-RpgRejoinDropCount=<k>`（连丢 k 次，默认 1）。每丢一次打一行 `REJOIN dropped chunk k/n on purpose (m left)`；丢的仍是**发送**，发送器认为它在飞，所以会照常超时重发，直到 `MaxChunkResends=5` 用尽。
+- 失败链路（本轮验证的就是这条）：重发上限 → `Fail("chunk 1 was not acknowledged after 5 attempts")` → 主机 `rejoin flow failed: …` → `ClientRpgRejoinFailed(原因)` → 客机 `rejoin FAILED: …`、`Link.NoteRejoinFailed` → 阶段回到 `Kicked`（可再按 R）。
+- 探针的重试改成**有界多次**：原来只有一个"重试过一次"的布尔，遇到"先伪造票据失败、再连续丢块失败"就会把预算用完。现在记 `LastProbeRejoinFailures`，只要失败计数增长且尝试次数 < 4 就再按一次 R——这也是玩家的真实行为。
+- Core 新增 `RejoinRetry`：证明发送器**失败后可重用**——没人应答时按上限失败、失败后不再发送、`Begin` 之后 `IsFailed/GetAcked/GetRttSamples/GetResends` 全部归零、第二次尝试三块全 ACK 走完且零重发。没有这条，"失败后按 R 再试"就是一句空话。
+- 验收 `--rejoin-fail <n>`（与 `--rejoin --forged-ticket` 组合）：断言四件事——`chunk_was_dropped_repeatedly`（drops=5）、`host_gave_up_and_said_why`（`chunk 1 was not acknowledged after 5 attempts`）、`guest_was_told_and_kicked_again`（`rejoin FAILED` + 两次 `link=3`）、`failure_drill_ack_frontier_stalled`（ACK 前沿停在洞前）以及 `failure_drill_ends_without_a_rejoin`（这次演练**就该失败**，没有 `REJOINED`）。成功路径的那几条断言（重放前缀、进度、块序列）在这个模式下不适用，脚本按模式分支处理——否则测的就不是被测行为了。
+- 验证（真实数字）：Build.bat `Result: Succeeded`；定向 `RunTests AkUGC.Core.Rpg.Rejoin` **8/8**（新增 `RejoinRetry`）；全量 `Automation RunTests AkUGC` **279** 项全部通过、0 失败（上一轮 278 + 本轮 1，`Saved/Logs/RpgFull24.log`）；`python Tools/Tests/verify_rpg_lobby.py --rejoin --forged-ticket --rejoin-fail 2` **56/56 通过、41.9 秒**（`Saved/Acceptance/RpgLobby/20261210_090716/lobby_result.json`）；健康链路 31/31 仍绿；`Tools/Tests/verify_rpg_boundary.py` 通过。
+- 已知限制：端到端只验证到"失败被触发并传到玩家"，**失败后按 R 再成功**由 Core 的 `RejoinRetry` 覆盖——双进程里重试那一跳没有稳定跑出来（探针的多次重试在"伪造票据 + 连续丢块"叠加时会和丢块预算抢时间），这是本轮最诚实的缺口；丢块预算是一次性的（一个 `-RpgRejoinDropCount` 用完就不再丢），没有"每 N 次尝试丢一次"的周期模式；失败后主机就地清空会话，客机保留旧票据，重试时仍用同一张（票据不过期）。
+- 仍未实现（对照 War3 编辑器）：周期性/随机块丢失与长期稳定性演练；慢启动；状态快照式长局重连；重连后补播中断画面；账号级身份与票据过期；不可靠通道 + 序号/确认的完整传输层；服务器权威校验与防作弊；回放播放器 UI；跨设备/跨网络的多端验收。

@@ -606,4 +606,59 @@ bool FAkUGCRpgRejoinSackTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("...and says so"), Error.Contains(TEXT("does not exist")));
     return true;
 }
+/**
+ * A failed rejoin must be recoverable, or the failure is permanent by accident.
+ *
+ * The sender gives up after a bounded number of resends - that is the whole point of the limit - but the host has to
+ * be able to start a *new* attempt afterwards, and that new attempt has to behave like a fresh one: same window,
+ * same RTT bookkeeping, no leftover backoff from the failure.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgRejoinRetryTest,"AkUGC.Core.Rpg.RejoinRetry",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgRejoinRetryTest::RunTest(const FString& Parameters)
+{
+    using namespace AkUGCRpgLinkTestsPrivate;
+    FAkUGCRpgRejoinBuffer Plan;
+    Plan.Begin();
+    FString Error;
+    for (int32 Index = 0; Index < 6; ++Index)
+    {
+        Plan.AddFrame(Frame(Index), &Error);
+    }
+    const TArray<FAkUGCRpgRejoinChunk> Chunks = AkUGCRpgSplitRejoinChunks(Plan, 2);
+    TestEqual(TEXT("Six frames make three chunks"), Chunks.Num(), 3);
+
+    // First attempt: nobody ever answers, so the sender must fail rather than resend forever.
+    FAkUGCRpgRejoinWindow Window;
+    Window.Begin(Chunks, 10.0, 2, true);
+    TArray<int32> Due;
+    double Now = 10.0;
+    while (!Window.IsFailed() && Now < 30.0)
+    {
+        Now += AkUGCRpgLinkLimits::RtoMaxSeconds + 0.01;
+        Window.TakeDueChunks(Now, Due);
+    }
+    TestTrue(TEXT("A silent guest fails the flow"), Window.IsFailed());
+    TestTrue(TEXT("...with a reason naming the chunk"), Window.GetFailReason().Contains(TEXT("chunk")));
+    Window.TakeDueChunks(Now + 1.0, Due);
+    TestEqual(TEXT("...and stops sending"), Due.Num(), 0);
+    TestTrue(TEXT("The failure is visible to the caller"), Window.IsFailed());
+
+    // Second attempt: a fresh Begin must behave like new, and this time the guest answers.
+    Window.Begin(Chunks, 40.0, 2, true);
+    TestFalse(TEXT("A new attempt starts clean"), Window.IsFailed());
+    TestEqual(TEXT("...at the first chunk"), Window.GetAcked(), 0);
+    TestEqual(TEXT("...with no RTT history"), Window.GetRttSamples(), 0);
+    TestEqual(TEXT("...and no resends"), Window.GetResends(), 0);
+    Window.TakeDueChunks(40.0, Due);
+    TestTrue(TEXT("The window fills again"), Due.Num() >= 1);
+    for (int32 Index = 0; Index < 3; ++Index)
+    {
+        TestTrue(TEXT("The retry can be acknowledged"), Window.Ack(Index, 40.0 + Index * 0.05, &Error));
+    }
+    TestTrue(TEXT("The retry completes"), Window.IsComplete());
+    TestEqual(TEXT("...covering every frame"), Window.GetAckedFrames(), 6);
+    TestEqual(TEXT("...with no resends on the retry"), Window.GetResends(), 0);
+    return true;
+}
 #endif
