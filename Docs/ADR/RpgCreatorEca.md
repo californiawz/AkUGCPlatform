@@ -750,3 +750,16 @@
 - **降级路径的端到端证据只抓到过一次，没有稳定复现**（必须写清）：`Saved/Acceptance/RpgLobby/20261210_102246/` 里出现过完整链路——`rejoin retried (attempt 6)` → `role=guest spectating after 6 failed rejoin attempt(s)` → `role=guest link=5 reason=观战中：重连未成功，仍接收画面` → 主机 `'guest' is now spectating (1 spectator(s))`。但把它做成可重复的 `--spectate` 模式时反复超时：探针的降级条件依赖重试看门狗跑满 6 次，而重试之间只要有帧流回来，`NeedsRejoin()` 就变假、看门狗停下。本轮的观战断言因此只在 `--spectate` 模式里生效（不参与常规演练的判定），并且我**没有**把它计入"已验证"的数字里。
 - 已知限制（延续）：降级后没有任何方式回到玩家位（只能重新加入，而重新加入需要新的连接）；观众的帧流依赖 `ClientRpgFrame` 是 Reliable RPC，`PeerDropped` 之后主机是否还会向该连接广播帧没有做长期验证；HUD 只有文字横幅，没有观战信息面板（跟随哪一队、谁在打）；`SetSpectator` 不落盘，进程重启即丢；探针的 `SpectateOnly` 是测试开关，玩家侧**没有**"转为观战"的按钮。
 - 仍未实现（对照 War3 编辑器）：观战视角与队伍筛选；状态快照式长局重连；重连后补播中断画面；账号级身份与票据过期；不可靠通道 + 序号/确认的完整传输层；服务器权威校验与防作弊；回放播放器 UI；跨设备/跨网络的多端验收。
+
+## 第四十九轮：降级观战做成稳定可复现（房间运行满 N 帧后主动降级）
+
+- 目标：第四十八轮的降级代码是对的，但端到端只抓到过一次——原因是降级条件挂在"重试看门狗跑满 6 次"上，而重试之间只要有一帧流回来 `NeedsRejoin()` 就变假，看门狗自己就停了。本轮把降级变成**确定性的主动动作**：房间真正跑起来、应用满 N 帧之后，探针主动交出座位。
+- 改动（很小，但决定了可测性）：
+  - 探针新增 `-RpgLobbyProbeSpectateAt=<n>`（默认 5）：`Role == Guest && Client.GetFrame() >= N` 时立刻 `Link.NoteDegradedToSpectator(...)` + `ServerRpgSpectate()`，不再依赖"重试穷尽"这个必然抖动的条件。
+  - 接线缺口也一并修掉：`--spectate` 模式的 guest 参数里**根本没有** `-RpgLobbyProbeSpectateOnly=1`（前面的脚本编辑落到了错误的锚点上），所以上一轮的 `--spectate` 跑的是普通健康路径——这就是"反复超时"的真实原因，不是探针逻辑的问题。
+  - 现在 `--spectate` 的 guest 参数是 `-RpgLobbyProbeSpectateOnly=1 -RpgLobbyProbeSpectateAt=<n>`，**不注入任何丢帧/丢块**：这是一条纯粹验证降级与观战数据流的场景。
+- 验收（`--spectate`）：断言四件事——`guest_degraded_to_spectating`（`link=5` 出现）、`host_marked_the_seat_as_spectator`（主机日志 `'guest' is now spectating`）、`spectator_kept_receiving_frames`（降级后客机仍在打印 `frame N`）、`spectator_does_not_hold_the_match`（观战者不会报 `REJOINED`）。
+- 验证（真实数字）：Build.bat `Result: Succeeded`；全量 `Automation RunTests AkUGC` **281** 项全部通过、0 失败（本轮没有新增 Core 测试，改的是探针条件与脚本接线；`Saved/Logs/RpgFull28.log`）；`python Tools/Tests/verify_rpg_lobby.py --spectate` **连续 4 次全绿**：35/35、44.2 秒 → 35/35、45.8 秒 → 35/35、35.1 秒 → 35/35、35.5 秒（最终一次 `Saved/Acceptance/RpgLobby/20261210_104730/lobby_result.json`）；健康链路 31/31；`Tools/Tests/verify_rpg_boundary.py` 通过。
+- 这轮真正学到的：**"不稳定"往往不是被测逻辑的问题，而是测试的触发条件挂在了另一个会抖动的状态上**。把降级从"重试穷尽"改成"跑满 N 帧"，一行参数就把它变成确定性事件；而 `--spectate` 之前根本没用上探针开关，是脚本编辑锚点错了——两者叠加看起来像"实现不稳定"。
+- 已知限制：`--spectate` 是**探针驱动的**，玩家侧仍然没有"转为观战"的按钮；降级后的帧流依赖 `ClientRpgFrame` 是 Reliable RPC，长期广播没有压力测试；观战没有视角/队伍筛选；降级状态不落盘。
+- 仍未实现（对照 War3 编辑器）：观战视角与队伍筛选面板；状态快照式长局重连；重连后补播中断画面；账号级身份与票据过期；不可靠通道 + 序号/确认的完整传输层；服务器权威校验与防作弊；回放播放器 UI；跨设备/跨网络的多端验收。

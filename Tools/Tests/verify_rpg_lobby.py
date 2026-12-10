@@ -188,6 +188,10 @@ def verify(args):
         if args.fault:
             fault_args += [f"-RpgNetDrop={args.drop}", f"-RpgNetStall={args.stall}",
                            f"-RpgNetStallAt={args.stall_at}"]
+        if args.spectate:
+            # The degrade path on its own: no loss injection at all, the guest gives up its seat on purpose once the
+            # room has actually been running for a while.
+            fault_args += ["-RpgLobbyProbeSpectateOnly=1", f"-RpgLobbyProbeSpectateAt={args.spectate_at}"]
         guest, handle, guest_args = launch(editor, project, "guest", f"127.0.0.1:{port}", output,
                                            ["-RpgNet=join", "-RpgPlayer=guest", "-RpgLobbyProbe=1", *fault_args])
         processes.append(guest)
@@ -586,6 +590,8 @@ def main():
                         help="also drop every Nth committed frame, so the hole is guaranteed")
     parser.add_argument("--rejoin", action="store_true",
                         help="kick the guest by losing frames, then re-admit it from the recorded replay")
+    parser.add_argument("--spectate-at", type=int, default=5,
+                        help="degrade to spectator once the room has applied this many frames")
     parser.add_argument("--spectate", action="store_true",
                         help="kick the guest and let it degrade straight to spectator")
     parser.add_argument("--rejoin-fail", action="store_true",

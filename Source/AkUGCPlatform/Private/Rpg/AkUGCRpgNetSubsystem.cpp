@@ -2144,7 +2144,16 @@ void UAkUGCRpgNetSubsystem::LobbyProbeTick(float DeltaTime)
     }();
     // The spectate-only probe does not need a kick: it degrades once the room has actually started running, which is
     // the state the degrade path has to survive (frames keep coming, commands stop, the match keeps advancing).
-    const bool bRoomRunning = Role == EAkUGCRpgRoomRole::Guest && Client.GetFrame() > 5;
+    static const int32 SpectateAtFrame = []
+    {
+        FString Value;
+        if (FParse::Value(FCommandLine::Get(), TEXT("RpgLobbyProbeSpectateAt="), Value))
+        {
+            return FMath::Max(1, FCString::Atoi(*Value));
+        }
+        return 5;
+    }();
+    const bool bRoomRunning = Role == EAkUGCRpgRoomRole::Guest && Client.GetFrame() >= SpectateAtFrame;
     if (PC && bSpectateOnly && bRoomRunning && !Link.IsSpectating())
     {
         Link.NoteDegradedToSpectator(TEXT("观战中：重连未成功，仍接收画面"));
