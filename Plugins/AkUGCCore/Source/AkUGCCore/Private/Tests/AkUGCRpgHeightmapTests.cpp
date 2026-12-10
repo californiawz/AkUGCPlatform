@@ -258,7 +258,8 @@ bool FAkUGCRpgHeightmapSimulationTest::RunTest(const FString& Parameters)
     const auto* End = Unit(R, TEXT("hero"));
     if (!TestTrue(TEXT("Hero is still alive"), End != nullptr)) { return false; }
     TestEqual(TEXT("The hero arrives east of the wall"), End->Order, EAkUGCRpgUnitOrder::None);
-    TestTrue(TEXT("The hero stands on the target"), FVector::DistSquared2D(End->Location, FVector(800.0, 0.0, 0.0)) < 400.0);
+    // Bodies no longer overlap: if something already stands on the target, the hero stops one body short of it.
+    TestTrue(TEXT("The hero stands on the target"), FVector::DistSquared2D(End->Location, FVector(800.0, 0.0, 0.0)) < 8100.0);
     TestEqual(TEXT("The hero keeps its feet on the ground"), End->Location.Z, AkUGCRpgGroundHeight(D, FVector2D(End->Location.X, End->Location.Y)));
     return true;
 }

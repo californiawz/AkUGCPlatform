@@ -505,7 +505,24 @@ private:
     void RecordDebugStep(FAkUGCRpgSnapshot& State, FName TriggerId, int32 ActionIndex,
         EAkUGCRpgActionType ActionType, int32 Depth) const;
     bool RequireStarted(FString* Error) const;
+    /** Footprint a unit claims: its body radius, or the document default for a unit without a definition. */
+    double RadiusOf(const FAkUGCRpgUnitState& Unit) const;
+    /**
+     * Nudges `Desired` out of every live neighbour it would overlap.
+     *
+     * Deterministic by construction: neighbours are visited in snapshot order and the correction is a pure function of
+     * the two positions, so every peer computes the same nudge from the same frame.
+     */
+    FVector ResolveSeparation(const FAkUGCRpgSnapshot& State, const FAkUGCRpgUnitState& Unit,
+        const FVector& Desired, double MaxNudge) const;
+    /**
+     * A destination this unit can actually stand on: `Desired` itself when it is free, otherwise the nearest free
+     * point found by a deterministic ring search (fixed directions, fixed radii, so peers agree).
+     */
+    FVector FindFreeDestination(const FAkUGCRpgSnapshot& State, const FAkUGCRpgUnitState& Unit,
+        const FVector& Desired) const;
     /** Awards experience to a living unit and levels it up as often as the banked total allows. Never fails. */
+
     void AwardExperience(FAkUGCRpgSnapshot& State, FName UnitId, double Amount) const;
     bool IsFriendly(const FAkUGCRpgUnitState& Unit) const;
     /** Depth 0 for commands; action-caused events run at Depth + 1. Triggering may be None. */

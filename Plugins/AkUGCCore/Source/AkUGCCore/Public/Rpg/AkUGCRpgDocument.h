@@ -133,6 +133,8 @@ namespace AkUGCRpgLimits
     inline constexpr int32 MaxPathWaypoints = 512;
     /** A unit counts as standing on a waypoint within this 2D distance. */
     inline constexpr double PathArrivalRadius = 30.0;
+    /** How far an idle unit may shift in one step to stop overlapping a neighbour (a shuffle, not a teleport). */
+    inline constexpr double IdleSeparationPerStep = 24.0;
 }
 
 UENUM(BlueprintType)

@@ -392,6 +392,98 @@ double FAkUGCRpgRuntime::AttackBonus(const FAkUGCRpgUnitState& U) const
     return Result;
 }
 
+double FAkUGCRpgRuntime::RadiusOf(const FAkUGCRpgUnitState& Unit) const
+{
+    const auto* Def = Definition(Unit.UnitId);
+    // A body radius is a footprint, not a hitbox: keep it usable even for a degenerate document value.
+    return Def ? FMath::Max(1.0, Def->BodyRadius) : AkUGCRpgLimits::DefaultBodyRadius;
+}
+
+FVector FAkUGCRpgRuntime::ResolveSeparation(const FAkUGCRpgSnapshot& State, const FAkUGCRpgUnitState& Unit,
+    const FVector& Desired, double MaxNudge) const
+{
+    FVector Resolved = Desired;
+    const double MyRadius = RadiusOf(Unit);
+    // Two passes let a unit squeeze between two neighbours instead of being pushed into the second one.
+    for (int32 Pass = 0; Pass < 2; ++Pass)
+    {
+        for (const FAkUGCRpgUnitState& Other : State.Units)
+        {
+            if (Other.Id == Unit.Id || !Other.bAlive) { continue; }
+            const double MinDistance = MyRadius + RadiusOf(Other);
+            FVector Delta(Resolved.X - Other.Location.X, Resolved.Y - Other.Location.Y, 0.0);
+            const double Distance = Delta.Size2D();
+            if (Distance >= MinDistance) { continue; }
+            if (Distance <= KINDA_SMALL_NUMBER)
+            {
+                // Exactly stacked: push along +X, which is the same tie-break on every peer.
+                Resolved = FVector(Other.Location.X + MinDistance, Other.Location.Y, Resolved.Z);
+                continue;
+            }
+            const double Overlap = MinDistance - Distance;
+            const FVector Push = Delta / Distance * Overlap;
+            Resolved = FVector(Resolved.X + Push.X, Resolved.Y + Push.Y, Resolved.Z);
+        }
+    }
+    if (MaxNudge > 0.0)
+    {
+        // Idle units drift out of each other instead of teleporting: a big correction is spread over the steps.
+        FVector Correction(Resolved.X - Desired.X, Resolved.Y - Desired.Y, 0.0);
+        const double Length = Correction.Size2D();
+        if (Length > MaxNudge)
+        {
+            Correction = Correction / Length * MaxNudge;
+            Resolved = FVector(Desired.X + Correction.X, Desired.Y + Correction.Y, Desired.Z);
+        }
+    }
+    return Resolved;
+}
+
+FVector FAkUGCRpgRuntime::FindFreeDestination(const FAkUGCRpgSnapshot& State, const FAkUGCRpgUnitState& Unit,
+    const FVector& Desired) const
+{
+    using namespace AkUGCRpgRuntimePrivate;
+    const double MyRadius = RadiusOf(Unit);
+    const auto IsFree = [this, &State, &Unit, MyRadius](const FVector& Point)
+    {
+        for (const FAkUGCRpgUnitState& Other : State.Units)
+        {
+            if (Other.Id == Unit.Id || !Other.bAlive) { continue; }
+            if (FVector::Dist2D(Point, Other.Location) < MyRadius + RadiusOf(Other) - 0.01) { return false; }
+        }
+        return true;
+    };
+    if (IsFree(Desired)) { return Desired; }
+    // Ring search with a fixed direction order: eight neighbours, four rings, first free point wins. Deterministic on
+    // every peer, and it answers "somebody is standing there" with "stand next to them" instead of "keep pushing".
+    static const double Directions[8][2] = { { 1.0, 0.0 }, { -1.0, 0.0 }, { 0.0, 1.0 }, { 0.0, -1.0 },
+        { 0.7071, 0.7071 }, { -0.7071, 0.7071 }, { 0.7071, -0.7071 }, { -0.7071, -0.7071 } };
+    // Every free slot of the first ring that has any, then the one closest to where this unit is standing: a slot on
+    // the far side of the occupant would make it walk into the body that made the slot necessary in the first place.
+    FVector Best = Desired;
+    double BestDistance = TNumericLimits<double>::Max();
+    bool bFound = false;
+    for (int32 Ring = 1; Ring <= 4 && !bFound; ++Ring)
+    {
+        const double Distance = Ring * (MyRadius + AkUGCRpgLimits::DefaultBodyRadius);
+        for (const auto& Direction : Directions)
+        {
+            const FVector Candidate(Desired.X + Direction[0] * Distance, Desired.Y + Direction[1] * Distance, Desired.Z);
+            if (!ValidLocation(Candidate) || IsBlockedNow(State, Candidate) || !IsFree(Candidate)) { continue; }
+            const double FromUnit = FVector::Dist2D(Candidate, Unit.Location);
+            if (!bFound || FromUnit < BestDistance)
+            {
+                Best = Candidate;
+                BestDistance = FromUnit;
+                bFound = true;
+            }
+        }
+    }
+    // Nowhere free within the search: keep the requested point rather than inventing one outside the world. `Best` is
+    // initialised to `Desired`, so this is the same answer.
+    return Best;
+}
+
 void FAkUGCRpgRuntime::AwardExperience(FAkUGCRpgSnapshot& State, FName UnitId, double Amount) const
 {
     using namespace AkUGCRpgRuntimePrivate;
@@ -1814,6 +1906,7 @@ bool FAkUGCRpgRuntime::OrderMove(FName EntityId, FVector Location, FString* Erro
         Detour.Pop();
         Goal = FVector(Last.X, Last.Y, 0.0);
     }
+    Goal = FindFreeDestination(Candidate, *Moving, FVector(Goal.X, Goal.Y, Goal.Z));
     auto* Ordered = Unit(Candidate, EntityId);
     if (!Ordered || !Ordered->bAlive) { return Fail(Error, TEXT("RPG move requires a live registered entity.")); }
     Ordered->Order = EAkUGCRpgUnitOrder::Move;
@@ -1938,7 +2031,18 @@ bool FAkUGCRpgRuntime::Simulate(FAkUGCRpgSnapshot& State, double DeltaSeconds, i
             // A cast may raise events that grow the array, so U must not be used after one.
             if (bCast) { continue; }
         }
-        if (U.Order == EAkUGCRpgUnitOrder::None) { continue; }
+        if (U.Order == EAkUGCRpgUnitOrder::None)
+        {
+            // Standing bodies still keep their distance: an idle unit drifts out of an overlap, capped per step so it
+            // reads as a shuffle rather than a teleport - and so a group that was ordered into each other settles.
+            const FName IdleId = U.Id;
+            const FVector Settled = ResolveSeparation(State, U, U.Location, AkUGCRpgLimits::IdleSeparationPerStep);
+            if (!Settled.Equals(U.Location, 0.01) && !IsBlockedNow(State, Settled) && ValidLocation(Settled))
+            {
+                State.Units[Index].Location = Settled;
+            }
+            continue;
+        }
         FVector Goal = U.OrderLocation;
         double Stop = 0.0;
         if (U.Order == EAkUGCRpgUnitOrder::Attack)
@@ -1995,6 +2099,44 @@ bool FAkUGCRpgRuntime::Simulate(FAkUGCRpgSnapshot& State, double DeltaSeconds, i
         const double GoalDistance = FVector::Dist2D(U.Location, Goal);
         double ItemSpeed = 0.0;
         for (const FName Item : U.Items) { if (const auto* ItemInfo = ItemDef(Item)) { ItemSpeed += ItemInfo->SpeedBonus; } }
+        // Somebody else standing on the goal makes it unreachable, so "at arm's length from it" is arrival: without
+        // this the unit would orbit the occupant forever and the HUD would keep claiming it is on its way.
+        if (U.Order == EAkUGCRpgUnitOrder::Move)
+        {
+            bool bGoalOccupied = false;
+            double ClosestApproach = TNumericLimits<double>::Max();
+            for (const FAkUGCRpgUnitState& Other : State.Units)
+            {
+                if (Other.Id == U.Id || !Other.bAlive) { continue; }
+                if (FVector::Dist2D(Goal, Other.Location) < RadiusOf(U) + RadiusOf(Other) - 0.01)
+                {
+                    bGoalOccupied = true;
+                    ClosestApproach = FMath::Min(ClosestApproach, RadiusOf(U) + RadiusOf(Other));
+                }
+            }
+            // The body on the goal is the wall: standing at exactly touching distance from it is as close as the unit
+            // can ever get, so that is where it stops.
+            // A step rarely lands exactly on the touching distance: allow a small margin so the unit does not orbit
+            // the occupant for ever because it is half a step short.
+            if (bGoalOccupied && GoalDistance <= ClosestApproach + 5.0)
+            {
+                State.Units[Index].Order = EAkUGCRpgUnitOrder::None;
+                State.Units[Index].bAttackMove = false;
+                State.Units[Index].Path.Reset();
+                State.Units[Index].bPathPlanned = false;
+                continue;
+            }
+        }
+        // Close enough to the goal counts as arrived: another body standing on it can keep a unit one radius away
+        // forever, and "still walking" would then be a lie the HUD repeats every frame.
+        if (U.Order == EAkUGCRpgUnitOrder::Move && GoalDistance <= AkUGCRpgLimits::PathArrivalRadius)
+        {
+            U.Order = EAkUGCRpgUnitOrder::None;
+            U.bAttackMove = false;
+            U.Path.Reset();
+            U.bPathPlanned = false;
+            continue;
+        }
         const double Step = (Def->MoveSpeed + ItemSpeed) * SpeedMultiplier(U) * DeltaSeconds;
         if (Step <= 0.0) { continue; }
         FVector Next;
@@ -2023,6 +2165,21 @@ bool FAkUGCRpgRuntime::Simulate(FAkUGCRpgSnapshot& State, double DeltaSeconds, i
             if (!IsBlockedNow(State, SlideX)) { Next = SlideX; }
             else if (!IsBlockedNow(State, SlideY)) { Next = SlideY; }
             else { continue; }
+        }
+        // Walking into a neighbour is resolved before the step lands: the unit slides around the body in its way.
+        Next = ResolveSeparation(State, U, Next, 0.0);
+        const bool bNoProgress = FVector::Dist2D(Next, U.Location) <= 0.5;
+        if (IsBlockedNow(State, Next) || !ValidLocation(Next)) { continue; }
+        if (bNoProgress && U.Order == EAkUGCRpgUnitOrder::Move
+            && GoalDistance <= AkUGCRpgLimits::PathArrivalRadius + RadiusOf(U) + AkUGCRpgLimits::DefaultBodyRadius)
+        {
+            // Somebody is standing on the spot and the unit cannot get any closer: that is "arrived beside it".
+            // Without this the unit would push against a body worth one radius forever and never look idle.
+            State.Units[Index].Order = EAkUGCRpgUnitOrder::None;
+            State.Units[Index].bAttackMove = false;
+            State.Units[Index].Path.Reset();
+            State.Units[Index].bPathPlanned = false;
+            continue;
         }
         if (!Relocate(State, Id, Next, Budget, Error)) { return false; }
     }

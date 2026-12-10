@@ -1075,4 +1075,103 @@ bool FAkUGCRpgFormationSpacingTest::RunTest(const FString& Parameters)
         Closest >= FAkUGCRpgFormation::SpacingFor(40.0, 120.0) - 0.01);
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgBodyCollisionTest,"AkUGC.Core.Rpg.BodyCollision",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgBodyCollisionTest::RunTest(const FString& Parameters)
+{
+    // Bodies keep their distance: standing, walking, and when an order lands on somebody.
+    auto BuildDocument = [](double RadiusA, double RadiusB, FAkUGCRpgDocument& Out)
+    {
+        Out.DisplayName = TEXT("bodies");
+        FAkUGCRpgUnitDefinition Unit;
+        Unit.Id = FName(TEXT("unit"));
+        Unit.DisplayName = TEXT("unit");
+        Unit.MaxHealth = 500.0;
+        Unit.AttackDamage = 0.0;
+        Unit.AttackRange = 100.0;
+        Unit.MoveSpeed = 300.0;
+        Unit.Faction = EAkUGCRpgFaction::Hostile;
+        Unit.BodyRadius = RadiusA;
+        Out.Units.Add(Unit);
+        FAkUGCRpgUnitDefinition Wide = Unit;
+        Wide.Id = FName(TEXT("wide"));
+        Wide.DisplayName = TEXT("wide");
+        Wide.BodyRadius = RadiusB;
+        Out.Units.Add(Wide);
+        FAkUGCRpgEntityDefinition First;
+        First.Id = FName(TEXT("a"));
+        First.UnitId = Unit.Id;
+        First.Location = FVector::ZeroVector;
+        Out.Entities.Add(First);
+        FAkUGCRpgEntityDefinition Second;
+        Second.Id = FName(TEXT("b"));
+        Second.UnitId = Wide.Id;
+        // Stacked on purpose: this is the state a sloppy order used to leave behind.
+        Second.Location = FVector::ZeroVector;
+        Out.Entities.Add(Second);
+    };
+    const auto DistanceBetween = [](const FAkUGCRpgRuntime& Runtime)
+    {
+        const FAkUGCRpgSnapshot Snapshot = Runtime.GetSnapshot();
+        const FAkUGCRpgUnitState* A = Snapshot.Units.FindByPredicate([](const FAkUGCRpgUnitState& U)
+        {
+            return U.Id == FName(TEXT("a"));
+        });
+        const FAkUGCRpgUnitState* B = Snapshot.Units.FindByPredicate([](const FAkUGCRpgUnitState& U)
+        {
+            return U.Id == FName(TEXT("b"));
+        });
+        return A && B ? FVector::Dist2D(A->Location, B->Location) : -1.0;
+    };
+
+    FString Error;
+    FAkUGCRpgDocument Document;
+    BuildDocument(40.0, 40.0, Document);
+    FAkUGCRpgRuntime Runtime;
+    if (!TestTrue(TEXT("The stacked document loads"), Runtime.Load(Document, &Error))
+        || !TestTrue(TEXT("...and starts"), Runtime.Start(&Error)))
+    {
+        AddError(Error);
+        return false;
+    }
+    TestEqual(TEXT("Two bodies start stacked"), DistanceBetween(Runtime), 0.0);
+    for (int32 Step = 0; Step < 40; ++Step) { Runtime.AdvanceTime(0.25, &Error); }
+    const double Settled = DistanceBetween(Runtime);
+    TestTrue(TEXT("Idle bodies drift apart until they no longer overlap"), Settled >= 80.0 - 0.5);
+    // The shuffle is capped per step, so it takes a while instead of teleporting on the first frame.
+    TestTrue(TEXT("...and they do not jump there in one step"), Settled < 400.0);
+
+    // Determinism: the same world settles to the same positions, which is what lockstep needs.
+    FAkUGCRpgRuntime Again;
+    TestTrue(TEXT("The same document loads twice"), Again.Load(Document, &Error) && Again.Start(&Error));
+    for (int32 Step = 0; Step < 40; ++Step) { Again.AdvanceTime(0.25, &Error); }
+    TestEqual(TEXT("The separation is reproducible"), DistanceBetween(Again), Settled);
+
+    // A bigger body keeps a bigger distance: the rule reads the document, it is not a constant.
+    FAkUGCRpgDocument WideDocument;
+    BuildDocument(40.0, 120.0, WideDocument);
+    FAkUGCRpgRuntime Wide;
+    TestTrue(TEXT("The mixed-size document loads"), Wide.Load(WideDocument, &Error) && Wide.Start(&Error));
+    for (int32 Step = 0; Step < 40; ++Step) { Wide.AdvanceTime(0.25, &Error); }
+    TestTrue(TEXT("A bigger body settles further away"), DistanceBetween(Wide) > Settled + 20.0);
+
+    // An order that lands on somebody resolves to standing beside them, not inside them.
+    FAkUGCRpgDocument OrderDocument;
+    BuildDocument(40.0, 40.0, OrderDocument);
+    OrderDocument.Entities[0].Location = FVector(-800.0, 0.0, 0.0);
+    FAkUGCRpgRuntime Orders;
+    TestTrue(TEXT("The order document loads"), Orders.Load(OrderDocument, &Error) && Orders.Start(&Error));
+    TestTrue(TEXT("A walks onto B's spot"), Orders.OrderMove(FName(TEXT("a")), FVector::ZeroVector, &Error));
+    for (int32 Step = 0; Step < 80; ++Step) { Orders.AdvanceTime(0.25, &Error); }
+    const FAkUGCRpgSnapshot Ordered = Orders.GetSnapshot();
+    const FAkUGCRpgUnitState* Walker = Ordered.Units.FindByPredicate([](const FAkUGCRpgUnitState& U)
+    {
+        return U.Id == FName(TEXT("a"));
+    });
+    TestTrue(TEXT("The walker did not end up inside the occupant"), DistanceBetween(Orders) >= 79.0);
+    TestTrue(TEXT("...and it still got next to it"), DistanceBetween(Orders) <= 200.0);
+    TestEqual(TEXT("...and it is idle, not pushing forever"),
+        static_cast<int32>(Walker->Order), static_cast<int32>(EAkUGCRpgUnitOrder::None));
+    return true;
+}
 #endif

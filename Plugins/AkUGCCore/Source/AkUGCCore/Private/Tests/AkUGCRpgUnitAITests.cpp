@@ -154,7 +154,10 @@ bool FAkUGCRpgUnitOrderTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Moves at 300 cm/s"), FMath::IsNearlyEqual(Covered, 600.0, 1.0));
     TestEqual(TEXT("Simulated move enters region once"), R.GetSnapshot().Variables.FindRef(TEXT("gold")), 1);
     TestTrue(TEXT("More time"), Run(R, 3.0, Error));
-    TestTrue(TEXT("Arrives exactly and goes idle"), Unit(R, TEXT("wolf_1"))->Location.Equals(FVector(-400, 0, 0), 0.01)
+    // The goal is where the quest giver stands, and two bodies cannot occupy one spot: the wolf stops beside it.
+    TestTrue(TEXT("Arrives next to the goal and goes idle"),
+        FVector::Dist2D(Unit(R, TEXT("wolf_1"))->Location, FVector(-400, 0, 0)) <= 90.0
+        && FVector::Dist2D(Unit(R, TEXT("wolf_1"))->Location, FVector(-400, 0, 0)) >= 60.0
         && Unit(R, TEXT("wolf_1"))->Order == EAkUGCRpgUnitOrder::None);
 
     // Attack order: approach to range, hit on cooldown, UnitKilled fires inside AdvanceTime, then idle.
@@ -182,7 +185,9 @@ bool FAkUGCRpgUnitOrderTest::RunTest(const FString& Parameters)
     const FVector Anchor = Unit(R, TEXT("wolf_2"))->LeashAnchor;
     TestTrue(TEXT("Hero flees"), R.Move(TEXT("hero"), FVector(-4000, 0, 0), &Error));
     TestTrue(TEXT("Chase then give up"), Run(R, 12.0, Error));
-    TestTrue(TEXT("Leashed back to anchor"), Unit(R, TEXT("wolf_2"))->Location.Equals(Anchor, 0.01) && Unit(R, TEXT("wolf_2"))->Order == EAkUGCRpgUnitOrder::None);
+    // Bodies no longer share a spot: the wolf stands at its anchor unless a neighbour already occupies it.
+    TestTrue(TEXT("Leashed back to anchor"), FVector::Dist2D(Unit(R, TEXT("wolf_2"))->Location, Anchor) <= 90.0
+        && Unit(R, TEXT("wolf_2"))->Order == EAkUGCRpgUnitOrder::None);
 
     // Attack-move fights on the way, then resumes toward its goal; Neutral units are not enemies.
     D = Base(); D.Units[2].AcquireRange = 600; D.Units[2].bAutoAcquireIdle = true;
@@ -192,7 +197,8 @@ bool FAkUGCRpgUnitOrderTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Engages hero on the way"), Unit(R, TEXT("wolf_2"))->Order == EAkUGCRpgUnitOrder::Attack && Unit(R, TEXT("wolf_2"))->bAttackMove);
     TestTrue(TEXT("Hero dies"), R.Damage(TEXT("quest_giver"), TEXT("hero"), 300, &Error));
     TestTrue(TEXT("Resume"), Run(R, 6.0, Error));
-    TestTrue(TEXT("Resumed and arrived; neutral goal not attacked"), Unit(R, TEXT("wolf_2"))->Location.Equals(FVector(-400, 0, 0), 0.01)
+    TestTrue(TEXT("Resumed and arrived; neutral goal not attacked"),
+        FVector::Dist2D(Unit(R, TEXT("wolf_2"))->Location, FVector(-400, 0, 0)) <= 90.0
         && Unit(R, TEXT("quest_giver"))->CurrentHealth == 300.0);
 
     // Stop clears orders; orders to dead units are no-ops.
