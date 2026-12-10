@@ -924,8 +924,35 @@ bool FAkUGCRpgLockstepSession::Apply(FAkUGCRpgRuntime& Runtime, const FAkUGCRpgN
         // a group walks as a block instead of piling onto one spot. The layout is computed here, from the command and
         // nothing else, so every peer produces the same formation.
         const TArray<FName> Units = Command.AllUnits();
+        // The step comes from what the group is (bodies and ranges) and shrinks to the ground around the target.
+        const FAkUGCRpgDocument& Document = Runtime.GetDocument();
+        const FAkUGCRpgSnapshot Snapshot = Runtime.GetSnapshot();
+        double Step = AkUGCRpgFormationLimits::MinSpacing;
+        for (const FName& Unit : Units)
+        {
+            const FAkUGCRpgUnitState* State = Snapshot.Units.FindByPredicate(
+                [&Unit](const FAkUGCRpgUnitState& Candidate) { return Candidate.Id == Unit; });
+            const FAkUGCRpgUnitDefinition* Definition = State
+                ? Document.Units.FindByPredicate([State](const FAkUGCRpgUnitDefinition& D)
+                    { return D.Id == State->UnitId; })
+                : nullptr;
+            if (Definition)
+            {
+                Step = FMath::Max(Step, FAkUGCRpgFormation::SpacingFor(Definition->BodyRadius, Definition->AttackRange));
+            }
+        }
+        // Available ground: a target inside a region is limited by that region's edge, elsewhere the default radius.
+        double Available = AkUGCRpgFormationLimits::DefaultRadius;
+        for (const FAkUGCRpgRegionDefinition& Region : Document.Regions)
+        {
+            const double Dx = FMath::Abs(Command.Location.X - Region.Center.X);
+            const double Dy = FMath::Abs(Command.Location.Y - Region.Center.Y);
+            if (Dx > Region.Extent.X || Dy > Region.Extent.Y) { continue; }
+            const double Room = FMath::Min(Region.Extent.X - Dx, Region.Extent.Y - Dy);
+            Available = FMath::Min(Available, FMath::Max(AkUGCRpgFormationLimits::MinShrunkSpacing, Room));
+        }
         TArray<FVector> Points;
-        FAkUGCRpgFormation::Spread(Units.Num(), Command.Location, Points);
+        FAkUGCRpgFormation::Spread(Units.Num(), Command.Location, Step, Available, Points);
         for (int32 Index = 0; Index < Units.Num(); ++Index)
         {
             const FVector Destination = Points.IsValidIndex(Index) ? Points[Index] : Command.Location;

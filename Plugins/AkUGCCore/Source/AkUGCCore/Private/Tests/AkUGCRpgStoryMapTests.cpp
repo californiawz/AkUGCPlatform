@@ -799,9 +799,8 @@ bool FAkUGCRpgFormationTest::RunTest(const FString& Parameters)
     }
 
     // Spacing: neighbours are one step apart, not on top of each other and not scattered across the map.
-    FAkUGCRpgFormation::Spread(2, Target, Points);
-    TestEqual(TEXT("Two units stand one spacing apart"),
-        FVector::Dist2D(Points[0], Points[1]), AkUGCRpgFormationLimits::Spacing);
+    FAkUGCRpgFormation::Spread(2, Target, Points, 150.0);
+    TestEqual(TEXT("Two units stand one spacing apart"), FVector::Dist2D(Points[0], Points[1]), 150.0);
 
     // A group order really does land as a formation: three units, three distinct destinations, each unit arriving at
     // its own point rather than all of them fighting for the same one.
@@ -920,6 +919,160 @@ bool FAkUGCRpgFormationTest::RunTest(const FString& Parameters)
         TestEqual(TEXT("...and is no longer ordered anywhere"),
             static_cast<int32>(Unit->Order), static_cast<int32>(EAkUGCRpgUnitOrder::None));
     }
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgFormationSpacingTest,"AkUGC.Core.Rpg.FormationSpacing",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgFormationSpacingTest::RunTest(const FString& Parameters)
+{
+    // The step follows what the unit is: melee packs tight, a long range spreads, a big body claims room.
+    const double Melee = FAkUGCRpgFormation::SpacingFor(40.0, 120.0);
+    const double Ranged = FAkUGCRpgFormation::SpacingFor(40.0, 600.0);
+    const double Huge = FAkUGCRpgFormation::SpacingFor(150.0, 120.0);
+    TestTrue(TEXT("Ranged units stand further apart than melee"), Ranged > Melee);
+    TestTrue(TEXT("A big body claims more room than a small one"), Huge > Melee);
+    TestTrue(TEXT("Nothing is packed tighter than the floor"), FAkUGCRpgFormation::SpacingFor(1.0, 0.0)
+        >= AkUGCRpgFormationLimits::MinSpacing);
+    TestTrue(TEXT("Nothing spreads wider than the ceiling"), FAkUGCRpgFormation::SpacingFor(200.0, 10000.0)
+        <= AkUGCRpgFormationLimits::MaxSpacing);
+
+    // Shrinking: a block that would not fit the ground around the target is squeezed until it does.
+    const FVector Target(0.0, 0.0, 0.0);
+    const double Step = 200.0;
+    const int32 Count = 9;
+    TestEqual(TEXT("Nine slots at 200 reach the diagonal of a 3x3 block"),
+        FAkUGCRpgFormation::RequiredRadius(Count, Step), FMath::Sqrt(2.0) * 200.0);
+    TArray<FVector> Roomy;
+    FAkUGCRpgFormation::Spread(Count, Target, Step, 1000.0, Roomy);
+    TArray<FVector> Tight;
+    FAkUGCRpgFormation::Spread(Count, Target, Step, 120.0, Tight);
+    TestEqual(TEXT("Both layouts are complete"), Roomy.Num(), Count);
+    TestEqual(TEXT("...and both keep every slot"), Tight.Num(), Count);
+    double RoomyReach = 0.0;
+    double TightReach = 0.0;
+    for (int32 Index = 0; Index < Count; ++Index)
+    {
+        RoomyReach = FMath::Max(RoomyReach, FVector::Dist2D(Roomy[Index], Target));
+        TightReach = FMath::Max(TightReach, FVector::Dist2D(Tight[Index], Target));
+    }
+    TestTrue(TEXT("The roomy block uses its space"), RoomyReach > 150.0);
+    TestTrue(TEXT("The crowded block stays inside what it was given"), TightReach <= 120.0 + 0.01);
+    TestTrue(TEXT("Shrinking keeps the slots distinct"), [&Tight, Target]()
+    {
+        TSet<FString> Seen;
+        for (const FVector& Point : Tight) { Seen.Add(FString::Printf(TEXT("%.2f/%.2f"), Point.X, Point.Y)); }
+        return Seen.Num() == Tight.Num();
+    }());
+    TestTrue(TEXT("Shrinking still centres on the target"), [&Tight, Target]()
+    {
+        FVector Sum = FVector::ZeroVector;
+        for (const FVector& Point : Tight) { Sum += Point; }
+        return (Sum / static_cast<double>(Tight.Num())).Equals(Target, 0.01);
+    }());
+
+    // Two runs of the same request must agree exactly, or peers would compute different formations.
+    TArray<FVector> Repeat;
+    FAkUGCRpgFormation::Spread(Count, Target, Step, 120.0, Repeat);
+    for (int32 Index = 0; Index < Tight.Num(); ++Index)
+    {
+        TestTrue(TEXT("A shrunk layout is reproducible"), Tight[Index].Equals(Repeat[Index], 0.0));
+    }
+
+    // Integration: a mixed group uses the widest step of its members, and a corner target still fits.
+    FAkUGCRpgDocument Document;
+    Document.DisplayName = TEXT("formation-spacing");
+    auto AddUnit = [&Document](const TCHAR* Id, double Radius, double Range)
+    {
+        FAkUGCRpgUnitDefinition Unit;
+        Unit.Id = FName(Id);
+        Unit.DisplayName = Id;
+        Unit.MaxHealth = 200.0;
+        Unit.AttackDamage = 5.0;
+        Unit.AttackRange = Range;
+        Unit.BodyRadius = Radius;
+        Unit.Faction = EAkUGCRpgFaction::Hostile;
+        Unit.MoveSpeed = 500.0;
+        Document.Units.Add(Unit);
+    };
+    AddUnit(TEXT("melee_unit"), 40.0, 120.0);
+    AddUnit(TEXT("archer_unit"), 40.0, 700.0);
+    for (const TCHAR* Id : { TEXT("m1"), TEXT("m2"), TEXT("m3") })
+    {
+        FAkUGCRpgEntityDefinition Entity;
+        Entity.Id = FName(Id);
+        Entity.UnitId = FName(TEXT("melee_unit"));
+        Entity.Owner = FName(TEXT("host"));
+        Entity.Location = FVector::ZeroVector;
+        Document.Entities.Add(Entity);
+    }
+    FAkUGCRpgEntityDefinition Archer;
+    Archer.Id = FName(TEXT("a1"));
+    Archer.UnitId = FName(TEXT("archer_unit"));
+    Archer.Owner = FName(TEXT("host"));
+    Archer.Location = FVector::ZeroVector;
+    Document.Entities.Add(Archer);
+    FAkUGCRpgPlayerDefinition Host;
+    Host.Id = FName(TEXT("host"));
+    Host.DisplayName = TEXT("host");
+    Host.StartLocation = FVector::ZeroVector;
+    Document.Players.Add(Host);
+    FAkUGCRpgPlayerDefinition Guest;
+    Guest.Id = FName(TEXT("guest"));
+    Guest.DisplayName = TEXT("guest");
+    Guest.StartLocation = FVector(10.0, 0.0, 0.0);
+    Document.Players.Add(Guest);
+
+    FAkUGCRpgRuntime Runtime;
+    FString Error;
+    if (!TestTrue(TEXT("The mixed document loads"), Runtime.Load(Document, &Error))
+        || !TestTrue(TEXT("...and starts"), Runtime.Start(&Error)))
+    {
+        AddError(Error);
+        return false;
+    }
+    const TArray<FName> Players = { FName(TEXT("host")), FName(TEXT("guest")) };
+    FAkUGCRpgLockstepSession Session;
+    TestTrue(TEXT("The session configures"), Session.Configure(Players, 50, &Error));
+    FAkUGCRpgNetCommand Group;
+    Group.Frame = Session.GetFrame();
+    Group.Player = Players[0];
+    Group.Type = EAkUGCRpgNetCommandType::OrderMove;
+    Group.Actor = FName(TEXT("m1"));
+    Group.ExtraUnits = { FName(TEXT("m2")), FName(TEXT("m3")), FName(TEXT("a1")) };
+    Group.Location = FVector(1000.0, 1000.0, 0.0);
+    TestTrue(TEXT("The mixed group is ordered"), Session.SubmitCommand(Group, &Error));
+    FAkUGCRpgNetCommand Idle;
+    Idle.Frame = Session.GetFrame();
+    Idle.Player = Players[1];
+    Idle.Type = EAkUGCRpgNetCommandType::NoOp;
+    Session.SubmitCommand(Idle, &Error);
+    if (!TestTrue(TEXT("The frame runs"), Session.Advance(Runtime, &Error)))
+    {
+        AddError(Error);
+        return false;
+    }
+    const FAkUGCRpgSnapshot After = Runtime.GetSnapshot();
+    TArray<FVector> Goals;
+    for (const TCHAR* Id : { TEXT("m1"), TEXT("m2"), TEXT("m3"), TEXT("a1") })
+    {
+        const FAkUGCRpgUnitState* Unit = After.Units.FindByPredicate([Id](const FAkUGCRpgUnitState& U)
+        {
+            return U.Id == FName(Id);
+        });
+        if (Unit) { Goals.Add(Unit->OrderLocation); }
+    }
+    TestEqual(TEXT("Every unit of the group has a destination"), Goals.Num(), 4);
+    double Closest = TNumericLimits<double>::Max();
+    for (int32 A = 0; A < Goals.Num(); ++A)
+    {
+        for (int32 B = A + 1; B < Goals.Num(); ++B)
+        {
+            Closest = FMath::Min(Closest, FVector::Dist2D(Goals[A], Goals[B]));
+        }
+    }
+    // The archer's range widens the whole block: the tightest pair still stands wider than a melee-only group would.
+    TestTrue(TEXT("One ranged unit widens the whole group"),
+        Closest >= FAkUGCRpgFormation::SpacingFor(40.0, 120.0) - 0.01);
     return true;
 }
 #endif

@@ -30,6 +30,9 @@ namespace AkUGCRpgLimits
      * `gold` gets it on the HUD for free while every other map simply shows nothing.
      */
     inline constexpr const TCHAR* CurrencyVariable = TEXT("gold");
+    /** Default unit footprint used by formations; a document only states a body radius when it differs. */
+    inline constexpr double DefaultBodyRadius = 40.0;
+    inline constexpr double MaxBodyRadius = 200.0;
     /** Level cap: high enough for any map, low enough that a runaway document cannot make the curve unreadable. */
     inline constexpr int32 MaxHeroLevel = 99;
     inline constexpr int32 MaxTimerFiringsPerAdvance = 64;
@@ -517,6 +520,9 @@ struct AKUGCCORE_API FAkUGCRpgUnitDefinition
     /** Attack damage gained per level, added to the weapon before handicaps. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
     double LevelDamageGrowth = 0.0;
+    /** How wide the unit stands. Formations read it so a big body claims room instead of overlapping its neighbours. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    double BodyRadius = AkUGCRpgLimits::DefaultBodyRadius;
     /** Levels this unit can reach; 1 means "no progression". */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
     int32 MaxLevel = 1;

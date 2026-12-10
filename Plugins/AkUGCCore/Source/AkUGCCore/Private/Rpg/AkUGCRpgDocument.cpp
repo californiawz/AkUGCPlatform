@@ -579,7 +579,7 @@ namespace AkUGCRpgDocumentPrivate
                 return Fields(U, { TEXT("id"), TEXT("displayName"), TEXT("maxHealth"), TEXT("attackDamage"), TEXT("attackRange"), TEXT("faction") }, E,
                         { TEXT("moveSpeed"), TEXT("attackCooldown"), TEXT("acquireRange"), TEXT("maxMana"), TEXT("manaRegen"), TEXT("abilities"),
                           TEXT("inventorySlots"), TEXT("drops"), TEXT("threatWeight"), TEXT("experienceBounty"),
-                          TEXT("levelExperience"), TEXT("levelHealthGrowth"), TEXT("levelDamageGrowth"), TEXT("maxLevel"), TEXT("autoAcquire") })
+                          TEXT("levelExperience"), TEXT("levelHealthGrowth"), TEXT("levelDamageGrowth"), TEXT("maxLevel"), TEXT("autoAcquire"), TEXT("bodyRadius") })
                     && Name(U, TEXT("id"), V.Id, E)
                     && String(U, TEXT("displayName"), V.DisplayName, AkUGCRpgLimits::MaxDisplayNameLength, E)
                     && Number(U, TEXT("maxHealth"), V.MaxHealth, E)
@@ -592,6 +592,7 @@ namespace AkUGCRpgDocumentPrivate
                     && OptionalNumber(U, TEXT("maxMana"), 0.0, V.MaxMana, E)
                     && OptionalNumber(U, TEXT("manaRegen"), 0.0, V.ManaRegen, E)
                     && OptionalNumber(U, TEXT("threatWeight"), 1.0, V.ThreatWeight, E)
+                    && OptionalNumber(U, TEXT("bodyRadius"), AkUGCRpgLimits::DefaultBodyRadius, V.BodyRadius, E)
                     && OptionalNumber(U, TEXT("experienceBounty"), 0.0, V.ExperienceBounty, E)
                     && OptionalNumber(U, TEXT("levelExperience"), 0.0, V.LevelExperience, E)
                     && OptionalNumber(U, TEXT("levelHealthGrowth"), 0.0, V.LevelHealthGrowth, E)
@@ -956,6 +957,7 @@ namespace AkUGCRpgDocumentPrivate
             if (V.MaxMana != 0.0) { I->SetNumberField(TEXT("maxMana"), V.MaxMana); }
             if (V.ManaRegen != 0.0) { I->SetNumberField(TEXT("manaRegen"), V.ManaRegen); }
             if (V.ThreatWeight != 1.0) { I->SetNumberField(TEXT("threatWeight"), V.ThreatWeight); }
+            if (V.BodyRadius != AkUGCRpgLimits::DefaultBodyRadius) { I->SetNumberField(TEXT("bodyRadius"), V.BodyRadius); }
             if (V.ExperienceBounty != 0.0) { I->SetNumberField(TEXT("experienceBounty"), V.ExperienceBounty); }
             if (V.LevelExperience != 0.0) { I->SetNumberField(TEXT("levelExperience"), V.LevelExperience); }
             if (V.LevelHealthGrowth != 0.0) { I->SetNumberField(TEXT("levelHealthGrowth"), V.LevelHealthGrowth); }
@@ -1286,6 +1288,7 @@ bool FAkUGCRpgDocumentCodec::Validate(const FAkUGCRpgDocument& D, FString* Error
             || !FMath::IsFinite(U.AttackCooldown) || U.AttackCooldown < 0.1 || U.AttackCooldown > 60.0
             || !FMath::IsFinite(U.AcquireRange) || U.AcquireRange < 0.0 || U.AcquireRange > AkUGCRpgLimits::MaxAcquireRange
             || !FMath::IsFinite(U.ThreatWeight) || U.ThreatWeight < 0.0 || U.ThreatWeight > 100.0
+            || !FMath::IsFinite(U.BodyRadius) || U.BodyRadius < 5.0 || U.BodyRadius > AkUGCRpgLimits::MaxBodyRadius
             || !FMath::IsFinite(U.ExperienceBounty) || U.ExperienceBounty < 0.0 || U.ExperienceBounty > AkUGCRpgLimits::MaxDamage
             || !FMath::IsFinite(U.LevelExperience) || U.LevelExperience < 0.0 || U.LevelExperience > AkUGCRpgLimits::MaxDamage
             || !FMath::IsFinite(U.LevelHealthGrowth) || U.LevelHealthGrowth < 0.0 || U.LevelHealthGrowth > AkUGCRpgLimits::MaxDamage
