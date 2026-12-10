@@ -619,4 +619,150 @@ bool FAkUGCRpgSelectionTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("The cap bounds a runaway box select"), Selection.GetUnits().Num() <= AkUGCRpgSelectionLimits::MaxSelectedUnits, true);
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgGroupOrdersTest,"AkUGC.Core.Rpg.GroupOrders",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgGroupOrdersTest::RunTest(const FString& Parameters)
+{
+    // Two units of one player, one of another: enough to prove a shared order reaches every unit it names and that a
+    // selection cannot be used to drive somebody else's units.
+    FAkUGCRpgDocument Document;
+    Document.DisplayName = TEXT("group-orders");
+    FAkUGCRpgUnitDefinition UnitDef;
+    UnitDef.Id = FName(TEXT("soldier"));
+    UnitDef.DisplayName = TEXT("soldier");
+    UnitDef.MaxHealth = 200.0;
+    UnitDef.AttackDamage = 10.0;
+    UnitDef.AttackRange = 150.0;
+    UnitDef.Faction = EAkUGCRpgFaction::Hostile;
+    Document.Units.Add(UnitDef);
+    const TCHAR* Entities[][3] = { { TEXT("a"), TEXT("host") }, { TEXT("b"), TEXT("host") }, { TEXT("c"), TEXT("guest") } };
+    for (const auto& Row : Entities)
+    {
+        FAkUGCRpgEntityDefinition Entity;
+        Entity.Id = FName(Row[0]);
+        Entity.UnitId = UnitDef.Id;
+        Entity.Owner = FName(Row[1]);
+        Entity.Location = FVector(static_cast<double>(Document.Entities.Num()) * 100.0, 0.0, 0.0);
+        Document.Entities.Add(Entity);
+    }
+    FAkUGCRpgPlayerDefinition Host;
+    Host.Id = FName(TEXT("host"));
+    Host.DisplayName = TEXT("host");
+    Host.StartLocation = FVector(-100.0, 0.0, 0.0);
+    Document.Players.Add(Host);
+    FAkUGCRpgPlayerDefinition Guest;
+    Guest.Id = FName(TEXT("guest"));
+    Guest.DisplayName = TEXT("guest");
+    Guest.StartLocation = FVector(-200.0, 0.0, 0.0);
+    Document.Players.Add(Guest);
+
+    FAkUGCRpgRuntime Runtime;
+    FString Error;
+    if (!TestTrue(TEXT("The document loads"), Runtime.Load(Document, &Error))
+        || !TestTrue(TEXT("...and starts"), Runtime.Start(&Error)))
+    {
+        AddError(Error);
+        return false;
+    }
+    const TArray<FName> Players = { FName(TEXT("host")), FName(TEXT("guest")) };
+    FAkUGCRpgLockstepSession Session;
+    if (!TestTrue(TEXT("The session configures"), Session.Configure(Players, 50, &Error)))
+    {
+        AddError(Error);
+        return false;
+    }
+
+    // One order, two units: both walk, in the same frame.
+    FAkUGCRpgNetCommand Group;
+    Group.Frame = Session.GetFrame();
+    Group.Player = Players[0];
+    Group.Type = EAkUGCRpgNetCommandType::OrderMove;
+    Group.Actor = FName(TEXT("a"));
+    Group.ExtraUnits = { FName(TEXT("b")) };
+    Group.Location = FVector(600.0, 200.0, 0.0);
+    Group.bAttackMove = true;
+    TestTrue(TEXT("A shared order is accepted"), Session.SubmitCommand(Group, &Error));
+    FAkUGCRpgNetCommand Idle;
+    Idle.Frame = Session.GetFrame();
+    Idle.Player = Players[1];
+    Idle.Type = EAkUGCRpgNetCommandType::NoOp;
+    TestTrue(TEXT("The other slot idles"), Session.SubmitCommand(Idle, &Error));
+    if (!TestTrue(TEXT("The frame runs"), Session.Advance(Runtime, &Error)))
+    {
+        AddError(Error);
+        return false;
+    }
+    const FAkUGCRpgSnapshot After = Runtime.GetSnapshot();
+    const auto Order = [&After](const TCHAR* Id)
+    {
+        const FAkUGCRpgUnitState* Unit = After.Units.FindByPredicate([Id](const FAkUGCRpgUnitState& U)
+        {
+            return U.Id == FName(Id);
+        });
+        return Unit ? static_cast<int32>(Unit->Order) : -1;
+    };
+    TestEqual(TEXT("The primary unit took the order"), Order(TEXT("a")), static_cast<int32>(EAkUGCRpgUnitOrder::Move));
+    TestEqual(TEXT("...and so did the second one"), Order(TEXT("b")), static_cast<int32>(EAkUGCRpgUnitOrder::Move));
+
+    // Authority: naming somebody else's unit fails the whole frame, not just that unit's order.
+    FAkUGCRpgNetCommand Sneaky;
+    Sneaky.Frame = Session.GetFrame();
+    Sneaky.Player = Players[0];
+    Sneaky.Type = EAkUGCRpgNetCommandType::OrderMove;
+    Sneaky.Actor = FName(TEXT("a"));
+    Sneaky.ExtraUnits = { FName(TEXT("c")) };
+    Sneaky.Location = FVector(0.0, 600.0, 0.0);
+    TestTrue(TEXT("The command itself is well formed"), Session.SubmitCommand(Sneaky, &Error));
+    FAkUGCRpgNetCommand GuestIdle;
+    GuestIdle.Frame = Session.GetFrame();
+    GuestIdle.Player = Players[1];
+    GuestIdle.Type = EAkUGCRpgNetCommandType::NoOp;
+    Session.SubmitCommand(GuestIdle, &Error);
+    TestFalse(TEXT("An order naming another player's unit is refused"), Session.Advance(Runtime, &Error));
+    TestTrue(TEXT("...because the reason names the unit"), Error.Contains(TEXT("belongs to")));
+
+    // Shape: no duplicates, no army-sized orders, and the list survives the wire.
+    FAkUGCRpgNetCommand Duplicate;
+    Duplicate.Type = EAkUGCRpgNetCommandType::OrderMove;
+    Duplicate.Actor = FName(TEXT("a"));
+    Duplicate.ExtraUnits = { FName(TEXT("a")) };
+    TestFalse(TEXT("A unit cannot be named twice"), FAkUGCRpgNetCommandCodec::Validate(Duplicate, &Error));
+    FAkUGCRpgNetCommand TooMany;
+    TooMany.Type = EAkUGCRpgNetCommandType::OrderMove;
+    TooMany.Actor = FName(TEXT("a"));
+    for (int32 Index = 0; Index < AkUGCRpgNetLimits::MaxUnitsPerCommand; ++Index)
+    {
+        TooMany.ExtraUnits.Add(*FString::Printf(TEXT("u%d"), Index));
+    }
+    TestFalse(TEXT("An order cannot address a whole army"), FAkUGCRpgNetCommandCodec::Validate(TooMany, &Error));
+
+    FAkUGCRpgNetCommand Cast;
+    Cast.Type = EAkUGCRpgNetCommandType::CastAbility;
+    Cast.Actor = FName(TEXT("a"));
+    Cast.Key = FName(TEXT("slam"));
+    Cast.ExtraUnits = { FName(TEXT("b")) };
+    TestFalse(TEXT("Only move, attack and interact can address several units"),
+        FAkUGCRpgNetCommandCodec::Validate(Cast, &Error));
+
+    FAkUGCRpgNetCommand Wire = Group;
+    Wire.Frame = 7;
+    FString Json;
+    if (!TestTrue(TEXT("The shared order serialises"), FAkUGCRpgNetCommandCodec::Serialize(Wire, Json, &Error)))
+    {
+        AddError(Error);
+        return false;
+    }
+    FAkUGCRpgNetCommand Decoded;
+    if (!TestTrue(TEXT("...and decodes"), FAkUGCRpgNetCommandCodec::Deserialize(Json, Decoded, &Error)))
+    {
+        AddError(Error);
+        return false;
+    }
+    TestEqual(TEXT("The second unit survives the wire"), Decoded.ExtraUnits.Num(), 1);
+    TestEqual(TEXT("...by name"), Decoded.ExtraUnits[0], FName(TEXT("b")));
+    TestTrue(TEXT("The attack-move flag survives too"), Decoded.bAttackMove);
+    TestEqual(TEXT("A single-unit order stays a single-unit order"),
+        FAkUGCRpgNetCommandCodec::Serialize(Idle, Json, &Error) && !Json.Contains(TEXT("units")), true);
+    return true;
+}
 #endif

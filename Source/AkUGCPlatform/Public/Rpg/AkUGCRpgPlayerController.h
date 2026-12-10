@@ -182,7 +182,9 @@ private:
     /** The room, but only while it is actually running: standalone play keeps calling the runtime directly. */
     UAkUGCRpgNetSubsystem* Room() const;
     bool RouteCommand(EAkUGCRpgNetCommandType Type, FName Actor, FName Key, FName Target,
-        const FVector& Location, int32 Slot, bool bAttackMove = false);
+        const FVector& Location, int32 Slot, bool bAttackMove = false, const TArray<FName>& ExtraUnits = TArray<FName>());
+    /** 本次下令的目标单位集合：选中的存活己方单位；为空时退回英雄。 */
+    TArray<FName> CollectOrderUnits(FName& OutPrimary) const;
     void CastSlot1() { RpgCast(1); }
     void CastSlot2() { RpgCast(2); }
     void CastSlot3() { RpgCast(3); }

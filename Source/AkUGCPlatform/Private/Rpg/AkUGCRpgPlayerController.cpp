@@ -70,10 +70,11 @@ UAkUGCRpgNetSubsystem* AAkUGCRpgPlayerController::Room() const
 }
 
 bool AAkUGCRpgPlayerController::RouteCommand(EAkUGCRpgNetCommandType Type, FName Actor, FName Key, FName Target,
-    const FVector& Location, int32 Slot, bool bAttackMove)
+    const FVector& Location, int32 Slot, bool bAttackMove, const TArray<FName>& ExtraUnits)
 {
     UAkUGCRpgNetSubsystem* Net = Room();
-    const bool bRouted = Net && Net->SubmitLocalInput(Type, Actor, Key, Target, Location, Slot, bAttackMove);
+    const bool bRouted = Net && Net->SubmitLocalInput(Type, Actor, Key, Target, Location, Slot, bAttackMove,
+        ExtraUnits);
     // Whether a command reached the room or fell through to a local execution is the difference between "both peers
     // see this" and "only this machine does", and it used to be invisible. One line makes it answerable.
     UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] route %d actor='%s' target='%s' routed=%d%s"), static_cast<int32>(Type),
@@ -922,6 +923,45 @@ void AAkUGCRpgPlayerController::GroupSlot(int32 Slot)
     ReportSelection(FString::Printf(TEXT("编队 %d"), Slot + 1));
 }
 
+TArray<FName> AAkUGCRpgPlayerController::CollectOrderUnits(FName& OutPrimary) const
+{
+    TArray<FName> Units;
+    OutPrimary = NAME_None;
+    const auto* Rpg = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgWorldSubsystem>() : nullptr;
+    if (!Rpg)
+    {
+        return Units;
+    }
+    const FAkUGCRpgSnapshot Snapshot = Rpg->GetSnapshot();
+    const FAkUGCRpgDocument& Document = Rpg->GetDocument();
+    for (const FName& Selected : Selection.GetUnits())
+    {
+        const FAkUGCRpgUnitState* Unit = Snapshot.Units.FindByPredicate([Selected](const FAkUGCRpgUnitState& U)
+        {
+            return U.Id == Selected;
+        });
+        if (!Unit || !Unit->bAlive) { continue; }
+        // 只下给自己人：敌方或中立的单位被选中时不能借选择界面驱动（权威校验在 Core 侧还有一道）。
+        const FAkUGCRpgUnitDefinition* Def = Document.Units.FindByPredicate([Unit](const FAkUGCRpgUnitDefinition& D)
+        {
+            return D.Id == Unit->UnitId;
+        });
+        if (!Def || Def->Faction != EAkUGCRpgFaction::Friendly) { continue; }
+        Units.Add(Selected);
+    }
+    if (Units.Num() == 0)
+    {
+        const FName Hero = Rpg->GetPlayerEntityId();
+        const FAkUGCRpgUnitState* HeroUnit = Snapshot.Units.FindByPredicate([Hero](const FAkUGCRpgUnitState& U)
+        {
+            return U.Id == Hero && U.bAlive;
+        });
+        if (HeroUnit) { Units.Add(Hero); }
+    }
+    if (Units.Num() > 0) { OutPrimary = Units[0]; }
+    return Units;
+}
+
 void AAkUGCRpgPlayerController::OrderAtCursor()
 {
     auto* Rpg = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgWorldSubsystem>() : nullptr;
@@ -939,9 +979,16 @@ void AAkUGCRpgPlayerController::OrderAtCursor()
     {
         return;
     }
-    // 下令的是当前选中的单位（War3 也是这样），没有选中才退回英雄。
-    const FName Selected = Selection.GetPrimary();
-    const FName Hero = Selected.IsNone() ? Rpg->GetPlayerEntityId() : Selected;
+    // 下令的是整支选中部队（War3 也是这样），没有选中才退回英雄。
+    FName Hero = NAME_None;
+    TArray<FName> Ordered = CollectOrderUnits(Hero);
+    if (Ordered.Num() == 0)
+    {
+        HintMessage(TEXT("没有可下令的单位"));
+        return;
+    }
+    TArray<FName> ExtraUnits(Ordered);
+    ExtraUnits.RemoveAt(0);
     const FName Target = Rpg->GetEntityForActor(Hit.GetActor());
     const FAkUGCRpgSnapshot Snapshot = Rpg->GetSnapshot();
     const FAkUGCRpgUnitState* Unit = Snapshot.Units.FindByPredicate([Target](const FAkUGCRpgUnitState& U)
@@ -959,26 +1006,33 @@ void AAkUGCRpgPlayerController::OrderAtCursor()
         [Target](const FAkUGCRpgDoodadDefinition& D) { return D.Id == Target; });
     // 一条规则决定这一下是什么意思，和左键旧路径、网络命令都共用（AkUGC.Core.Rpg.ClickOrder 有用例）。
     const EAkUGCRpgNetCommandType Order = FAkUGCRpgClickOrder::Resolve(!Target.IsNone(), bHostile, bProp);
+    const int32 Recipients = Ordered.Num();
     if (bAttackMoveArmed)
     {
         // A + 点：不管点在哪，都是"走过去、路上见谁打谁"。运行时的 OrderMove 就是攻击移动。
         bAttackMoveArmed = false;
-        RouteCommand(EAkUGCRpgNetCommandType::OrderMove, Hero, NAME_None, NAME_None, Hit.Location, 0, true);
-        HintMessage(TEXT("攻击移动：向该区域推进"));
+        RouteCommand(EAkUGCRpgNetCommandType::OrderMove, Hero, NAME_None, NAME_None, Hit.Location, 0, true, ExtraUnits);
+        HintMessage(FString::Printf(TEXT("攻击移动：%d 个单位向该区域推进"), Recipients));
         return;
     }
     if (Order == EAkUGCRpgNetCommandType::Attack)
     {
-        RouteCommand(Order, Hero, NAME_None, Target, Hit.Location, 0);
-        HintMessage(FString::Printf(TEXT("攻击：%s"), Def ? *Def->DisplayName : *Target.ToString()));
+        RouteCommand(Order, Hero, NAME_None, Target, Hit.Location, 0, false, ExtraUnits);
+        HintMessage(FString::Printf(TEXT("攻击：%d 个单位 → %s"), Recipients,
+            Def ? *Def->DisplayName : *Target.ToString()));
         return;
     }
     if (Order == EAkUGCRpgNetCommandType::Interact)
     {
+        // 交互是单人的事：整队去和 NPC 对话没有意义，只让主选择执行。
         RouteCommand(Order, Hero, NAME_None, Target, Hit.Location, 0);
         return;
     }
-    RouteCommand(Order, Hero, NAME_None, NAME_None, Hit.Location, 0);
+    RouteCommand(Order, Hero, NAME_None, NAME_None, Hit.Location, 0, false, ExtraUnits);
+    if (Recipients > 1)
+    {
+        HintMessage(FString::Printf(TEXT("移动：%d 个单位"), Recipients));
+    }
 }
 
 void AAkUGCRpgPlayerController::ClickWorld()

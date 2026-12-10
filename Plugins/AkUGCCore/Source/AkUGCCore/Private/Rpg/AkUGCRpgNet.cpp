@@ -18,6 +18,7 @@ namespace
     const TCHAR* const LocationKey = TEXT("at");
     const TCHAR* const SlotKey = TEXT("slot");
     const TCHAR* const AttackMoveKey = TEXT("am");
+    const TCHAR* const UnitsKey = TEXT("units");
     const TCHAR* const FormatKey = TEXT("format");
     const TCHAR* const VersionKey = TEXT("version");
 
@@ -101,6 +102,30 @@ bool FAkUGCRpgNetCommandCodec::Validate(const FAkUGCRpgNetCommand& Command, FStr
     if (Command.bAttackMove && Command.Type != EAkUGCRpgNetCommandType::OrderMove)
     {
         return Fail(TEXT("only an order-move can be an attack-move"));
+    }
+    if (!Command.ExtraUnits.IsEmpty())
+    {
+        // A shared order only means something for orders a unit can carry out on its own.
+        if (Command.Type != EAkUGCRpgNetCommandType::OrderMove && Command.Type != EAkUGCRpgNetCommandType::Attack
+            && Command.Type != EAkUGCRpgNetCommandType::Interact)
+        {
+            return Fail(TEXT("only move, attack and interact can address several units"));
+        }
+        if (Command.ExtraUnits.Num() + 1 > AkUGCRpgNetLimits::MaxUnitsPerCommand)
+        {
+            return Fail(FString::Printf(TEXT("an order cannot address more than %d units"),
+                AkUGCRpgNetLimits::MaxUnitsPerCommand));
+        }
+        TSet<FName> Seen;
+        if (!Command.Actor.IsNone()) { Seen.Add(Command.Actor); }
+        for (const FName& Unit : Command.ExtraUnits)
+        {
+            if (Unit.IsNone() || Seen.Contains(Unit))
+            {
+                return Fail(TEXT("a shared order cannot name the same unit twice"));
+            }
+            Seen.Add(Unit);
+        }
     }
 
     if (Command.Frame < 0)
@@ -213,6 +238,16 @@ bool FAkUGCRpgNetCommandCodec::Serialize(const FAkUGCRpgNetCommand& Command, FSt
     {
         Root->SetBoolField(AttackMoveKey, true);
     }
+    if (!Command.ExtraUnits.IsEmpty())
+    {
+        TArray<TSharedPtr<FJsonValue>> Names;
+        Names.Reserve(Command.ExtraUnits.Num());
+        for (const FName& Unit : Command.ExtraUnits)
+        {
+            Names.Add(MakeShared<FJsonValueString>(Unit.ToString()));
+        }
+        Root->SetArrayField(UnitsKey, Names);
+    }
 
     FString Text;
     const TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&Text);
@@ -323,6 +358,14 @@ bool FAkUGCRpgNetCommandCodec::Deserialize(const FString& Json, FAkUGCRpgNetComm
     if (Root->TryGetNumberField(SlotKey, Slot))
     {
         Command.Slot = FMath::RoundToInt(Slot);
+    }
+    const TArray<TSharedPtr<FJsonValue>>* ExtraUnits = nullptr;
+    if (Root->TryGetArrayField(UnitsKey, ExtraUnits) && ExtraUnits)
+    {
+        for (const TSharedPtr<FJsonValue>& Entry : *ExtraUnits)
+        {
+            Command.ExtraUnits.Add(FName(*Entry->AsString()));
+        }
     }
     bool bAttackMove = false;
     if (Root->TryGetBoolField(AttackMoveKey, bAttackMove))
@@ -815,6 +858,30 @@ bool FAkUGCRpgLockstepSession::Check(FAkUGCRpgRuntime& Runtime, const FAkUGCRpgN
         return true;
     }
 
+    // A shared order is checked for every unit it names: one sloppy extra must not slip past authority.
+    for (const FName& Named : Command.AllUnits())
+    {
+        const FAkUGCRpgUnitState* Named2 = Snapshot.Units.FindByPredicate(
+            [Named](const FAkUGCRpgUnitState& Candidate) { return Candidate.Id == Named; });
+        if (!Named2)
+        {
+            Fail(Error, FString::Printf(TEXT("unit '%s' does not exist"), *Named.ToString()));
+            return false;
+        }
+        if (!Named2->bAlive)
+        {
+            Fail(Error, FString::Printf(TEXT("unit '%s' is not alive"), *Named.ToString()));
+            return false;
+        }
+        if (Snapshot.Players.Num() > 0 && Runtime.GetUnitOwner(Named) != Command.Player)
+        {
+            if (bOwnershipViolation) { *bOwnershipViolation = true; }
+            Fail(Error, FString::Printf(TEXT("unit '%s' belongs to '%s', not '%s'"), *Named.ToString(),
+                *Runtime.GetUnitOwner(Named).ToString(), *Command.Player.ToString()));
+            return false;
+        }
+    }
+
     const FAkUGCRpgUnitState* Unit = Snapshot.Units.FindByPredicate(
         [&Command](const FAkUGCRpgUnitState& Candidate) { return Candidate.Id == Command.Actor; });
     if (!Unit)
@@ -826,17 +893,6 @@ bool FAkUGCRpgLockstepSession::Check(FAkUGCRpgRuntime& Runtime, const FAkUGCRpgN
     {
         Fail(Error, FString::Printf(TEXT("unit '%s' is not alive"), *Command.Actor.ToString()));
         return false;
-    }
-    if (Snapshot.Players.Num() > 0)
-    {
-        const FName Owner = Runtime.GetUnitOwner(Command.Actor);
-        if (Owner != Command.Player)
-        {
-            if (bOwnershipViolation) { *bOwnershipViolation = true; }
-            Fail(Error, FString::Printf(TEXT("unit '%s' belongs to '%s', not '%s'"),
-                *Command.Actor.ToString(), *Owner.ToString(), *Command.Player.ToString()));
-            return false;
-        }
     }
     if (Command.Type == EAkUGCRpgNetCommandType::Interact || Command.Type == EAkUGCRpgNetCommandType::Attack)
     {
@@ -861,17 +917,36 @@ bool FAkUGCRpgLockstepSession::Apply(FAkUGCRpgRuntime& Runtime, const FAkUGCRpgN
     case EAkUGCRpgNetCommandType::NoOp:
         return true;
     case EAkUGCRpgNetCommandType::OrderMove:
-        return Runtime.OrderMove(Command.Actor, Command.Location, Error, Command.bAttackMove);
+    {
+        // One command, one selection: every unit named gets the same order in the same frame.
+        for (const FName& Unit : Command.AllUnits())
+        {
+            if (!Runtime.OrderMove(Unit, Command.Location, Error, Command.bAttackMove)) { return false; }
+        }
+        return true;
+    }
     case EAkUGCRpgNetCommandType::CastAbility:
         return Runtime.CastAbility(Command.Actor, Command.Key, Command.Target, Error);
     case EAkUGCRpgNetCommandType::UseItem:
         return Runtime.UseItem(Command.Actor, Command.Slot, Command.Target, Error);
     case EAkUGCRpgNetCommandType::Interact:
-        return Runtime.Dispatch(EAkUGCRpgEventType::Interact, Command.Target, Command.Actor, Error);
+    {
+        for (const FName& Unit : Command.AllUnits())
+        {
+            if (!Runtime.Dispatch(EAkUGCRpgEventType::Interact, Command.Target, Unit, Error)) { return false; }
+        }
+        return true;
+    }
     case EAkUGCRpgNetCommandType::DialogButton:
         return Runtime.ClickDialogButton(Command.Key, Command.Target, Error);
     case EAkUGCRpgNetCommandType::Attack:
-        return Runtime.Attack(Command.Actor, Command.Target, Error);
+    {
+        for (const FName& Unit : Command.AllUnits())
+        {
+            if (!Runtime.Attack(Unit, Command.Target, Error)) { return false; }
+        }
+        return true;
+    }
     }
     Fail(Error, TEXT("unknown command type"));
     return false;

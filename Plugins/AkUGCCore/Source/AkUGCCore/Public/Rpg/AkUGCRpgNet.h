@@ -13,7 +13,9 @@ namespace AkUGCRpgNetLimits
 {
     /** Wire marker: a command that does not carry it is not ours and is refused outright. */
     inline constexpr const TCHAR* CommandFormat = TEXT("akugc.rpg.netcmd");
-    inline constexpr int32 CommandFormatVersion = 2;
+    inline constexpr int32 CommandFormatVersion = 3;
+    /** One order covers a selection, not a whole army: the same cap the selection itself uses. */
+    inline constexpr int32 MaxUnitsPerCommand = 64;
     /** war3's lobby cap; the authored document has its own, smaller, player limit. */
     inline constexpr int32 MaxPlayers = 24;
     /** Frame length bounds. 20 fps is the slowest we accept, matching war3's default turn rate order. */
@@ -95,6 +97,22 @@ struct AKUGCCORE_API FAkUGCRpgNetCommand
     int32 Slot = 0;
     /** OrderMove only: fight anything hostile met on the way, instead of walking past it. */
     bool bAttackMove = false;
+    /**
+     * The rest of a multi-unit order: `Actor` is the first selected unit, these are the others.
+     *
+     * War3 sends one order for a whole selection, and so does this: an empty list is exactly the old single-unit
+     * command, which keeps every existing path (and every recorded frame) meaning what it did.
+     */
+    TArray<FName> ExtraUnits;
+
+    /** Everything this command applies to: the actor first, then the extras. */
+    TArray<FName> AllUnits() const
+    {
+        TArray<FName> All;
+        if (!Actor.IsNone()) { All.Add(Actor); }
+        All.Append(ExtraUnits);
+        return All;
+    }
 };
 
 /**

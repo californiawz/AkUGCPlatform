@@ -269,7 +269,7 @@ void UAkUGCRpgNetSubsystem::StopRoom(const FString& Reason)
 }
 
 bool UAkUGCRpgNetSubsystem::SubmitLocalInput(EAkUGCRpgNetCommandType Type, FName Actor, FName Key, FName Target,
-    const FVector& Location, int32 SlotInInventory, bool bAttackMove)
+    const FVector& Location, int32 SlotInInventory, bool bAttackMove, const TArray<FName>& ExtraUnits)
 {
     if (!IsActive())
     {
@@ -283,6 +283,7 @@ bool UAkUGCRpgNetSubsystem::SubmitLocalInput(EAkUGCRpgNetCommandType Type, FName
     PendingInput.Location = Location;
     PendingInput.Slot = SlotInInventory;
     PendingInput.bAttackMove = bAttackMove;
+    PendingInput.ExtraUnits = ExtraUnits;
     bHasPendingInput = true;
     if (Role == EAkUGCRpgRoomRole::Guest)
     {
