@@ -17,6 +17,7 @@ namespace
     const TCHAR* const TargetKey = TEXT("target");
     const TCHAR* const LocationKey = TEXT("at");
     const TCHAR* const SlotKey = TEXT("slot");
+    const TCHAR* const AttackMoveKey = TEXT("am");
     const TCHAR* const FormatKey = TEXT("format");
     const TCHAR* const VersionKey = TEXT("version");
 
@@ -96,6 +97,11 @@ bool FAkUGCRpgNetCommandCodec::Validate(const FAkUGCRpgNetCommand& Command, FStr
         }
         return false;
     };
+
+    if (Command.bAttackMove && Command.Type != EAkUGCRpgNetCommandType::OrderMove)
+    {
+        return Fail(TEXT("only an order-move can be an attack-move"));
+    }
 
     if (Command.Frame < 0)
     {
@@ -201,6 +207,11 @@ bool FAkUGCRpgNetCommandCodec::Serialize(const FAkUGCRpgNetCommand& Command, FSt
     if (Command.Type == EAkUGCRpgNetCommandType::UseItem)
     {
         Root->SetNumberField(SlotKey, Command.Slot);
+    }
+    // Absent means false: only the odd case costs a field, which keeps every other command byte-identical.
+    if (Command.Type == EAkUGCRpgNetCommandType::OrderMove && Command.bAttackMove)
+    {
+        Root->SetBoolField(AttackMoveKey, true);
     }
 
     FString Text;
@@ -312,6 +323,12 @@ bool FAkUGCRpgNetCommandCodec::Deserialize(const FString& Json, FAkUGCRpgNetComm
     if (Root->TryGetNumberField(SlotKey, Slot))
     {
         Command.Slot = FMath::RoundToInt(Slot);
+    }
+    bool bAttackMove = false;
+    if (Root->TryGetBoolField(AttackMoveKey, bAttackMove))
+    {
+        // Only a move order can be an attack-move; anything else carrying the flag is refused by Validate.
+        Command.bAttackMove = bAttackMove;
     }
 
     if (!Validate(Command, Error))
@@ -844,7 +861,7 @@ bool FAkUGCRpgLockstepSession::Apply(FAkUGCRpgRuntime& Runtime, const FAkUGCRpgN
     case EAkUGCRpgNetCommandType::NoOp:
         return true;
     case EAkUGCRpgNetCommandType::OrderMove:
-        return Runtime.OrderMove(Command.Actor, Command.Location, Error);
+        return Runtime.OrderMove(Command.Actor, Command.Location, Error, Command.bAttackMove);
     case EAkUGCRpgNetCommandType::CastAbility:
         return Runtime.CastAbility(Command.Actor, Command.Key, Command.Target, Error);
     case EAkUGCRpgNetCommandType::UseItem:

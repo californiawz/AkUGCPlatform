@@ -40,6 +40,61 @@ namespace
         return Snapshot.Variables.FindRef(Id);
     }
 
+    /** The hero the story tests drive: the map's own entity, or the first friendly unit if the map renames it. */
+    FName FriendlyHero(const FAkUGCRpgDocument& Document, const FAkUGCRpgSnapshot& Snapshot)
+    {
+        if (Snapshot.Units.ContainsByPredicate([](const FAkUGCRpgUnitState& U)
+            { return U.bAlive && U.Id == FName(TEXT("hero")); }))
+        {
+            return FName(TEXT("hero"));
+        }
+        for (const FAkUGCRpgUnitState& Unit : Snapshot.Units)
+        {
+            const FAkUGCRpgUnitDefinition* Def = Document.Units.FindByPredicate(
+                [&Unit](const FAkUGCRpgUnitDefinition& D) { return D.Id == Unit.UnitId; });
+            if (Unit.bAlive && Def && Def->Faction == EAkUGCRpgFaction::Friendly) { return Unit.Id; }
+        }
+        return NAME_None;
+    }
+
+    /**
+     * Plays the hero the way a war3 player does, one decision per call: hit what is already in reach, otherwise
+     * attack-move towards the nearest hostile. Nothing here relies on the hero fighting by itself - that behaviour is
+     * opt-in now (autoAcquire), and this map leaves it off.
+     */
+    void DriveHero(FAkUGCRpgRuntime& Runtime, const FAkUGCRpgDocument& Document, FString& OutError)
+    {
+        const FAkUGCRpgSnapshot Snapshot = Runtime.GetSnapshot();
+        const FName HeroId = FriendlyHero(Document, Snapshot);
+        const FAkUGCRpgUnitState* Hero = HeroId.IsNone() ? nullptr : Snapshot.Units.FindByPredicate(
+            [HeroId](const FAkUGCRpgUnitState& U) { return U.Id == HeroId; });
+        if (!Hero || !Hero->bAlive) { return; }
+        const FAkUGCRpgUnitDefinition* HeroDef = Document.Units.FindByPredicate(
+            [Hero](const FAkUGCRpgUnitDefinition& D) { return D.Id == Hero->UnitId; });
+        if (!HeroDef) { return; }
+
+        const FAkUGCRpgUnitState* Nearest = nullptr;
+        double NearestDistance = TNumericLimits<double>::Max();
+        for (const FAkUGCRpgUnitState& Other : Snapshot.Units)
+        {
+            const FAkUGCRpgUnitDefinition* Def = Document.Units.FindByPredicate(
+                [&Other](const FAkUGCRpgUnitDefinition& D) { return D.Id == Other.UnitId; });
+            if (!Other.bAlive || !Def || Def->Faction != EAkUGCRpgFaction::Hostile) { continue; }
+            const double Distance = FVector::Dist2D(Hero->Location, Other.Location);
+            if (Distance < NearestDistance) { NearestDistance = Distance; Nearest = &Other; }
+        }
+        if (!Nearest) { return; }
+        if (NearestDistance <= HeroDef->AttackRange)
+        {
+            // In reach: swing. A refused swing (cooldown, dead victim) is normal and must not stop the driver.
+            FString Ignored;
+            Runtime.Attack(HeroId, Nearest->Id, &Ignored);
+            return;
+        }
+        FString Ignored;
+        Runtime.OrderMove(HeroId, Nearest->Location, &Ignored, /*bAttackMove*/ true);
+    }
+
     EAkUGCRpgQuestState QuestState(const FAkUGCRpgSnapshot& Snapshot, FName QuestId)
     {
         const FAkUGCRpgQuestProgress* Quest = Snapshot.Quests.FindByPredicate(
@@ -211,8 +266,16 @@ bool FAkUGCRpgStoryMapTest::RunTest(const FString& Parameters)
         Schedule.Dispatch(EAkUGCRpgEventType::Interact, FName(TEXT("quest_giver")), FName(TEXT("hero")), &Error));
     TestTrue(TEXT("...and accepts the job"),
         Schedule.ClickDialogButton(FName(TEXT("village_gate")), FName(TEXT("btn_accept")), &Error));
-    // Two hundred seconds is enough for the whole wave schedule to play out (measured: cleared at ~168s).
-    TestTrue(TEXT("Two hundred seconds pass"), Schedule.AdvanceTime(200.0, &Error));
+    // Four hundred half-second steps, each one a player decision, is enough for the whole schedule to play out.
+    for (int32 Step = 0; Step < 400; ++Step)
+    {
+        DriveHero(Schedule, Document, Error);
+        if (!Schedule.AdvanceTime(0.5, &Error))
+        {
+            AddError(Error);
+            return false;
+        }
+    }
     const FAkUGCRpgSnapshot Scheduled = Schedule.GetSnapshot();
     TestTrue(TEXT("Waves were announced"), ReadVariable(Scheduled, FName(TEXT("wave"))) >= 2);
     TestTrue(TEXT("Brutes were sent"), ReadVariable(Scheduled, FName(TEXT("brutes_sent"))) >= 1);
@@ -234,6 +297,7 @@ bool FAkUGCRpgStoryMapTest::RunTest(const FString& Parameters)
                 KillsWhenBossAppeared = ReadVariable(Snapshot, FName(TEXT("kills")));
             }
         }
+        DriveHero(Runtime, Document, Error);
         if (!Runtime.AdvanceTime(1.0, &Error))
         {
             AddError(Error);
@@ -241,6 +305,8 @@ bool FAkUGCRpgStoryMapTest::RunTest(const FString& Parameters)
         }
         Snapshot = Runtime.GetSnapshot();
     }
+    TestTrue(TEXT("An idle hero does not win the map by itself"),
+        ReadVariable(Runtime.GetSnapshot(), FName(TEXT("boss_done"))) == 1);
     TestTrue(TEXT("The chieftain was summoned by the story"), !ChieftainId.IsNone());
     TestTrue(TEXT("...after the waves were cleared"), KillsWhenBossAppeared >= 8);
     TestTrue(TEXT("The hero levelled while the waves came"), FindUnit(Snapshot, FName(TEXT("hero")))->Level >= 3);
@@ -319,6 +385,7 @@ bool FAkUGCRpgMapPacingTest::RunTest(const FString& Parameters)
     FAkUGCRpgSnapshot Snapshot = Runtime.GetSnapshot();
     for (int32 Step = 0; Step < 2400 && BossDownAt < 0.0; ++Step)
     {
+        DriveHero(Runtime, Document, Error);
         if (!Runtime.AdvanceTime(0.5, &Error))
         {
             AddError(Error);
@@ -383,6 +450,94 @@ bool FAkUGCRpgClickOrderTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Only move is a ground command"), FAkUGCRpgClickOrder::IsGroundCommand(EAkUGCRpgNetCommandType::OrderMove));
     TestFalse(TEXT("...not attack"), FAkUGCRpgClickOrder::IsGroundCommand(EAkUGCRpgNetCommandType::Attack));
     TestFalse(TEXT("...not interact"), FAkUGCRpgClickOrder::IsGroundCommand(EAkUGCRpgNetCommandType::Interact));
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgIdleAcquireTest,"AkUGC.Core.Rpg.IdleAcquire",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgIdleAcquireTest::RunTest(const FString& Parameters)
+{
+    // 一张最小地图：英雄站在 200 距离外，敌人一动不动。三种驱动方式分别验证"什么时候才会打起来"。
+    auto BuildDocument = [](bool bAutoAcquire, FAkUGCRpgDocument& Out)
+    {
+        Out.DisplayName = TEXT("idle-acquire");
+        FAkUGCRpgUnitDefinition Hero;
+        Hero.Id = FName(TEXT("hero_unit"));
+        Hero.DisplayName = TEXT("hero");
+        Hero.MaxHealth = 500.0;
+        Hero.AttackDamage = 40.0;
+        Hero.AttackRange = 400.0;
+        Hero.Faction = EAkUGCRpgFaction::Friendly;
+        Hero.AcquireRange = 400.0;
+        Hero.bAutoAcquireIdle = bAutoAcquire;
+        Out.Units.Add(Hero);
+        FAkUGCRpgUnitDefinition Grunt;
+        Grunt.Id = FName(TEXT("grunt_unit"));
+        Grunt.DisplayName = TEXT("grunt");
+        Grunt.MaxHealth = 100.0;
+        Grunt.AttackDamage = 0.0;
+        Grunt.AttackRange = 10.0;
+        Grunt.Faction = EAkUGCRpgFaction::Hostile;
+        Grunt.AcquireRange = 0.0;
+        Out.Units.Add(Grunt);
+        FAkUGCRpgEntityDefinition HeroEntity;
+        HeroEntity.Id = FName(TEXT("hero"));
+        HeroEntity.UnitId = Hero.Id;
+        HeroEntity.Location = FVector::ZeroVector;
+        Out.Entities.Add(HeroEntity);
+        FAkUGCRpgEntityDefinition GruntEntity;
+        GruntEntity.Id = FName(TEXT("grunt"));
+        GruntEntity.UnitId = Grunt.Id;
+        GruntEntity.Location = FVector(200.0, 0.0, 0.0);
+        Out.Entities.Add(GruntEntity);
+    };
+    auto GruntHealth = [](const FAkUGCRpgRuntime& Runtime)
+    {
+        const FAkUGCRpgSnapshot Snapshot = Runtime.GetSnapshot();
+        const FAkUGCRpgUnitState* Grunt = Snapshot.Units.FindByPredicate([](const FAkUGCRpgUnitState& U)
+        {
+            return U.Id == FName(TEXT("grunt"));
+        });
+        return Grunt ? Grunt->CurrentHealth : -1.0;
+    };
+
+    FString Error;
+    {
+        // Default: standing next to an enemy is not a fight.
+        FAkUGCRpgDocument Document;
+        BuildDocument(false, Document);
+        FAkUGCRpgRuntime Runtime;
+        if (!TestTrue(TEXT("The idle document loads"), Runtime.Load(Document, &Error))
+            || !TestTrue(TEXT("...and starts"), Runtime.Start(&Error)))
+        {
+            AddError(Error);
+            return false;
+        }
+        for (int32 Step = 0; Step < 10; ++Step) { Runtime.AdvanceTime(0.5, &Error); }
+        TestEqual(TEXT("An idle hero does not attack on its own"), GruntHealth(Runtime), 100.0);
+        // ...but an explicit order still works, which is the whole point of turning the automatic one off.
+        TestTrue(TEXT("An ordered attack lands"), Runtime.Attack(FName(TEXT("hero")), FName(TEXT("grunt")), &Error));
+        TestTrue(TEXT("...and hurts"), GruntHealth(Runtime) < 100.0);
+    }
+    {
+        // Opt-in: a guard that does attack whatever comes near it.
+        FAkUGCRpgDocument Document;
+        BuildDocument(true, Document);
+        FAkUGCRpgRuntime Runtime;
+        TestTrue(TEXT("The guard document loads"), Runtime.Load(Document, &Error) && Runtime.Start(&Error));
+        for (int32 Step = 0; Step < 10; ++Step) { Runtime.AdvanceTime(0.5, &Error); }
+        TestTrue(TEXT("A unit that opted in fights while idle"), GruntHealth(Runtime) < 100.0);
+    }
+    {
+        // Attack-move: the player said "go there and fight", so the hero engages on the way without opting in.
+        FAkUGCRpgDocument Document;
+        BuildDocument(false, Document);
+        FAkUGCRpgRuntime Runtime;
+        TestTrue(TEXT("The attack-move document loads"), Runtime.Load(Document, &Error) && Runtime.Start(&Error));
+        TestTrue(TEXT("The attack-move order is accepted"),
+            Runtime.OrderMove(FName(TEXT("hero")), FVector(600.0, 0.0, 0.0), &Error, /*bAttackMove*/ true));
+        for (int32 Step = 0; Step < 10; ++Step) { Runtime.AdvanceTime(0.5, &Error); }
+        TestTrue(TEXT("An attack-move engages what it walks past"), GruntHealth(Runtime) < 100.0);
+    }
     return true;
 }
 #endif

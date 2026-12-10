@@ -2,100 +2,429 @@
   "schemaVersion": 1,
   "displayName": "掠夺者来袭：刷怪、单位命令与警戒AI",
   "units": [
-    {"id":"hero_unit","displayName":"守村人","maxHealth":300,"attackDamage":45,"attackRange":500,"faction":"Friendly"},
-    {"id":"guard_unit","displayName":"村庄卫兵","maxHealth":260,"attackDamage":25,"attackRange":180,"faction":"Friendly","moveSpeed":260,"acquireRange":700},
-    {"id":"elder_unit","displayName":"村长","maxHealth":200,"attackDamage":0,"attackRange":200,"faction":"Neutral"},
-    {"id":"raider","displayName":"豺狼人掠夺者","maxHealth":90,"attackDamage":12,"attackRange":160,"faction":"Hostile","moveSpeed":220,"attackCooldown":1.5,"acquireRange":600}
+    {
+      "id": "hero_unit",
+      "displayName": "守村人",
+      "maxHealth": 300,
+      "attackDamage": 45,
+      "attackRange": 500,
+      "faction": "Friendly"
+    },
+    {
+      "id": "guard_unit",
+      "displayName": "村庄卫兵",
+      "maxHealth": 260,
+      "attackDamage": 25,
+      "attackRange": 180,
+      "faction": "Friendly",
+      "moveSpeed": 260,
+      "acquireRange": 700,
+      "autoAcquire": true
+    },
+    {
+      "id": "elder_unit",
+      "displayName": "村长",
+      "maxHealth": 200,
+      "attackDamage": 0,
+      "attackRange": 200,
+      "faction": "Neutral"
+    },
+    {
+      "id": "raider",
+      "displayName": "豺狼人掠夺者",
+      "maxHealth": 90,
+      "attackDamage": 12,
+      "attackRange": 160,
+      "faction": "Hostile",
+      "moveSpeed": 220,
+      "attackCooldown": 1.5,
+      "acquireRange": 600,
+      "autoAcquire": true
+    }
   ],
   "items": [],
   "entities": [
-    {"id":"hero","unitId":"hero_unit","location":{"x":0,"y":0,"z":0}},
-    {"id":"elder","unitId":"elder_unit","location":{"x":-700,"y":0,"z":0}},
-    {"id":"guard_1","unitId":"guard_unit","location":{"x":-300,"y":-250,"z":0}},
-    {"id":"guard_2","unitId":"guard_unit","location":{"x":-300,"y":250,"z":0}}
+    {
+      "id": "hero",
+      "unitId": "hero_unit",
+      "location": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      }
+    },
+    {
+      "id": "elder",
+      "unitId": "elder_unit",
+      "location": {
+        "x": -700,
+        "y": 0,
+        "z": 0
+      }
+    },
+    {
+      "id": "guard_1",
+      "unitId": "guard_unit",
+      "location": {
+        "x": -300,
+        "y": -250,
+        "z": 0
+      }
+    },
+    {
+      "id": "guard_2",
+      "unitId": "guard_unit",
+      "location": {
+        "x": -300,
+        "y": 250,
+        "z": 0
+      }
+    }
   ],
   "regions": [
-    {"id":"village","center":{"x":-300,"y":0,"z":0},"extent":{"x":600,"y":600,"z":300}},
-    {"id":"den","center":{"x":2200,"y":0,"z":0},"extent":{"x":250,"y":350,"z":300}}
+    {
+      "id": "village",
+      "center": {
+        "x": -300,
+        "y": 0,
+        "z": 0
+      },
+      "extent": {
+        "x": 600,
+        "y": 600,
+        "z": 300
+      }
+    },
+    {
+      "id": "den",
+      "center": {
+        "x": 2200,
+        "y": 0,
+        "z": 0
+      },
+      "extent": {
+        "x": 250,
+        "y": 350,
+        "z": 300
+      }
+    }
   ],
   "variables": [
-    {"id":"wave","initialValue":0},
-    {"id":"slain","initialValue":0},
-    {"id":"gold","initialValue":0},
-    {"id":"reward","initialValue":0}
+    {
+      "id": "wave",
+      "initialValue": 0
+    },
+    {
+      "id": "slain",
+      "initialValue": 0
+    },
+    {
+      "id": "gold",
+      "initialValue": 0
+    },
+    {
+      "id": "reward",
+      "initialValue": 0
+    }
   ],
   "triggers": [
     {
-      "id":"intro","displayName":"开场说明","bEnabled":true,"event":"GameStart","eventKey":"",
-      "conditions":[],
-      "actions":[
-        {"type":"Message","key":"","amount":0,"text":"掠夺者每 15 秒从东方巢穴出发，第 N 波会来 N+1 只。卫兵会自动迎战；守住三波后找村长领赏。"}
+      "id": "intro",
+      "displayName": "开场说明",
+      "bEnabled": true,
+      "event": "GameStart",
+      "eventKey": "",
+      "conditions": [],
+      "actions": [
+        {
+          "type": "Message",
+          "key": "",
+          "amount": 0,
+          "text": "掠夺者每 15 秒从东方巢穴出发，第 N 波会来 N+1 只。卫兵会自动迎战；守住三波后找村长领赏。"
+        }
       ]
     },
     {
-      "id":"raid","displayName":"每15秒发动一波袭击","bEnabled":true,"event":"Timer","eventKey":"","timerPeriodSeconds":15,"bTimerRepeating":true,
-      "conditions":[{"variable":"wave","operator":"Less","value":3}],
-      "actions":[
-        {"type":"AddVariable","key":"wave","amount":1,"text":""},
-        {"type":"CreateUnit","key":"raider","amount":0,"amountExpression":{"left":{"type":"Variable","value":0,"maxValue":0,"key":"wave"},"operator":"Add","right":{"type":"Literal","value":1,"maxValue":0,"key":""}},"text":"","target":"den"},
-        {"type":"ForEachUnitInRegion","key":"den","amount":0,"text":""},
-        {"type":"OrderMove","key":"","amount":1,"text":"","target":"village"},
-        {"type":"End","key":"","amount":0,"text":""},
-        {"type":"Message","key":"","amount":0,"text":"第 {wave} 波掠夺者从巢穴出发了！"}
-      ]
-    },
-    {
-      "id":"raider_slain","displayName":"击退掠夺者","bEnabled":true,"event":"UnitKilled","eventKey":"raider",
-      "conditions":[],
-      "actions":[
-        {"type":"AddVariable","key":"slain","amount":1,"text":""},
-        {"type":"AddVariable","key":"gold","amount":10,"text":""},
-        {"type":"Message","key":"","amount":0,"text":"击退掠夺者 {slain} 只，赏金 {gold}。"}
-      ]
-    },
-    {
-      "id":"raid_repelled","displayName":"三波全部击退","bEnabled":true,"event":"UnitKilled","eventKey":"raider",
-      "conditions":[
-        {"variable":"wave","operator":"GreaterOrEqual","value":3},
-        {"variable":"","operator":"Equal","value":0,"leftExpression":{"left":{"type":"AliveUnits","value":0,"maxValue":0,"key":"raider"},"operator":"None","right":{"type":"Literal","value":0,"maxValue":0,"key":""}}},
-        {"variable":"reward","operator":"Equal","value":0}
+      "id": "raid",
+      "displayName": "每15秒发动一波袭击",
+      "bEnabled": true,
+      "event": "Timer",
+      "eventKey": "",
+      "timerPeriodSeconds": 15,
+      "bTimerRepeating": true,
+      "conditions": [
+        {
+          "variable": "wave",
+          "operator": "Less",
+          "value": 3
+        }
       ],
-      "actions":[
-        {"type":"SetVariable","key":"reward","amount":1,"text":""},
-        {"type":"Message","key":"","amount":0,"text":"三波掠夺者全部击退！去找村长领取奖励。"}
+      "actions": [
+        {
+          "type": "AddVariable",
+          "key": "wave",
+          "amount": 1,
+          "text": ""
+        },
+        {
+          "type": "CreateUnit",
+          "key": "raider",
+          "amount": 0,
+          "amountExpression": {
+            "left": {
+              "type": "Variable",
+              "value": 0,
+              "maxValue": 0,
+              "key": "wave"
+            },
+            "operator": "Add",
+            "right": {
+              "type": "Literal",
+              "value": 1,
+              "maxValue": 0,
+              "key": ""
+            }
+          },
+          "text": "",
+          "target": "den"
+        },
+        {
+          "type": "ForEachUnitInRegion",
+          "key": "den",
+          "amount": 0,
+          "text": ""
+        },
+        {
+          "type": "OrderMove",
+          "key": "",
+          "amount": 1,
+          "text": "",
+          "target": "village"
+        },
+        {
+          "type": "End",
+          "key": "",
+          "amount": 0,
+          "text": ""
+        },
+        {
+          "type": "Message",
+          "key": "",
+          "amount": 0,
+          "text": "第 {wave} 波掠夺者从巢穴出发了！"
+        }
       ]
     },
     {
-      "id":"guard_fallen","displayName":"卫兵阵亡","bEnabled":true,"event":"UnitKilled","eventKey":"guard_unit",
-      "conditions":[],
-      "actions":[
-        {"type":"Message","key":"","amount":0,"text":"一名卫兵倒下了！可以花 30 金币向村长招募新卫兵。"}
+      "id": "raider_slain",
+      "displayName": "击退掠夺者",
+      "bEnabled": true,
+      "event": "UnitKilled",
+      "eventKey": "raider",
+      "conditions": [],
+      "actions": [
+        {
+          "type": "AddVariable",
+          "key": "slain",
+          "amount": 1,
+          "text": ""
+        },
+        {
+          "type": "AddVariable",
+          "key": "gold",
+          "amount": 10,
+          "text": ""
+        },
+        {
+          "type": "Message",
+          "key": "",
+          "amount": 0,
+          "text": "击退掠夺者 {slain} 只，赏金 {gold}。"
+        }
       ]
     },
     {
-      "id":"hero_fallen","displayName":"守村人倒下","bEnabled":true,"event":"UnitKilled","eventKey":"hero_unit",
-      "conditions":[],
-      "actions":[
-        {"type":"Message","key":"","amount":0,"text":"你倒下了……按 Enter 重新开始。"}
+      "id": "raid_repelled",
+      "displayName": "三波全部击退",
+      "bEnabled": true,
+      "event": "UnitKilled",
+      "eventKey": "raider",
+      "conditions": [
+        {
+          "variable": "wave",
+          "operator": "GreaterOrEqual",
+          "value": 3
+        },
+        {
+          "variable": "",
+          "operator": "Equal",
+          "value": 0,
+          "leftExpression": {
+            "left": {
+              "type": "AliveUnits",
+              "value": 0,
+              "maxValue": 0,
+              "key": "raider"
+            },
+            "operator": "None",
+            "right": {
+              "type": "Literal",
+              "value": 0,
+              "maxValue": 0,
+              "key": ""
+            }
+          }
+        },
+        {
+          "variable": "reward",
+          "operator": "Equal",
+          "value": 0
+        }
+      ],
+      "actions": [
+        {
+          "type": "SetVariable",
+          "key": "reward",
+          "amount": 1,
+          "text": ""
+        },
+        {
+          "type": "Message",
+          "key": "",
+          "amount": 0,
+          "text": "三波掠夺者全部击退！去找村长领取奖励。"
+        }
       ]
     },
     {
-      "id":"elder_talk","displayName":"与村长交谈","bEnabled":true,"event":"Interact","eventKey":"elder",
-      "conditions":[],
-      "actions":[
-        {"type":"If","key":"","amount":0,"text":"","condition":{"variable":"reward","operator":"Equal","value":1}},
-        {"type":"AddVariable","key":"gold","amount":100,"text":""},
-        {"type":"SetVariable","key":"reward","amount":2,"text":""},
-        {"type":"Message","key":"","amount":0,"text":"村长奖励 100 金币。总金币 {gold}。"},
-        {"type":"Else","key":"","amount":0,"text":""},
-        {"type":"If","key":"","amount":0,"text":"","condition":{"variable":"gold","operator":"GreaterOrEqual","value":30}},
-        {"type":"AddVariable","key":"gold","amount":-30,"text":""},
-        {"type":"CreateUnit","key":"guard_unit","amount":1,"text":"","target":"village"},
-        {"type":"Message","key":"","amount":0,"text":"花费 30 金币招募了一名卫兵，剩余金币 {gold}。"},
-        {"type":"Else","key":"","amount":0,"text":""},
-        {"type":"Message","key":"","amount":0,"text":"村长：击退掠夺者可得赏金，30 金币可以招募一名卫兵。"},
-        {"type":"End","key":"","amount":0,"text":""},
-        {"type":"End","key":"","amount":0,"text":""}
+      "id": "guard_fallen",
+      "displayName": "卫兵阵亡",
+      "bEnabled": true,
+      "event": "UnitKilled",
+      "eventKey": "guard_unit",
+      "conditions": [],
+      "actions": [
+        {
+          "type": "Message",
+          "key": "",
+          "amount": 0,
+          "text": "一名卫兵倒下了！可以花 30 金币向村长招募新卫兵。"
+        }
+      ]
+    },
+    {
+      "id": "hero_fallen",
+      "displayName": "守村人倒下",
+      "bEnabled": true,
+      "event": "UnitKilled",
+      "eventKey": "hero_unit",
+      "conditions": [],
+      "actions": [
+        {
+          "type": "Message",
+          "key": "",
+          "amount": 0,
+          "text": "你倒下了……按 Enter 重新开始。"
+        }
+      ]
+    },
+    {
+      "id": "elder_talk",
+      "displayName": "与村长交谈",
+      "bEnabled": true,
+      "event": "Interact",
+      "eventKey": "elder",
+      "conditions": [],
+      "actions": [
+        {
+          "type": "If",
+          "key": "",
+          "amount": 0,
+          "text": "",
+          "condition": {
+            "variable": "reward",
+            "operator": "Equal",
+            "value": 1
+          }
+        },
+        {
+          "type": "AddVariable",
+          "key": "gold",
+          "amount": 100,
+          "text": ""
+        },
+        {
+          "type": "SetVariable",
+          "key": "reward",
+          "amount": 2,
+          "text": ""
+        },
+        {
+          "type": "Message",
+          "key": "",
+          "amount": 0,
+          "text": "村长奖励 100 金币。总金币 {gold}。"
+        },
+        {
+          "type": "Else",
+          "key": "",
+          "amount": 0,
+          "text": ""
+        },
+        {
+          "type": "If",
+          "key": "",
+          "amount": 0,
+          "text": "",
+          "condition": {
+            "variable": "gold",
+            "operator": "GreaterOrEqual",
+            "value": 30
+          }
+        },
+        {
+          "type": "AddVariable",
+          "key": "gold",
+          "amount": -30,
+          "text": ""
+        },
+        {
+          "type": "CreateUnit",
+          "key": "guard_unit",
+          "amount": 1,
+          "text": "",
+          "target": "village"
+        },
+        {
+          "type": "Message",
+          "key": "",
+          "amount": 0,
+          "text": "花费 30 金币招募了一名卫兵，剩余金币 {gold}。"
+        },
+        {
+          "type": "Else",
+          "key": "",
+          "amount": 0,
+          "text": ""
+        },
+        {
+          "type": "Message",
+          "key": "",
+          "amount": 0,
+          "text": "村长：击退掠夺者可得赏金，30 金币可以招募一名卫兵。"
+        },
+        {
+          "type": "End",
+          "key": "",
+          "amount": 0,
+          "text": ""
+        },
+        {
+          "type": "End",
+          "key": "",
+          "amount": 0,
+          "text": ""
+        }
       ]
     }
   ]

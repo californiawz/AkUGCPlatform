@@ -215,6 +215,14 @@ namespace AkUGCRpgDocumentPrivate
         return true;
     }
 
+    bool Bool(const FObject& Object, const TCHAR* Key, bool& Out, FString* Error)
+    {
+        const FValue Value = Field(Object, Key, EJson::Boolean);
+        if (!Value.IsValid()) { return Fail(Error, FString::Printf(TEXT("%s must be a boolean."), Key)); }
+        Out = Value->AsBool();
+        return true;
+    }
+
     template <typename T, size_t N>
     bool Enum(const FObject& Object, const TCHAR* Key, T& Out, const TCHAR* const (&Names)[N], FString* Error)
     {
@@ -571,7 +579,7 @@ namespace AkUGCRpgDocumentPrivate
                 return Fields(U, { TEXT("id"), TEXT("displayName"), TEXT("maxHealth"), TEXT("attackDamage"), TEXT("attackRange"), TEXT("faction") }, E,
                         { TEXT("moveSpeed"), TEXT("attackCooldown"), TEXT("acquireRange"), TEXT("maxMana"), TEXT("manaRegen"), TEXT("abilities"),
                           TEXT("inventorySlots"), TEXT("drops"), TEXT("threatWeight"), TEXT("experienceBounty"),
-                          TEXT("levelExperience"), TEXT("levelHealthGrowth"), TEXT("levelDamageGrowth"), TEXT("maxLevel") })
+                          TEXT("levelExperience"), TEXT("levelHealthGrowth"), TEXT("levelDamageGrowth"), TEXT("maxLevel"), TEXT("autoAcquire") })
                     && Name(U, TEXT("id"), V.Id, E)
                     && String(U, TEXT("displayName"), V.DisplayName, AkUGCRpgLimits::MaxDisplayNameLength, E)
                     && Number(U, TEXT("maxHealth"), V.MaxHealth, E)
@@ -589,6 +597,7 @@ namespace AkUGCRpgDocumentPrivate
                     && OptionalNumber(U, TEXT("levelHealthGrowth"), 0.0, V.LevelHealthGrowth, E)
                     && OptionalNumber(U, TEXT("levelDamageGrowth"), 0.0, V.LevelDamageGrowth, E)
                     && (!Has(U, TEXT("maxLevel")) || Integer(U, TEXT("maxLevel"), V.MaxLevel, E))
+                    && (!Has(U, TEXT("autoAcquire")) || Bool(U, TEXT("autoAcquire"), V.bAutoAcquireIdle, E))
                     && OptionalNames(U, TEXT("abilities"), V.Abilities, AkUGCRpgLimits::MaxAbilitiesPerUnit, E)
                     && (!Has(U, TEXT("inventorySlots")) || (Integer(U, TEXT("inventorySlots"), V.InventorySlots, E)
                         && (V.InventorySlots != 0 || Fail(E, TEXT("inventorySlots must be omitted when it equals its default.")))))
@@ -952,6 +961,7 @@ namespace AkUGCRpgDocumentPrivate
             if (V.LevelHealthGrowth != 0.0) { I->SetNumberField(TEXT("levelHealthGrowth"), V.LevelHealthGrowth); }
             if (V.LevelDamageGrowth != 0.0) { I->SetNumberField(TEXT("levelDamageGrowth"), V.LevelDamageGrowth); }
             if (V.MaxLevel != 1) { I->SetNumberField(TEXT("maxLevel"), V.MaxLevel); }
+            if (V.bAutoAcquireIdle) { I->SetBoolField(TEXT("autoAcquire"), true); }
             if (!V.Abilities.IsEmpty())
             {
                 TArray<FValue> Names;

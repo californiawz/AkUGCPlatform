@@ -92,7 +92,7 @@ public:
 
     /** Local player intent for the next frame the room will run; false leaves standalone handling in charge. */
     bool SubmitLocalInput(EAkUGCRpgNetCommandType Type, FName Actor, FName Key, FName Target,
-        const FVector& Location, int32 SlotInInventory);
+        const FVector& Location, int32 SlotInInventory, bool bAttackMove = false);
 
     // --- server side, driven by AAkUGCRpgPlayerController's Server RPCs.
     /** RequestedSlot names the seat the guest asks for; a seat the relay already gave up is reclaimed. */

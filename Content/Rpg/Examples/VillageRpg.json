@@ -39,6 +39,7 @@
       "faction": "Hostile",
       "moveSpeed": 260,
       "acquireRange": 460,
+      "autoAcquire": true,
       "experienceBounty": 45,
       "drops": [
         {
@@ -56,6 +57,7 @@
       "faction": "Hostile",
       "moveSpeed": 240,
       "acquireRange": 480,
+      "autoAcquire": true,
       "experienceBounty": 80,
       "drops": [
         {
@@ -73,6 +75,7 @@
       "faction": "Hostile",
       "moveSpeed": 270,
       "acquireRange": 700,
+      "autoAcquire": true,
       "threatWeight": 3.0,
       "experienceBounty": 220,
       "drops": [

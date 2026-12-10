@@ -171,7 +171,7 @@ bool FAkUGCRpgUnitOrderTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("Attacker idles after kill"), Unit(R, TEXT("hero"))->Order, EAkUGCRpgUnitOrder::None);
 
     // Acquisition AI with leash.
-    D = Base(); D.Units[2].AcquireRange = 600;
+    D = Base(); D.Units[2].AcquireRange = 600; D.Units[2].bAutoAcquireIdle = true;
     if (!R.Load(D, &Error) || !R.Start(&Error)) { AddError(Error); return false; }
     TestTrue(TEXT("Out of acquire range"), Run(R, 1.0, Error));
     TestEqual(TEXT("Idle while far"), Unit(R, TEXT("wolf_2"))->Order, EAkUGCRpgUnitOrder::None);
@@ -185,7 +185,7 @@ bool FAkUGCRpgUnitOrderTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Leashed back to anchor"), Unit(R, TEXT("wolf_2"))->Location.Equals(Anchor, 0.01) && Unit(R, TEXT("wolf_2"))->Order == EAkUGCRpgUnitOrder::None);
 
     // Attack-move fights on the way, then resumes toward its goal; Neutral units are not enemies.
-    D = Base(); D.Units[2].AcquireRange = 600;
+    D = Base(); D.Units[2].AcquireRange = 600; D.Units[2].bAutoAcquireIdle = true;
     D.Triggers = { OnStart({ Action(EAT::OrderMove, TEXT("wolf_2"), 1, TEXT("quest_giver")) }) };
     if (!R.Load(D, &Error) || !R.Start(&Error)) { AddError(Error); return false; }
     TestTrue(TEXT("March"), Run(R, 2.0, Error));

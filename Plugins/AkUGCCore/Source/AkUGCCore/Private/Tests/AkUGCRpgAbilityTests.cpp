@@ -183,7 +183,7 @@ bool FAkUGCRpgAbilityAITest::RunTest(const FString& Parameters)
     FString Error;
     FAkUGCRpgRuntime R;
     auto D = Arcane();
-    D.Units[2].AcquireRange = 600;
+    D.Units[2].AcquireRange = 600; D.Units[2].bAutoAcquireIdle = true;
     if (!R.Load(D, &Error) || !R.Start(&Error)) { AddError(Error); return false; }
     TestTrue(TEXT("Idle far away"), Run(R, 0.5, Error));
     TestFalse(TEXT("No reason to rage"), Has(Unit(R, TEXT("wolf_2")), TEXT("fury")));
@@ -198,7 +198,7 @@ bool FAkUGCRpgAbilityAITest::RunTest(const FString& Parameters)
 
     // Ally heals target the most wounded ally within range.
     D = Arcane();
-    D.Units[1].Abilities = { TEXT("heal") }; D.Units[1].AcquireRange = 600; D.Units[1].Faction = EAkUGCRpgFaction::Friendly; D.Units[1].MaxMana = 50;
+    D.Units[1].Abilities = { TEXT("heal") }; D.Units[1].AcquireRange = 600; D.Units[1].bAutoAcquireIdle = true; D.Units[1].Faction = EAkUGCRpgFaction::Friendly; D.Units[1].MaxMana = 50;
     if (!R.Load(D, &Error) || !R.Start(&Error)) { AddError(Error); return false; }
     R.Damage(TEXT("wolf_1"), TEXT("hero"), 200, &Error);
     TestTrue(TEXT("Healer reacts"), Run(R, 0.1, Error));

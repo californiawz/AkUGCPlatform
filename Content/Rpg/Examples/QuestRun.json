@@ -2,115 +2,417 @@
   "schemaVersion": 1,
   "displayName": "巡逻任务：任务日志、击杀目标与复命",
   "units": [
-    {"id":"hero_unit","displayName":"守望者","maxHealth":320,"attackDamage":32,"attackRange":300,"faction":"Friendly","acquireRange":400},
-    {"id":"veteran_unit","displayName":"老兵洛恩","maxHealth":200,"attackDamage":0,"attackRange":200,"faction":"Neutral"},
-    {"id":"wolf","displayName":"森林野狼","maxHealth":90,"attackDamage":10,"attackRange":160,"faction":"Hostile","moveSpeed":240,"attackCooldown":1.3,"acquireRange":300},
-    {"id":"bandit","displayName":"拦路强盗","maxHealth":180,"attackDamage":18,"attackRange":200,"faction":"Hostile","moveSpeed":250,"acquireRange":400}
+    {
+      "id": "hero_unit",
+      "displayName": "守望者",
+      "maxHealth": 320,
+      "attackDamage": 32,
+      "attackRange": 300,
+      "faction": "Friendly",
+      "acquireRange": 400,
+      "autoAcquire": true
+    },
+    {
+      "id": "veteran_unit",
+      "displayName": "老兵洛恩",
+      "maxHealth": 200,
+      "attackDamage": 0,
+      "attackRange": 200,
+      "faction": "Neutral"
+    },
+    {
+      "id": "wolf",
+      "displayName": "森林野狼",
+      "maxHealth": 90,
+      "attackDamage": 10,
+      "attackRange": 160,
+      "faction": "Hostile",
+      "moveSpeed": 240,
+      "attackCooldown": 1.3,
+      "acquireRange": 300,
+      "autoAcquire": true
+    },
+    {
+      "id": "bandit",
+      "displayName": "拦路强盗",
+      "maxHealth": 180,
+      "attackDamage": 18,
+      "attackRange": 200,
+      "faction": "Hostile",
+      "moveSpeed": 250,
+      "acquireRange": 400,
+      "autoAcquire": true
+    }
   ],
   "items": [
-    {"id":"wolf_pelt","displayName":"狼皮"},
-    {"id":"bandit_token","displayName":"强盗徽记"}
+    {
+      "id": "wolf_pelt",
+      "displayName": "狼皮"
+    },
+    {
+      "id": "bandit_token",
+      "displayName": "强盗徽记"
+    }
   ],
   "entities": [
-    {"id":"hero","unitId":"hero_unit","location":{"x":0,"y":0,"z":0}},
-    {"id":"veteran","unitId":"veteran_unit","location":{"x":-400,"y":0,"z":0}},
-    {"id":"wolf_1","unitId":"wolf","location":{"x":2000,"y":-300,"z":0}},
-    {"id":"wolf_2","unitId":"wolf","location":{"x":2200,"y":200,"z":0}},
-    {"id":"wolf_3","unitId":"wolf","location":{"x":2400,"y":-100,"z":0}},
-    {"id":"bandit_1","unitId":"bandit","location":{"x":2900,"y":300,"z":0}}
+    {
+      "id": "hero",
+      "unitId": "hero_unit",
+      "location": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      }
+    },
+    {
+      "id": "veteran",
+      "unitId": "veteran_unit",
+      "location": {
+        "x": -400,
+        "y": 0,
+        "z": 0
+      }
+    },
+    {
+      "id": "wolf_1",
+      "unitId": "wolf",
+      "location": {
+        "x": 2000,
+        "y": -300,
+        "z": 0
+      }
+    },
+    {
+      "id": "wolf_2",
+      "unitId": "wolf",
+      "location": {
+        "x": 2200,
+        "y": 200,
+        "z": 0
+      }
+    },
+    {
+      "id": "wolf_3",
+      "unitId": "wolf",
+      "location": {
+        "x": 2400,
+        "y": -100,
+        "z": 0
+      }
+    },
+    {
+      "id": "bandit_1",
+      "unitId": "bandit",
+      "location": {
+        "x": 2900,
+        "y": 300,
+        "z": 0
+      }
+    }
   ],
   "regions": [
-    {"id":"forest","center":{"x":2200,"y":0,"z":0},"extent":{"x":600,"y":600,"z":300}},
-    {"id":"camp","center":{"x":2900,"y":300,"z":0},"extent":{"x":300,"y":300,"z":300}}
+    {
+      "id": "forest",
+      "center": {
+        "x": 2200,
+        "y": 0,
+        "z": 0
+      },
+      "extent": {
+        "x": 600,
+        "y": 600,
+        "z": 300
+      }
+    },
+    {
+      "id": "camp",
+      "center": {
+        "x": 2900,
+        "y": 300,
+        "z": 0
+      },
+      "extent": {
+        "x": 300,
+        "y": 300,
+        "z": 300
+      }
+    }
   ],
   "variables": [
-    {"id":"reputation","initialValue":0}
+    {
+      "id": "reputation",
+      "initialValue": 0
+    }
   ],
   "quests": [
     {
-      "id":"wolf_cull",
-      "displayName":"清剿森林野狼",
-      "description":"老兵洛恩请你肃清森林里的野狼，然后回去向他复命。",
+      "id": "wolf_cull",
+      "displayName": "清剿森林野狼",
+      "description": "老兵洛恩请你肃清森林里的野狼，然后回去向他复命。",
       "objectives": [
-        {"id":"kill_wolf","text":"击杀森林野狼","kind":"Kill","target":"wolf","required":3},
-        {"id":"wolf_report","text":"向老兵洛恩复命"}
+        {
+          "id": "kill_wolf",
+          "text": "击杀森林野狼",
+          "kind": "Kill",
+          "target": "wolf",
+          "required": 3
+        },
+        {
+          "id": "wolf_report",
+          "text": "向老兵洛恩复命"
+        }
       ]
     },
     {
-      "id":"bandit_trail",
-      "displayName":"追查强盗踪迹",
-      "description":"东面营地里有强盗出没，击败他并夺回被抢的货物。",
+      "id": "bandit_trail",
+      "displayName": "追查强盗踪迹",
+      "description": "东面营地里有强盗出没，击败他并夺回被抢的货物。",
       "objectives": [
-        {"id":"kill_bandit","text":"击败拦路强盗","kind":"Kill","target":"bandit"}
+        {
+          "id": "kill_bandit",
+          "text": "击败拦路强盗",
+          "kind": "Kill",
+          "target": "bandit"
+        }
       ]
     }
   ],
   "triggers": [
     {
-      "id":"intro","displayName":"开场提示","bEnabled":true,"event":"GameStart","eventKey":"",
-      "conditions":[],
-      "actions":[
-        {"type":"Message","key":"","amount":0,"text":"走到老兵洛恩身边按 I 交互领取任务；左键点野狼攻击，数字键 1 攻击附近敌人。"}
+      "id": "intro",
+      "displayName": "开场提示",
+      "bEnabled": true,
+      "event": "GameStart",
+      "eventKey": "",
+      "conditions": [],
+      "actions": [
+        {
+          "type": "Message",
+          "key": "",
+          "amount": 0,
+          "text": "走到老兵洛恩身边按 I 交互领取任务；左键点野狼攻击，数字键 1 攻击附近敌人。"
+        }
       ]
     },
     {
-      "id":"accept_wolf","displayName":"领取清剿野狼任务","bEnabled":true,"event":"Interact","eventKey":"veteran",
-      "conditions":[
-        {"variable":"","operator":"Equal","value":0,
-         "leftExpression":{"left":{"type":"QuestState","value":0,"maxValue":0,"key":"wolf_cull"},"operator":"None","right":{"type":"Literal","value":0,"maxValue":0,"key":""}}}
+      "id": "accept_wolf",
+      "displayName": "领取清剿野狼任务",
+      "bEnabled": true,
+      "event": "Interact",
+      "eventKey": "veteran",
+      "conditions": [
+        {
+          "variable": "",
+          "operator": "Equal",
+          "value": 0,
+          "leftExpression": {
+            "left": {
+              "type": "QuestState",
+              "value": 0,
+              "maxValue": 0,
+              "key": "wolf_cull"
+            },
+            "operator": "None",
+            "right": {
+              "type": "Literal",
+              "value": 0,
+              "maxValue": 0,
+              "key": ""
+            }
+          }
+        }
       ],
-      "actions":[
-        {"type":"AcceptQuest","key":"wolf_cull","amount":0,"text":""},
-        {"type":"Message","key":"","amount":0,"text":"新任务：清剿森林野狼。击杀 3 只野狼后回来复命。"}
+      "actions": [
+        {
+          "type": "AcceptQuest",
+          "key": "wolf_cull",
+          "amount": 0,
+          "text": ""
+        },
+        {
+          "type": "Message",
+          "key": "",
+          "amount": 0,
+          "text": "新任务：清剿森林野狼。击杀 3 只野狼后回来复命。"
+        }
       ]
     },
     {
-      "id":"report_wolf","displayName":"向老兵复命","bEnabled":true,"event":"Interact","eventKey":"veteran",
-      "conditions":[
-        {"variable":"","operator":"Equal","value":3,
-         "leftExpression":{"left":{"type":"QuestProgress","value":0,"maxValue":0,"key":"kill_wolf"},"operator":"None","right":{"type":"Literal","value":0,"maxValue":0,"key":""}}}
+      "id": "report_wolf",
+      "displayName": "向老兵复命",
+      "bEnabled": true,
+      "event": "Interact",
+      "eventKey": "veteran",
+      "conditions": [
+        {
+          "variable": "",
+          "operator": "Equal",
+          "value": 3,
+          "leftExpression": {
+            "left": {
+              "type": "QuestProgress",
+              "value": 0,
+              "maxValue": 0,
+              "key": "kill_wolf"
+            },
+            "operator": "None",
+            "right": {
+              "type": "Literal",
+              "value": 0,
+              "maxValue": 0,
+              "key": ""
+            }
+          }
+        }
       ],
-      "actions":[
-        {"type":"AdvanceObjective","key":"wolf_report","amount":1,"text":""},
-        {"type":"Message","key":"","amount":0,"text":"复命完成：森林重新安全了。"}
+      "actions": [
+        {
+          "type": "AdvanceObjective",
+          "key": "wolf_report",
+          "amount": 1,
+          "text": ""
+        },
+        {
+          "type": "Message",
+          "key": "",
+          "amount": 0,
+          "text": "复命完成：森林重新安全了。"
+        }
       ]
     },
     {
-      "id":"wolf_done","displayName":"清剿任务完成","bEnabled":true,"event":"QuestCompleted","eventKey":"wolf_cull",
-      "conditions":[],
-      "actions":[
-        {"type":"AddVariable","key":"reputation","amount":5,"text":""},
-        {"type":"GiveItem","key":"wolf_pelt","amount":3,"text":""},
-        {"type":"Message","key":"","amount":0,"text":"任务完成：清剿森林野狼。声望 +5，获得狼皮 ×3。"}
+      "id": "wolf_done",
+      "displayName": "清剿任务完成",
+      "bEnabled": true,
+      "event": "QuestCompleted",
+      "eventKey": "wolf_cull",
+      "conditions": [],
+      "actions": [
+        {
+          "type": "AddVariable",
+          "key": "reputation",
+          "amount": 5,
+          "text": ""
+        },
+        {
+          "type": "GiveItem",
+          "key": "wolf_pelt",
+          "amount": 3,
+          "text": ""
+        },
+        {
+          "type": "Message",
+          "key": "",
+          "amount": 0,
+          "text": "任务完成：清剿森林野狼。声望 +5，获得狼皮 ×3。"
+        }
       ]
     },
     {
-      "id":"accept_bandit","displayName":"领取追查强盗任务","bEnabled":true,"event":"Interact","eventKey":"veteran",
-      "conditions":[
-        {"variable":"","operator":"Equal","value":2,
-         "leftExpression":{"left":{"type":"QuestState","value":0,"maxValue":0,"key":"wolf_cull"},"operator":"None","right":{"type":"Literal","value":0,"maxValue":0,"key":""}}},
-        {"variable":"","operator":"Equal","value":0,
-         "leftExpression":{"left":{"type":"QuestState","value":0,"maxValue":0,"key":"bandit_trail"},"operator":"None","right":{"type":"Literal","value":0,"maxValue":0,"key":""}}}
+      "id": "accept_bandit",
+      "displayName": "领取追查强盗任务",
+      "bEnabled": true,
+      "event": "Interact",
+      "eventKey": "veteran",
+      "conditions": [
+        {
+          "variable": "",
+          "operator": "Equal",
+          "value": 2,
+          "leftExpression": {
+            "left": {
+              "type": "QuestState",
+              "value": 0,
+              "maxValue": 0,
+              "key": "wolf_cull"
+            },
+            "operator": "None",
+            "right": {
+              "type": "Literal",
+              "value": 0,
+              "maxValue": 0,
+              "key": ""
+            }
+          }
+        },
+        {
+          "variable": "",
+          "operator": "Equal",
+          "value": 0,
+          "leftExpression": {
+            "left": {
+              "type": "QuestState",
+              "value": 0,
+              "maxValue": 0,
+              "key": "bandit_trail"
+            },
+            "operator": "None",
+            "right": {
+              "type": "Literal",
+              "value": 0,
+              "maxValue": 0,
+              "key": ""
+            }
+          }
+        }
       ],
-      "actions":[
-        {"type":"AcceptQuest","key":"bandit_trail","amount":0,"text":""},
-        {"type":"Message","key":"","amount":0,"text":"新任务：追查强盗踪迹。东面营地里有强盗。"}
+      "actions": [
+        {
+          "type": "AcceptQuest",
+          "key": "bandit_trail",
+          "amount": 0,
+          "text": ""
+        },
+        {
+          "type": "Message",
+          "key": "",
+          "amount": 0,
+          "text": "新任务：追查强盗踪迹。东面营地里有强盗。"
+        }
       ]
     },
     {
-      "id":"bandit_done","displayName":"强盗任务完成","bEnabled":true,"event":"QuestCompleted","eventKey":"bandit_trail",
-      "conditions":[],
-      "actions":[
-        {"type":"AddVariable","key":"reputation","amount":10,"text":""},
-        {"type":"GiveItem","key":"bandit_token","amount":1,"text":""},
-        {"type":"Message","key":"","amount":0,"text":"任务完成：追查强盗踪迹。声望 +10，获得强盗徽记。"}
+      "id": "bandit_done",
+      "displayName": "强盗任务完成",
+      "bEnabled": true,
+      "event": "QuestCompleted",
+      "eventKey": "bandit_trail",
+      "conditions": [],
+      "actions": [
+        {
+          "type": "AddVariable",
+          "key": "reputation",
+          "amount": 10,
+          "text": ""
+        },
+        {
+          "type": "GiveItem",
+          "key": "bandit_token",
+          "amount": 1,
+          "text": ""
+        },
+        {
+          "type": "Message",
+          "key": "",
+          "amount": 0,
+          "text": "任务完成：追查强盗踪迹。声望 +10，获得强盗徽记。"
+        }
       ]
     },
     {
-      "id":"wolf_killed","displayName":"野狼倒下提示","bEnabled":true,"event":"UnitKilled","eventKey":"wolf",
-      "conditions":[],
-      "actions":[
-        {"type":"Message","key":"","amount":0,"text":"一只野狼倒下了。"}
+      "id": "wolf_killed",
+      "displayName": "野狼倒下提示",
+      "bEnabled": true,
+      "event": "UnitKilled",
+      "eventKey": "wolf",
+      "conditions": [],
+      "actions": [
+        {
+          "type": "Message",
+          "key": "",
+          "amount": 0,
+          "text": "一只野狼倒下了。"
+        }
       ]
     }
   ]

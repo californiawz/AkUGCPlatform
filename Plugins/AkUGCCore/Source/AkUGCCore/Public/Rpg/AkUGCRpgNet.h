@@ -13,7 +13,7 @@ namespace AkUGCRpgNetLimits
 {
     /** Wire marker: a command that does not carry it is not ours and is refused outright. */
     inline constexpr const TCHAR* CommandFormat = TEXT("akugc.rpg.netcmd");
-    inline constexpr int32 CommandFormatVersion = 1;
+    inline constexpr int32 CommandFormatVersion = 2;
     /** war3's lobby cap; the authored document has its own, smaller, player limit. */
     inline constexpr int32 MaxPlayers = 24;
     /** Frame length bounds. 20 fps is the slowest we accept, matching war3's default turn rate order. */
@@ -93,6 +93,8 @@ struct AKUGCCORE_API FAkUGCRpgNetCommand
     FName Target;
     FVector Location = FVector::ZeroVector;
     int32 Slot = 0;
+    /** OrderMove only: fight anything hostile met on the way, instead of walking past it. */
+    bool bAttackMove = false;
 };
 
 /**

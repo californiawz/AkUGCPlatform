@@ -313,8 +313,10 @@ void AAkUGCRpgHUD::DrawHUD()
             DrawLine(Box.Min.X, Box.Max.Y, Box.Min.X, Box.Min.Y, Select, 1.0f);
         }
         const bool bArmed = RpgController->IsAttackingMove();
+        // 英雄不再自动索敌：这行提示就是玩家唯一会被告知这件事的地方，所以写在最显眼的位置。
         const FString Hint = FString::Printf(
-            TEXT("右键 移动/攻击   ·   左键 选择/框选   ·   A 攻击移动%s   ·   空格 回英雄   ·   滚轮 缩放   ·   中键 拖拽平移"),
+            TEXT("右键 移动/攻击（英雄不会自动开打，必须下令）   ·   左键 选择/框选   ·   A 攻击移动%s   ·   "
+                 "空格 回英雄   ·   滚轮 缩放   ·   中键 拖拽平移"),
             bArmed ? TEXT("（已就绪，点向区域）") : TEXT(""));
         DrawText(Hint, bArmed ? FLinearColor(0.98f, 0.86f, 0.36f) : FLinearColor(0.72f, 0.76f, 0.84f), 18.0f,
             H - 24.0f, Font, 1.0f);

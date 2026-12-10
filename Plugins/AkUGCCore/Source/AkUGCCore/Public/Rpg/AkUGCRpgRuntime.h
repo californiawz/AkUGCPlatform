@@ -442,7 +442,7 @@ public:
     /** Walks to Location over time instead of teleporting: sets a Move order and, when the document has
      * a nav grid, a waypoint path around blocking geometry. A blocked click walks as close as possible.
      */
-    bool OrderMove(FName EntityId, FVector Location, FString* Error = nullptr);
+    bool OrderMove(FName EntityId, FVector Location, FString* Error = nullptr, bool bAttackMove = false);
     /** Player/authority cast of an ability the caster owns. Target None picks automatically; an explicit target
      * must suit the ability (enemy/ally) and be within range. Fails without side effects when not castable.
      */

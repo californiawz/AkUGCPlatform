@@ -180,7 +180,7 @@ private:
     /** The room, but only while it is actually running: standalone play keeps calling the runtime directly. */
     UAkUGCRpgNetSubsystem* Room() const;
     bool RouteCommand(EAkUGCRpgNetCommandType Type, FName Actor, FName Key, FName Target,
-        const FVector& Location, int32 Slot);
+        const FVector& Location, int32 Slot, bool bAttackMove = false);
     void CastSlot1() { RpgCast(1); }
     void CastSlot2() { RpgCast(2); }
     void CastSlot3() { RpgCast(3); }

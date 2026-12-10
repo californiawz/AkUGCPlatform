@@ -59,10 +59,10 @@ UAkUGCRpgNetSubsystem* AAkUGCRpgPlayerController::Room() const
 }
 
 bool AAkUGCRpgPlayerController::RouteCommand(EAkUGCRpgNetCommandType Type, FName Actor, FName Key, FName Target,
-    const FVector& Location, int32 Slot)
+    const FVector& Location, int32 Slot, bool bAttackMove)
 {
     UAkUGCRpgNetSubsystem* Net = Room();
-    const bool bRouted = Net && Net->SubmitLocalInput(Type, Actor, Key, Target, Location, Slot);
+    const bool bRouted = Net && Net->SubmitLocalInput(Type, Actor, Key, Target, Location, Slot, bAttackMove);
     // Whether a command reached the room or fell through to a local execution is the difference between "both peers
     // see this" and "only this machine does", and it used to be invisible. One line makes it answerable.
     UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] route %d actor='%s' target='%s' routed=%d%s"), static_cast<int32>(Type),
@@ -866,7 +866,7 @@ void AAkUGCRpgPlayerController::OrderAtCursor()
     {
         // A + 点：不管点在哪，都是"走过去、路上见谁打谁"。运行时的 OrderMove 就是攻击移动。
         bAttackMoveArmed = false;
-        RouteCommand(EAkUGCRpgNetCommandType::OrderMove, Hero, NAME_None, NAME_None, Hit.Location, 0);
+        RouteCommand(EAkUGCRpgNetCommandType::OrderMove, Hero, NAME_None, NAME_None, Hit.Location, 0, true);
         HintMessage(TEXT("攻击移动：向该区域推进"));
         return;
     }

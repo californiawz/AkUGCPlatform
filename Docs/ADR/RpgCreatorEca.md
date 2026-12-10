@@ -1211,3 +1211,58 @@
 - 框选目前只会选出"第一个己方单位"：地图只有一个英雄时够用，多单位地图需要真正的选中集合与指令分发。
 - 没有编队（Ctrl+数字）、没有双击选同类、没有技能指示器（点地面施放的技能尚未做）。
 
+
+## 第七十轮：关掉英雄的空闲自动索敌（玩家必须出手），攻击移动补成真的
+
+**目标**：让地面图不再"站着不动也能赢"。空闲自动交战改成**按单位定义 opt-in**，玩家必须右键或 A 下令；同时把"攻击移动"补成真的交战（之前它只是普通移动）。
+
+**Core 改动**
+
+1. `FAkUGCRpgUnitDefinition::bAutoAcquireIdle`（JSON `autoAcquire`，默认 **false**）：只有显式打开的单位，才会在没有指令时攻击进入 `acquireRange` 的敌人。
+   - 空闲索敌：需要 `autoAcquire` **且** `acquireRange > 0`；
+   - **攻击移动仍然交战**（`bAttackMove` 是玩家下的令，不受该开关影响）；
+   - 显式 `Attack` 指令照旧生效。
+2. **攻击移动补成真的**：`FAkUGCRpgNetCommand` 新增 `bAttackMove`（线上字段 `am`，只有为 true 才写，其它命令字节不变），命令格式版本 `v1 → v2`；`Runtime::OrderMove(..., bool bAttackMove)` 会把它写进单位的 `bAttackMove`，`Apply` 透传。控制器的 `A + 点击` 现在真的带着这个标志走完全程（本地、主机、客机一致）。
+   - 校验：非 `OrderMove` 命令携带该标志直接拒绝（`only an order-move can be an attack-move`）。
+
+**地图调整**
+
+- `VillageRpg`：英雄**不**开 `autoAcquire`（必须下令），三种敌人**开**（玩家走进营地就会被围攻，符合 War3 的野怪逻辑）。
+- 其它 10 张示例图（GnollRaid / BountyHunt / QuestRun / LootRun …）：凡是有 `acquireRange` 的单位统一补 `"autoAcquire": true`，因为这些地图原本就是按"守卫会自动还手"写的，不补就把它们改成挂机了。
+
+**测试的驱动方式也改了**
+
+- 新增 `AkUGC.Core.Rpg.IdleAcquire`：同一张小地图三次跑——默认配置下站 5 秒敌人不掉血；`autoAcquire` 打开则会打；只下攻击移动也会在路过时交战；另外验证显式 `Attack` 依然有效。
+- `StoryMap` / `MapPacing` 不再"推进时间让英雄自己打"，改成每一步先替玩家做一次决策（够近就 `Attack`，不够近就朝最近敌人 `OrderMove(..., attackMove=true)`），**测试现在模拟的是一个在操作的玩家**。
+- 三个历史用例（`AbilityAI`、`UnitOrdersAndAI`、`GnollRaidExample`）因为机制换成 opt-in，给它们的守卫单位补了 `bAutoAcquireIdle = true`；`GnollRaid.json` 也补了字段。
+
+**节奏（同一套度量，驱动方式换成玩家下令后）**
+
+| 指标 | 上一轮（自动索敌） | 本轮（玩家下令） |
+| --- | --- | --- |
+| 第一波 | 40 s | 40 s |
+| 清完兽潮 | 168 s | 166 s |
+| 酋长现身 | 168 s | 166 s |
+| 通局 | 211 s | **208.5 s** |
+| 见酋长时金币 / 等级 | 160 / 4 | 160 / 4 |
+
+节奏基本不变（英雄的输出没变，只是"要不要打"变成玩家的决定），这是预期结果：**打不打得动没变，打不打由玩家定**。
+
+**HUD**
+
+- 常驻提示行改成 `右键 移动/攻击（英雄不会自动开打，必须下令） · 左键 选择/框选 · A 攻击移动 · 空格 回英雄 · 滚轮 缩放 · 中键 拖拽平移`，A 已就绪时整行变金色。
+
+**验证（真实数字）**
+
+- 编译：`Result: Succeeded`。
+- 定向：`IdleAcquire` 1/1，`MapPacing` + `StoryMap` 2/2，`AbilityAI` / `UnitOrdersAndAI` / `GnollRaidExample` 3/3。
+- 全量回归：`Automation RunTests AkUGC` **299/299**，0 失败（上一轮 298 + 本轮 1）。
+- 职责门禁：通过；房间验收：健康链路 **32/32**、`--spectate` **49/49**、`--state-resync --spectate-at 60` **55/55**，均 rc=0。
+
+**边界与仍未做的**
+
+- 敌人现在会被 `autoAcquire` 拉去打架，**离开自己的攻击移动路线**（leash 逻辑会拉回），长局里可能出现"追着英雄跑偏"的观感，需要真人试玩确认。
+- 地图上没有任何"中立野怪"，所以 `autoAcquire` 目前只体现在三种敌人身上。
+- 命令格式升到 v2：跨版本混连本来就会被地图哈希拒绝，没有兼容问题，但外部缓存过命令文本的需要重算。
+- 仍是单张单人图；编队（Ctrl+数字）、双击选同类、点地施法的技能指示器都还没做。
+

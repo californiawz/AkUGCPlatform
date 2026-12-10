@@ -1790,7 +1790,7 @@ bool FAkUGCRpgRuntime::Move(FName EntityId, FVector Location, FString* Error)
     return Succeed(Error);
 }
 
-bool FAkUGCRpgRuntime::OrderMove(FName EntityId, FVector Location, FString* Error)
+bool FAkUGCRpgRuntime::OrderMove(FName EntityId, FVector Location, FString* Error, bool bAttackMove)
 {
     using namespace AkUGCRpgRuntimePrivate;
     if (!RequireStarted(Error)) { return false; }
@@ -1819,7 +1819,8 @@ bool FAkUGCRpgRuntime::OrderMove(FName EntityId, FVector Location, FString* Erro
     Ordered->Order = EAkUGCRpgUnitOrder::Move;
     Ordered->OrderTarget = NAME_None;
     Ordered->OrderLocation = FVector(Goal.X, Goal.Y, AkUGCRpgGroundHeight(Document, FVector2D(Goal.X, Goal.Y)));
-    Ordered->bAttackMove = false;
+    // An attack-move is the same walk, with the standing instruction "fight anything hostile on the way".
+    Ordered->bAttackMove = bAttackMove;
     Ordered->bAutoOrder = false;
     if (bBlockedGoal)
     {
@@ -1903,7 +1904,9 @@ bool FAkUGCRpgRuntime::Simulate(FAkUGCRpgSnapshot& State, double DeltaSeconds, i
         FAkUGCRpgUnitState& U = State.Units[Index];
         if (IsStunned(U)) { continue; }
         const bool bAttackMoving = U.Order == EAkUGCRpgUnitOrder::Move && U.bAttackMove;
-        if ((U.Order == EAkUGCRpgUnitOrder::None || bAttackMoving) && Def->AcquireRange > 0.0)
+        // Idle acquisition is opt-in; an attack-move is an order the player gave and still engages on the way.
+        const bool bAcquires = bAttackMoving || (U.Order == EAkUGCRpgUnitOrder::None && Def->bAutoAcquireIdle);
+        if (bAcquires && Def->AcquireRange > 0.0)
         {
             double Best = Def->AcquireRange * Def->AcquireRange;
             FName Chosen;

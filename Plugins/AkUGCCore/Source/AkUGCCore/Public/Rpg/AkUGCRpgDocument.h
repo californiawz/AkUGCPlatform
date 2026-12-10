@@ -520,6 +520,15 @@ struct AKUGCCORE_API FAkUGCRpgUnitDefinition
     /** Levels this unit can reach; 1 means "no progression". */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
     int32 MaxLevel = 1;
+    /**
+     * Whether a unit with no order attacks whatever walks into its acquire range.
+     *
+     * Off by default, which is what a war3 map wants for the player's hero: standing still in the middle of a camp
+     * should not start a fight the player never asked for. Attack-move and an explicit attack order engage regardless,
+     * and stationary guards/flavour monsters can opt in.
+     */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    bool bAutoAcquireIdle = false;
 };
 
 USTRUCT(BlueprintType)
