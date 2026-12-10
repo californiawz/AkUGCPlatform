@@ -832,4 +832,65 @@ bool FAkUGCRpgSpectatorTest::RunTest(const FString& Parameters)
     TestFalse(TEXT("A player cannot submit a malformed command"), Relay.Submit(1, TEXT("{}"), &CommandError));
     return true;
 }
+
+/**
+ * One player's bad order must not stop the room.
+ *
+ * A frame is only run when every slot has spoken; what a slot *said* is a different question. An attack issued on
+ * cooldown, a move to a dead unit, a cast without mana - war3 drops the order and keeps the clock. Failing the whole
+ * frame instead used to freeze every peer because one player pressed attack twice, which is what the acceptance run
+ * kept tripping over.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgInvalidCommandTest,"AkUGC.Core.Rpg.InvalidCommand",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgInvalidCommandTest::RunTest(const FString& Parameters)
+{
+    FAkUGCRpgDocument Document = FAkUGCRpgDocumentCodec::CreateExample();
+    FString Error;
+    FAkUGCRpgRuntime Runtime;
+    if (!TestTrue(TEXT("The example loads"), Runtime.Load(Document, &Error))
+        || !TestTrue(TEXT("...and starts"), Runtime.Start(&Error)))
+    {
+        AddError(Error);
+        return false;
+    }
+    // The example document authors no player slots, so the room is configured by hand: what matters here is the
+    // slot table, not where the names came from.
+    const TArray<FName> Players = { FName(TEXT("host")), FName(TEXT("guest")) };
+    FAkUGCRpgLockstepSession Session;
+    if (!TestTrue(TEXT("The session configures"), Session.Configure(Players, 50, &Error)))
+    {
+        AddError(Error);
+        return false;
+    }
+
+    // Every slot submits: one NoOp, and one nonsense attack that cannot possibly be valid.
+    for (const FName& Player : Players)
+    {
+        FAkUGCRpgNetCommand Command;
+        Command.Frame = Session.GetFrame();
+        Command.Player = Player;
+        Command.Type = EAkUGCRpgNetCommandType::NoOp;
+        if (Players.IndexOfByKey(Player) == Players.Num() - 1)
+        {
+            Command.Type = EAkUGCRpgNetCommandType::Attack;
+            Command.Actor = FName(TEXT("no_such_unit"));
+            Command.Target = FName(TEXT("also_missing"));
+        }
+        TestTrue(TEXT("The command is accepted into the frame"), Session.SubmitCommand(Command, &Error));
+    }
+    TestEqual(TEXT("The frame is ready"), Session.WaitingFor(0).Num(), 0);
+
+    // The frame runs anyway: the bad order is demoted, not fatal.
+    const int32 FrameBefore = Session.GetFrame();
+    if (!TestTrue(TEXT("The frame advances despite the bad command"), Session.Advance(Runtime, &Error)))
+    {
+        AddError(Error);
+        return false;
+    }
+    TestEqual(TEXT("Exactly one frame ran"), Session.GetFrame(), FrameBefore + 1);
+    TestTrue(TEXT("The bad command is counted"), Session.GetRejectedCommands() >= 1);
+    TestTrue(TEXT("...and the reason is kept"), !Session.GetLastRejectedReason().IsEmpty());
+    return true;
+}
 #endif

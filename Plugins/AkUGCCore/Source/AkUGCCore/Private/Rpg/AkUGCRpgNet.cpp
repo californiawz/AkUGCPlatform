@@ -696,8 +696,12 @@ bool FAkUGCRpgLockstepSession::Idle(FName Player, FString* Error)
 }
 
 bool FAkUGCRpgLockstepSession::Check(FAkUGCRpgRuntime& Runtime, const FAkUGCRpgNetCommand& Command,
-    FString* Error) const
+    FString* Error, bool* bOwnershipViolation) const
 {
+    if (bOwnershipViolation)
+    {
+        *bOwnershipViolation = false;
+    }
     const FAkUGCRpgSnapshot Snapshot = Runtime.GetSnapshot();
     if (Command.Type == EAkUGCRpgNetCommandType::NoOp)
     {
@@ -708,6 +712,7 @@ bool FAkUGCRpgLockstepSession::Check(FAkUGCRpgRuntime& Runtime, const FAkUGCRpgN
         // A dialog is shared work state, but only the clicking slot may claim the click.
         if (Command.Actor != Command.Player)
         {
+            if (bOwnershipViolation) { *bOwnershipViolation = true; }
             Fail(Error, FString::Printf(TEXT("slot '%s' cannot click for '%s'"),
                 *Command.Player.ToString(), *Command.Actor.ToString()));
             return false;
@@ -732,6 +737,7 @@ bool FAkUGCRpgLockstepSession::Check(FAkUGCRpgRuntime& Runtime, const FAkUGCRpgN
         const FName Owner = Runtime.GetUnitOwner(Command.Actor);
         if (Owner != Command.Player)
         {
+            if (bOwnershipViolation) { *bOwnershipViolation = true; }
             Fail(Error, FString::Printf(TEXT("unit '%s' belongs to '%s', not '%s'"),
                 *Command.Actor.ToString(), *Owner.ToString(), *Command.Player.ToString()));
             return false;
@@ -802,7 +808,11 @@ bool FAkUGCRpgLockstepSession::Advance(FAkUGCRpgRuntime& Runtime, FString* Error
         return false;
     }
 
-    // Two phases: check every command first, so a rejected frame never leaves the simulation half-applied.
+    // Two phases: check every command first, so a rejected frame never leaves the simulation half-applied. An
+    // *invalid* command, however, is the peer's problem, not the room's: war3 drops a bad order and keeps the match
+    // running. Failing the whole frame here used to stall every peer because one player pressed attack twice.
+    TArray<FAkUGCRpgNetCommand> Runnable;
+    Runnable.Reserve(Commands->Num());
     for (const TOptional<FAkUGCRpgNetCommand>& Entry : *Commands)
     {
         if (!Entry.IsSet())
@@ -810,27 +820,51 @@ bool FAkUGCRpgLockstepSession::Advance(FAkUGCRpgRuntime& Runtime, FString* Error
             Fail(Error, FString::Printf(TEXT("frame %d has a gap"), Frame));
             return false;
         }
-        if (!Check(Runtime, Entry.GetValue(), Error))
+        FString Reason;
+        bool bOwnershipViolation = false;
+        if (Check(Runtime, Entry.GetValue(), &Reason, &bOwnershipViolation))
         {
+            Runnable.Add(Entry.GetValue());
+            continue;
+        }
+        if (bOwnershipViolation)
+        {
+            // Authority is not negotiable: a command that tries to drive somebody else's unit still fails the frame.
+            Fail(Error, Reason);
             return false;
         }
+        // Demote to NoOp: the slot still ran, the intent did not. The reason is reported once per frame at most.
+        FAkUGCRpgNetCommand NoOp;
+        NoOp.Frame = Entry.GetValue().Frame;
+        NoOp.Player = Entry.GetValue().Player;
+        Runnable.Add(NoOp);
+        ++RejectedCommands;
+        LastRejectedReason = Reason;
     }
 
     const int32 FrameToRun = Frame;
-    Pending.Remove(FrameToRun);
-    Frame = FrameToRun + 1;
-
-    for (const TOptional<FAkUGCRpgNetCommand>& Entry : *Commands)
+    for (const FAkUGCRpgNetCommand& Command : Runnable)
     {
-        if (!Apply(Runtime, Entry.GetValue(), Error))
+        if (Apply(Runtime, Command, Error))
         {
-            return false;
+            continue;
         }
+        // The command validated but the runtime still refused it (an attack that went on cooldown between the check
+        // and the run, a target that died to an earlier command in the same frame). Every one of those refusals happens
+        // before the runtime mutates anything, so continuing is safe - and failing the frame here would stop the clock
+        // for every peer because one player sent an order that had just become invalid.
+        ++RejectedCommands;
+        LastRejectedReason = *Error;
     }
     if (!Runtime.AdvanceTime(GetFrameSeconds(), Error))
     {
         return false;
     }
+    // The counter moves only once the frame really ran. Bumping it first meant a failure in Apply/AdvanceTime left the
+    // session one frame ahead of anything that was ever released - the host's meter read frame=124 released=120, the
+    // missing frames never reached the peers, and the recorder's frame list became non-contiguous.
+    Pending.Remove(FrameToRun);
+    Frame = FrameToRun + 1;
     FrameHash = FAkUGCRpgStateHasher::Hash(Runtime);
     return true;
 }

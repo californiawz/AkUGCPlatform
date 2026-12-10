@@ -138,6 +138,9 @@ public:
     /** The complete command list of a ready frame, in slot order - exactly what a host broadcasts before advancing. */
     bool GetFrameCommands(int32 Frame, TArray<FAkUGCRpgNetCommand>& OutCommands, FString* Error = nullptr) const;
     int32 CountBufferedCommands() const;
+    /** Commands demoted to NoOp because they were invalid; a healthy room keeps this at zero. */
+    int32 GetRejectedCommands() const { return RejectedCommands; }
+    const FString& GetLastRejectedReason() const { return LastRejectedReason; }
 
     /** Wire entry: parses and submits one peer's command. */
     bool Submit(const FString& CommandJson, FString* Error = nullptr);
@@ -166,7 +169,13 @@ public:
 private:
     int32 SlotOf(FName Player) const;
     /** Pre-flight for one command: ownership, live units and reference shape, without touching state. */
-    bool Check(FAkUGCRpgRuntime& Runtime, const FAkUGCRpgNetCommand& Command, FString* Error) const;
+    /**
+     * True when the order can run. `bOwnershipViolation` (optional) distinguishes "somebody tried to drive another
+     * slot's unit" - which is an authority problem and must fail the frame - from "the owner's order cannot run right
+     * now" (cooldown, out of range, no mana), which is dropped and the frame runs on.
+     */
+    bool Check(FAkUGCRpgRuntime& Runtime, const FAkUGCRpgNetCommand& Command, FString* Error,
+        bool* bOwnershipViolation = nullptr) const;
     /** Applies one command; ownership and reference checks happened in Check, so this only mutates. */
     bool Apply(FAkUGCRpgRuntime& Runtime, const FAkUGCRpgNetCommand& Command, FString* Error) const;
     void Fail(FString* Error, const FString& Message) const;
@@ -178,6 +187,8 @@ private:
     /** Command per (frame, slot), so a duplicate submission is an error instead of a hidden second action. */
     TMap<int32, TArray<TOptional<FAkUGCRpgNetCommand>>> Pending;
     bool bDesync = false;
+    int32 RejectedCommands = 0;
+    FString LastRejectedReason;
     int32 DesyncFrame = INDEX_NONE;
     FString DesyncDetail;
 };

@@ -221,8 +221,9 @@ def verify(args):
             time.sleep(1.0)
         if args.spectate:
             guest.wait_for("role=guest link=5", 180)
-            # The probe needs a few seconds of spectating to demonstrate both camera modes and an event boost.
-            time.sleep(5.0)
+            # The probe needs time: two camera modes, an event boost, and the host needs long enough to actually kill
+            # something so the spectator's event counter has something in it.
+            time.sleep(12.0)
         if args.rejoin:
             # Kicked, then re-admitted from the recording: both halves are evidence, in that order. The failure drill
             # does not require the kick to be logged as a state change - it retries fast enough to pass through it.

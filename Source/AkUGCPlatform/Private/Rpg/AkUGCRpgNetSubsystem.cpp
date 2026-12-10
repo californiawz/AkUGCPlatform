@@ -307,7 +307,11 @@ void UAkUGCRpgNetSubsystem::HostFlushInput()
     if (!Relay.SubmitHost(LocalPlayer, Command.Type, Command.Actor, Command.Key, Command.Target,
         Command.Location, Command.Slot, &Error))
     {
-        NoteStatus(FString::Printf(TEXT("local command rejected: %s"), *Error));
+        // A rejected local intent must not be retried forever: keeping it pending wedges this slot, and a slot that
+        // never speaks stops the whole room (the clock simply stops at that frame). Drop it and let the next frame
+        // carry a NoOp instead.
+        bHasPendingInput = false;
+        NoteStatus(FString::Printf(TEXT("local command rejected and dropped: %s"), *Error));
         return;
     }
     if (bHasPendingInput)
@@ -429,10 +433,15 @@ void UAkUGCRpgNetSubsystem::HostTick(float DeltaTime)
     if (Now >= NextMeterSeconds)
     {
         NextMeterSeconds = Now + 1.0;
-        UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNetMeter] host frame=%d released=%d peers=%d/%d recording=%d history=%d..%d"),
-            Relay.GetSession().GetFrame(), Relay.GetReleasedFrames(), Relay.GetConnectionCount(),
+        FString Waiting;
+        for (const FName& Player : Relay.GetSession().WaitingFor(Relay.GetSession().GetFrame()))
+        {
+            Waiting += Waiting.IsEmpty() ? Player.ToString() : FString::Printf(TEXT(",%s"), *Player.ToString());
+        }
+        UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNetMeter] host frame=%d released=%d peers=%d/%d recording=%d history=%d..%d "
+            "waiting=[%s]"), Relay.GetSession().GetFrame(), Relay.GetReleasedFrames(), Relay.GetConnectionCount(),
             Relay.GetSession().GetPlayerCount(), Recorder.IsRecording() ? 1 : 0, History.GetOldestFrame(),
-            History.GetNewestFrame());
+            History.GetNewestFrame(), *Waiting);
     }
 }
 

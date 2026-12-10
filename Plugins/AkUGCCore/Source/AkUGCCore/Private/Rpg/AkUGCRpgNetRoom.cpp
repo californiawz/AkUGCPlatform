@@ -584,6 +584,8 @@ bool FAkUGCRpgRoomRelay::Tick(double DeltaSeconds, FAkUGCRpgRuntime& Runtime,
         FrameSeconds * static_cast<double>(AkUGCRpgNetLimits::MaxFrameLag));
 
     int32 Released = 0;
+    const int32 FrameBefore = Session.GetFrame();
+    const int32 ReleasedBefore = ReleasedFrames;
     while (Released < AkUGCRpgNetRoomLimits::MaxFramesPerTick
         && AccumulatedSeconds >= FrameSeconds
         && Session.CountReadyFrames() > 0)
@@ -624,6 +626,16 @@ bool FAkUGCRpgRoomRelay::Tick(double DeltaSeconds, FAkUGCRpgRuntime& Runtime,
         AccumulatedSeconds -= FrameSeconds;
         ++Released;
         ++ReleasedFrames;
+    }
+    // Invariant: the session may only advance over frames that were actually handed out. A frame that is advanced
+    // without being released never reaches the peers, never enters the host's resend history and breaks the
+    // recorder's contiguity - which is exactly how a spectator got stuck on a frame nobody could send it.
+    const int32 Advanced = Session.GetFrame() - FrameBefore;
+    const int32 ReleasedNow = ReleasedFrames - ReleasedBefore;
+    if (Advanced != ReleasedNow)
+    {
+        Fail(Error, FString::Printf(TEXT("relay advanced %d frame(s) but released %d"), Advanced, ReleasedNow));
+        return false;
     }
     return true;
 }
