@@ -266,6 +266,9 @@ private:
     /** Guest: the ticket this seat was given, sent back with a rejoin request. */
     FString LocalTicket;
     int32 LocalTicketSeat = INDEX_NONE;
+    /** Guest: true while a rejoin is being used to repair a spectator's view rather than to re-enter the match. */
+    bool bResyncAsSpectator = false;
+    double ResyncCooldownSeconds = 0.0;
     /** Guest: the last frame applied and when, so a stall can be noticed even when the buffer looks empty. */
     int32 LastAppliedFrame = INDEX_NONE;
     double LastAppliedSeconds = 0.0;

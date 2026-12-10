@@ -434,9 +434,23 @@ void UAkUGCRpgNetSubsystem::GuestTick(float DeltaTime)
     {
         return;
     }
+    const double NowSeconds = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+    // A spectator whose hole has aged out of the host's history cannot be served a resend: the only repair left is a
+    // replay, so it asks to be re-admitted (as a spectator) and catches up from frame 0.
+    if (Link.IsSpectating() && Client.HasPendingGap() && Client.GetBufferedFrames() > 0
+        && NowSeconds >= ResyncCooldownSeconds)
+    {
+        ResyncCooldownSeconds = NowSeconds + 3.0;
+        if (AAkUGCRpgPlayerController* PC = LocalController())
+        {
+            bResyncAsSpectator = true;
+            UE_LOG(LogTemp, Warning, TEXT("[AkUGCRpgNet] spectator resync requested at frame %d (%d buffered)"),
+                Client.GetFrame(), Client.GetBufferedFrames());
+            PC->ServerRpgRejoin(GetLocalLobbyName().ToString(), GetRejoinTicket());
+        }
+    }
     // A hole in the frame stream is the guest's problem to solve: it knows exactly which frame it is missing, so it
     // asks for it (throttled, bounded) instead of waiting for a timeout that would end the room.
-    const double NowSeconds = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
     Link.Tick(NowSeconds);
     if (Client.HasPendingGap() && LocalController())
     {
@@ -815,6 +829,9 @@ bool UAkUGCRpgNetSubsystem::HostRejoin(AAkUGCRpgPlayerController* PC, FName Play
     // A kicked peer is still known to the relay under the same connection id (it was dropped from pacing, not
     // disconnected), and Reconnect is written for a *fresh* connection reclaiming a seat. Release the old entry
     // first so the seat can be reclaimed under the connection that is actually talking to us.
+    // A spectator that asks for a resync must come back as a spectator: the replay is a repair of its view, not a
+    // promotion back into the match.
+    const bool bWasSpectator = Relay.IsSpectator(Player);
     FAkUGCRpgRoomSlot Holding;
     if (Relay.FindSlot(ConnectionId, Holding))
     {
@@ -825,10 +842,35 @@ bool UAkUGCRpgNetSubsystem::HostRejoin(AAkUGCRpgPlayerController* PC, FName Play
         OutMessage = Error;
         return false;
     }
+    if (bWasSpectator)
+    {
+        Relay.SetSpectator(Player, true);
+    }
     // The replay comes from the recorder, not from the 64-frame retransmission ring: a guest that has been away
     // longer than that would otherwise get a replay with a hole at the start, which is a different match.
+    // The recorder is the preferred source (it has the whole match), but a match that recorded nothing must not make
+    // rejoining impossible: the last HistoryFrames broadcasts are enough as long as the replay starts inside them.
     FAkUGCRpgRejoinBuffer Plan;
-    if (!AkUGCRpgBuildRejoinPlan(Recorder.GetReplay(), Recorder.GetFrameCount() - 1, Plan, &Error))
+    bool bPlanned = AkUGCRpgBuildRejoinPlan(Recorder.GetReplay(), Recorder.GetFrameCount() - 1, Plan, &Error);
+    if (!bPlanned)
+    {
+        TArray<FAkUGCRpgRoomFrame> Held;
+        const int32 Newest = History.GetNewestFrame();
+        if (Newest >= 0)
+        {
+            History.Collect(0, Newest, Held, AkUGCRpgResendLimits::HistoryFrames);
+        }
+        const int32 HeldCount = Held.Num();
+        FAkUGCRpgReplay Fallback;
+        Fallback.Frames = MoveTemp(Held);
+        bPlanned = Fallback.Frames.Num() > 0 && AkUGCRpgBuildRejoinPlan(Fallback, -1, Plan, &Error);
+        if (bPlanned)
+        {
+            UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] rejoin replay served from the %d-frame history (recorder empty)"),
+                HeldCount);
+        }
+    }
+    if (!bPlanned)
     {
         OutMessage = Error;
         return false;
@@ -991,6 +1033,19 @@ void UAkUGCRpgNetSubsystem::GuestRejoinChunk(int32 Index, int32 ChunkCount, cons
     }
     // Every chunk applied, in order: the replay is history and this guest is back on the host's frontier.
     LastSentFrame = Client.GetFrame() - 1;
+    if (bResyncAsSpectator)
+    {
+        // A repaired spectator stays a spectator: it watches, it does not play.
+        bResyncAsSpectator = false;
+        Link.NoteDegradedToSpectator(TEXT("观战中：视图已重新同步"));
+        if (AAkUGCRpgPlayerController* PC = LocalController())
+        {
+            PC->ServerRpgSpectate();
+        }
+        UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] SPECTATOR RESYNCED at frame %d"), Client.GetFrame());
+        NoteStatus(FString::Printf(TEXT("spectator resynced at frame %d"), Client.GetFrame()));
+        return;
+    }
     Link.Begin(GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0);
     UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] REJOINED frame=%d replayed=%d of %d applied=%d"), Client.GetFrame(),
         RejoinProgress.GetApplied(), RejoinProgress.GetTotal(), Client.GetAppliedFrames());
