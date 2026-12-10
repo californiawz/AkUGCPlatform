@@ -373,6 +373,17 @@ def verify(args):
             check("spectator_panel_counts_both_sides",
                   panel is not None and int(panel.group(3)) >= 1 and "友方" in panel.group(8),
                   f"text={panel.group(8)[:80]}" if panel else "")
+            camera = re.search(r"role=guest SPECTATE camera=\(([-\d.]+),([-\d.]+),([-\d.]+)\) "
+                               r"target=\(([-\d.]+),([-\d.]+),([-\d.]+)\) units=(\d+) follow=(\S+) blend=([\d.]+)",
+                               guest_text)
+            check("spectator_camera_has_a_target", camera is not None and int(camera.group(7)) > 0,
+                  camera.group(0)[:110] if camera else "no camera line")
+            check("spectator_camera_looks_at_the_followed_side",
+                  camera is not None and camera.group(8) != "" and float(camera.group(9)) > 0.0,
+                  f"follow={camera.group(8)} blend={camera.group(9)}" if camera else "")
+            check("spectator_camera_moved_off_the_origin",
+                  camera is not None and (abs(float(camera.group(1))) + abs(float(camera.group(2)))) > 0.0,
+                  f"camera=({camera.group(1)},{camera.group(2)})" if camera else "")
             check("spectator_panel_has_a_summary_line",
                   panel is not None and "帧" in panel.group(8) and "敌方" in panel.group(8),
                   f"text={panel.group(8)[:80]}" if panel else "")

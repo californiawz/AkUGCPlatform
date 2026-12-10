@@ -85,6 +85,9 @@ public:
     bool HasPendingRegistryWork() const;
     FString GetRegistryFailureCode() const;
     static FString WorkLibraryDirectory();
+    /** A spectator drives the camera through this; nothing else may fight the player's own camera input for it. */
+    void SetOverviewFocus(const FVector& InFocus) { OverviewFocus = InFocus; }
+    FVector GetOverviewFocus() const { return OverviewFocus; }
 
 private:
     FAkUGCPlayerRegistryState* RegistryState = nullptr;

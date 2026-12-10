@@ -101,4 +101,85 @@ bool FAkUGCRpgSpectatorPanelTest::RunTest(const FString& Parameters)
             EAkUGCRpgSpectatorFollow::All)).Contains(TEXT("未开始")));
     return true;
 }
+/**
+ * Following a side has to move the view, and it has to move it smoothly.
+ *
+ * The centroid is the honest answer to "where is that side" - a fixed point would lose the fight as soon as it walks
+ * away. The blend is the other half: a camera that cuts on every switch is worse than one that does not follow at all.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgSpectatorCameraTest,"AkUGC.Core.Rpg.SpectatorCamera",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgSpectatorCameraTest::RunTest(const FString& Parameters)
+{
+    using namespace AkUGCRpgSpectatorTestsPrivate;
+    const FName Hero(TEXT("hero"));
+    const FName Wolf(TEXT("wolf"));
+    const FAkUGCRpgDocument Document = DocumentWith({ { Hero, EAkUGCRpgFaction::Friendly },
+        { Wolf, EAkUGCRpgFaction::Hostile } });
+
+    FAkUGCRpgSnapshot Snapshot;
+    FAkUGCRpgUnitState FriendlyA;
+    FriendlyA.Id = TEXT("hero_1");
+    FriendlyA.UnitId = Hero;
+    FriendlyA.bAlive = true;
+    FriendlyA.Location = FVector(100.0, 0.0, 0.0);
+    FAkUGCRpgUnitState FriendlyB = FriendlyA;
+    FriendlyB.Id = TEXT("hero_2");
+    FriendlyB.Location = FVector(300.0, 0.0, 0.0);
+    FAkUGCRpgUnitState Hostile = FriendlyA;
+    Hostile.Id = TEXT("wolf_1");
+    Hostile.UnitId = Wolf;
+    Hostile.Location = FVector(0.0, 900.0, 0.0);
+    Snapshot.Units = { FriendlyA, FriendlyB, Hostile };
+
+    FAkUGCRpgSpectatorCamera Camera;
+    Camera.SetFollow(EAkUGCRpgSpectatorFollow::Friendly);
+    TestEqual(TEXT("A switch requests a retarget"), Camera.GetRetargets(), 1);
+    const FVector First = Camera.Tick(0.1, Snapshot, Document);
+    TestTrue(TEXT("The camera has something to look at"), Camera.HasTarget());
+    TestEqual(TEXT("It averages the followed side only"), Camera.GetTargetUnits(), 2);
+    TestTrue(TEXT("The target is the centroid of that side"),
+        Camera.GetTarget().Equals(FVector(200.0, 0.0, 0.0), 0.01));
+    TestTrue(TEXT("A fresh switch is still blending, so the view lags behind"), First.X < 200.0 - 0.01);
+
+    for (int32 Step = 0; Step < 20; ++Step)
+    {
+        Camera.Tick(0.1, Snapshot, Document);
+    }
+    TestTrue(TEXT("The blend completes"), FMath::IsNearlyEqual(Camera.GetBlend(), 1.0, 0.001));
+    TestTrue(TEXT("...and the view sits on the centroid"),
+        Camera.GetFocus().Equals(FVector(200.0, 0.0, 0.0), 0.01));
+
+    const FVector Before = Camera.GetFocus();
+    Camera.SetFollow(EAkUGCRpgSpectatorFollow::Hostile);
+    TestEqual(TEXT("Switching counts as a retarget"), Camera.GetRetargets(), 2);
+    TestEqual(TEXT("...and restarts the blend"), Camera.GetBlend(), 0.0);
+    const FVector AfterSwitch = Camera.Tick(0.1, Snapshot, Document);
+    TestTrue(TEXT("The new target is the other side's centroid"),
+        Camera.GetTarget().Equals(FVector(0.0, 900.0, 0.0), 0.01));
+    // One tick into the blend the view has left the old point but is nowhere near the new one: that is the cut being
+    // smoothed out, and it is the whole reason the blend exists.
+    TestTrue(TEXT("The view has left the old side"), AfterSwitch.Y > 1.0);
+    TestTrue(TEXT("...but has not jumped to the new one"), AfterSwitch.Y < 900.0 - 1.0);
+    TestTrue(TEXT("...and it did not teleport through the origin"), AfterSwitch.Size() > 1.0);
+    TestTrue(TEXT("The old side's coordinate is still on the way out"), AfterSwitch.X > 0.0);
+    (void)Before;
+    for (int32 Step = 0; Step < 20; ++Step)
+    {
+        Camera.Tick(0.1, Snapshot, Document);
+    }
+    TestTrue(TEXT("It settles on the new side"), Camera.GetFocus().Equals(FVector(0.0, 900.0, 0.0), 0.5));
+
+    FAkUGCRpgSnapshot Dead = Snapshot;
+    for (FAkUGCRpgUnitState& Unit : Dead.Units)
+    {
+        Unit.bAlive = false;
+    }
+    const FVector Held = Camera.Tick(0.1, Dead, Document);
+    TestFalse(TEXT("A wiped side has no target"), Camera.HasTarget());
+    TestTrue(TEXT("...and the view stays where it was"), Held.Equals(Camera.GetFocus(), 0.01));
+    TestTrue(TEXT("...which is not the origin"), Held.Size() > 1.0);
+    TestEqual(TEXT("No units were counted"), Camera.GetTargetUnits(), 0);
+    return true;
+}
 #endif

@@ -1,6 +1,7 @@
 #pragma once
 #include "Game/AkUGCPlayerController.h"
 #include "Rpg/AkUGCRpgNet.h"
+#include "Rpg/AkUGCRpgSpectator.h"
 #include "AkUGCRpgPlayerController.generated.h"
 
 class UAkUGCRpgNetSubsystem;
@@ -14,6 +15,7 @@ public:
     virtual void SetupInputComponent() override;
     virtual void BeginPlay() override;
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+    virtual void Tick(float DeltaSeconds) override;
     UFUNCTION(Exec)
     void RpgInteract(const FString& TargetId);
     UFUNCTION(Exec)
@@ -135,6 +137,9 @@ private:
     TSharedPtr<class SAkUGCRpgLobbyPanel> LobbyPanel;
     /** Exactly the widget that was handed to the viewport, so removal is guaranteed to match the add. */
     TSharedPtr<SWidget> LobbyWidget;
+    /** Spectator camera: where to look when following a side, with the switch blend. */
+    FAkUGCRpgSpectatorCamera SpectatorCamera;
+    double SpectatorLogCooldown = 0.0;
     void UseSlot1() { RpgUseItem(1); }
     void UseSlot2() { RpgUseItem(2); }
     void UseSlot3() { RpgUseItem(3); }

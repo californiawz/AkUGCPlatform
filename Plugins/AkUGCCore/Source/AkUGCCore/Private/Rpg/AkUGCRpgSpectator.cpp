@@ -100,3 +100,73 @@ FString FAkUGCRpgSpectatorPanel::Describe(const FAkUGCRpgSpectatorSummary& Summa
     }
     return Text;
 }
+
+void FAkUGCRpgSpectatorCamera::Reset()
+{
+    Follow = EAkUGCRpgSpectatorFollow::All;
+    Target = FVector::ZeroVector;
+    Focus = FVector::ZeroVector;
+    Blend = 1.0;
+    bHasTarget = false;
+    Retargets = 0;
+    TargetUnits = 0;
+}
+
+void FAkUGCRpgSpectatorCamera::SetFollow(EAkUGCRpgSpectatorFollow InFollow)
+{
+    if (Follow == InFollow)
+    {
+        return;
+    }
+    Follow = InFollow;
+    // A switch is a cut unless it is blended: restart the ramp from wherever the camera currently is.
+    Blend = 0.0;
+    ++Retargets;
+}
+
+FVector FAkUGCRpgSpectatorCamera::Tick(double DeltaSeconds, const FAkUGCRpgSnapshot& Snapshot,
+    const FAkUGCRpgDocument& Document)
+{
+    FVector Sum = FVector::ZeroVector;
+    int32 Count = 0;
+    for (const FAkUGCRpgUnitState& Unit : Snapshot.Units)
+    {
+        if (!Unit.bAlive)
+        {
+            continue;
+        }
+        const FAkUGCRpgUnitDefinition* Definition = Document.Units.FindByPredicate(
+            [&Unit](const FAkUGCRpgUnitDefinition& Candidate) { return Candidate.Id == Unit.UnitId; });
+        const EAkUGCRpgFaction Faction = Definition ? Definition->Faction : EAkUGCRpgFaction::Neutral;
+        const bool bMatches = Follow == EAkUGCRpgSpectatorFollow::All
+            ? true
+            : (Follow == EAkUGCRpgSpectatorFollow::Friendly && Faction == EAkUGCRpgFaction::Friendly)
+                || (Follow == EAkUGCRpgSpectatorFollow::Hostile && Faction == EAkUGCRpgFaction::Hostile)
+                || (Follow == EAkUGCRpgSpectatorFollow::Neutral && Faction == EAkUGCRpgFaction::Neutral);
+        if (!bMatches)
+        {
+            continue;
+        }
+        Sum += Unit.Location;
+        ++Count;
+    }
+    TargetUnits = Count;
+    if (Count == 0)
+    {
+        // Nothing left to watch: hold the last focus instead of snapping to the origin, which would look like a bug.
+        bHasTarget = false;
+        return Focus;
+    }
+    bHasTarget = true;
+    Target = Sum / static_cast<double>(Count);
+    if (DeltaSeconds > 0.0)
+    {
+        Blend = FMath::Min(1.0, Blend + DeltaSeconds / SwitchBlendSeconds);
+    }
+    else
+    {
+        Blend = FMath::Max(Blend, KINDA_SMALL_NUMBER);
+    }
+    Focus = FMath::Lerp(Focus, Target, static_cast<double>(Blend));
+    return Focus;
+}

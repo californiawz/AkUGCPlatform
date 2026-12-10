@@ -57,3 +57,47 @@ public:
     /** "第 120 帧 · 友方 3/4 · 敌方 2 · 中立 1 · 跟随：友方（最低血量 42%）" */
     static FString Describe(const FAkUGCRpgSpectatorSummary& Summary);
 };
+
+/**
+ * Where a spectator's camera should look.
+ *
+ * Following a side means looking at its centre of mass, not at a fixed point: as the fight moves, the view moves with
+ * it. The blend after a switch is part of the contract - snapping to a new side reads as a cut, and a camera that
+ * cuts is a camera nobody trusts during a fight. The player controller still smooths the result again; this class
+ * only decides *what* it should look at and how far along the switch it is.
+ */
+class AKUGCCORE_API FAkUGCRpgSpectatorCamera
+{
+public:
+    /** Seconds of blend after the followed side changes. */
+    static constexpr double SwitchBlendSeconds = 0.8;
+
+    void Reset();
+    /** Changes the followed side; the blend restarts only when the side actually changes. */
+    void SetFollow(EAkUGCRpgSpectatorFollow InFollow);
+    EAkUGCRpgSpectatorFollow GetFollow() const { return Follow; }
+
+    /**
+     * Advances one frame: `DeltaSeconds` of blend, and the centroid of the followed side's living units. Returns the
+     * point the camera should aim at.
+     */
+    FVector Tick(double DeltaSeconds, const FAkUGCRpgSnapshot& Snapshot, const FAkUGCRpgDocument& Document);
+
+    /** True once there is something alive to look at in the followed side. */
+    bool HasTarget() const { return bHasTarget; }
+    const FVector& GetTarget() const { return Target; }
+    const FVector& GetFocus() const { return Focus; }
+    double GetBlend() const { return Blend; }
+    int32 GetRetargets() const { return Retargets; }
+    /** Living units of the followed side, i.e. how many things the camera is averaging over. */
+    int32 GetTargetUnits() const { return TargetUnits; }
+
+private:
+    EAkUGCRpgSpectatorFollow Follow = EAkUGCRpgSpectatorFollow::All;
+    FVector Target = FVector::ZeroVector;
+    FVector Focus = FVector::ZeroVector;
+    double Blend = 1.0;
+    bool bHasTarget = false;
+    int32 Retargets = 0;
+    int32 TargetUnits = 0;
+};

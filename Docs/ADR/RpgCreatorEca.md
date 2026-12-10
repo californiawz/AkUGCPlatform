@@ -780,3 +780,19 @@
 - 验证（真实数字）：Build.bat `Result: Succeeded`；定向 `RunTests AkUGC.Core.Rpg.SpectatorPanel` **1/1**（帧号透传、三阵营存活/总数、跟随只改焦点不改总数、最低血量 50%、空阵营 100%、无定义单位按中立、`NextFollow` 四态循环、`Describe` 文案含帧/友方/敌方/跟随、未开局显示"未开始"）；全量 `Automation RunTests AkUGC` **282** 项全部通过、0 失败（上一轮 281 + 本轮 1，`Saved/Logs/RpgFull29.log`）；`python Tools/Tests/verify_rpg_lobby.py --spectate` **38/38 通过、48.3 秒**（`Saved/Acceptance/RpgLobby/20261210_111300/lobby_result.json`）；健康链路 31/31；`Tools/Tests/verify_rpg_boundary.py` 通过。
 - 已知限制：面板是 Canvas 文本条，不是可交互面板（没有折叠、没有滚动、没有单位列表）；"跟随"只是**统计口径**，不会切换相机去跟着那一方（相机仍由玩家自己的视角控制）；没有经济/资源/技能冷却等更细的局面摘要；`T` 键在非观战状态也绑着（只是没有面板可画，属于无害空操作）；观战数据依赖 `Relay/Client` 的帧计数，host 与 guest 的帧号天然差一个 RTT，面板不对此做对齐说明。
 - 仍未实现（对照 War3 编辑器）：观战相机与队伍筛选的真正镜头跟随；状态快照式长局重连；重连后补播中断画面；账号级身份与票据过期；不可靠通道 + 序号/确认的完整传输层；服务器权威校验与防作弊；回放播放器 UI；跨设备/跨网络的多端验收。
+
+## 第五十一轮：观战跟随真正驱动相机（质心跟随 + 切换混合）
+
+- 目标：上一轮的"跟随"只是统计口径——面板写"跟随：敌方"，相机还停在玩家自己的位置。本轮让跟随**真的动相机**：把视角对准那一方存活单位的质心，并且切换时**混合**过去而不是硬切。
+- Core（`FAkUGCRpgSpectatorCamera`，`AkUGCCore/Public/Rpg/AkUGCRpgSpectator.h`）：
+  - `SetFollow(Follow)`：只有**真的换了边**才重启混合（同一侧重复设置是 no-op，否则相机永远追不上）；换边时 `Blend = 0`、`Retargets++`。
+  - `Tick(Delta, Snapshot, Document)`：算出跟随侧**存活**单位的质心，按 `SwitchBlendSeconds = 0.8` 秒把 `Focus` 从当前位置 lerp 到新目标；`All` 取全部存活单位的质心。
+  - 一侧全灭时 `HasTarget=false` 并**保持上一个焦点**，不回到原点——相机跳回 (0,0,0) 会被当成 bug，而不是"没得看"。
+- UE：
+  - `AAkUGCRpgPlayerController::Tick`：观战状态下每帧 `SetFollow(HUD 的当前跟随)` → `SetOverviewFocus(Camera.Tick(...))`。相机平滑与视口更新仍由基类 `AAkUGCPlayerController` 的 `CurrentOverviewFocus` 插值负责，所以是"Core 决定看哪里 + 基类决定怎么滑过去"两层，各司其职。
+  - 基类新增 `SetOverviewFocus/GetOverviewFocus`（公开，但语义写死"观战用它，别的不要抢玩家的相机输入"）。
+  - 探针每秒打一行 `role=guest SPECTATE camera=(x,y,z) target=(x,y,z) units=n follow=… blend=…`，和面板一样是"同源数据"。
+- 验收（`--spectate`）新增三条断言：`spectator_camera_has_a_target`（有存活单位）、`spectator_camera_looks_at_the_followed_side`（跟随名 + 混合收敛）、`spectator_camera_moved_off_the_origin`（相机确实离开了原点）。真跑证据：`SPECTATE camera=(460.0,0.0,0.0) target=(460.0,0.0,0.0) units=5 follow=全部 blend=1.00`。
+- 验证（真实数字）：Build.bat `Result: Succeeded`；定向 `RunTests AkUGC.Core.Rpg.Spectator` **3/3**（新增 `SpectatorCamera`：只平均跟随侧、质心正确、切换后先滞后再收敛、换边重启混合且不从原点出发、全灭时保持焦点且不归零；原有 `Spectator` 与 `SpectatorPanel` 仍绿）；全量 `Automation RunTests AkUGC` **283** 项全部通过、0 失败（上一轮 282 + 本轮 1，`Saved/Logs/RpgFull30.log`）；`python Tools/Tests/verify_rpg_lobby.py --spectate` **41/41 通过、44.7 秒**（`Saved/Acceptance/RpgLobby/20261210_115611/lobby_result.json`）；健康链路 31/31；`Tools/Tests/verify_rpg_boundary.py` 通过。
+- 已知限制：相机只做**位置**跟随，不跟朝向/俯仰（玩家仍可用自己的相机输入调整视角距离与角度，观战跟随时两者会叠加）；质心平均会忽略单位权重（一个残血英雄和一队小兵等权），也没有"聚焦到某个具体单位"的选择；`SwitchBlendSeconds` 是常数，长距离切换和短距离切换用同一条曲线；没有观战相机与玩家相机之间的显式互斥——观战结束（重新加入）后相机会停在观战最后的位置，直到玩家自己拖动；探针每秒采样一次，抓不到快速切换的中间帧。
+- 仍未实现（对照 War3 编辑器）：聚焦单个单位/跟拍英雄；状态快照式长局重连；重连后补播中断画面；账号级身份与票据过期；不可靠通道 + 序号/确认的完整传输层；服务器权威校验与防作弊；回放播放器 UI；跨设备/跨网络的多端验收。

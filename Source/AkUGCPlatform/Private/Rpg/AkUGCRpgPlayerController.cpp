@@ -149,6 +149,37 @@ void AAkUGCRpgPlayerController::ShowLobbyPanel(bool bShow)
     }
 }
 
+void AAkUGCRpgPlayerController::Tick(float DeltaSeconds)
+{
+    Super::Tick(DeltaSeconds);
+    auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr;
+    auto* Rpg = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgWorldSubsystem>() : nullptr;
+    if (!Net || !Rpg || !Net->GetLink().IsSpectating())
+    {
+        return;
+    }
+    // A spectator cannot act, so the camera is the only thing it owns: follow the side the HUD is showing, and let
+    // the base controller smooth the result like it does for every other camera move.
+    EAkUGCRpgSpectatorFollow Follow = EAkUGCRpgSpectatorFollow::All;
+    if (const AAkUGCRpgHUD* Hud = Cast<AAkUGCRpgHUD>(GetHUD()))
+    {
+        Follow = Hud->GetSpectatorFollow();
+    }
+    SpectatorCamera.SetFollow(Follow);
+    SetOverviewFocus(SpectatorCamera.Tick(DeltaSeconds, Rpg->GetSnapshot(), Rpg->GetDocument()));
+    SpectatorLogCooldown -= DeltaSeconds;
+    if (UAkUGCRpgNetSubsystem::LobbyProbeRequested() && SpectatorLogCooldown <= 0.0)
+    {
+        SpectatorLogCooldown = 1.0;
+        const FVector Focus = SpectatorCamera.GetFocus();
+        UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=guest SPECTATE camera=(%.1f,%.1f,%.1f) "
+            "target=(%.1f,%.1f,%.1f) units=%d follow=%s blend=%.2f"),
+            Focus.X, Focus.Y, Focus.Z, SpectatorCamera.GetTarget().X, SpectatorCamera.GetTarget().Y,
+            SpectatorCamera.GetTarget().Z, SpectatorCamera.GetTargetUnits(),
+            FAkUGCRpgSpectatorPanel::FollowName(SpectatorCamera.GetFollow()), SpectatorCamera.GetBlend());
+    }
+}
+
 void AAkUGCRpgPlayerController::RpgLobbyUI(const FString& Args)
 {
     ShowLobbyPanel(ParsePanelSwitch(Args.TrimStartAndEnd(), IsLobbyPanelVisible()));
