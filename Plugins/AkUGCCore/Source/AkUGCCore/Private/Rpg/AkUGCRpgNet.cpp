@@ -1,5 +1,7 @@
 #include "Rpg/AkUGCRpgNet.h"
 
+#include "Rpg/AkUGCRpgFormation.h"
+
 #include "Dom/JsonObject.h"
 #include "Pack/AkUGCLogicPackHasher.h"
 #include "Rpg/AkUGCRpgDocument.h"
@@ -918,10 +920,22 @@ bool FAkUGCRpgLockstepSession::Apply(FAkUGCRpgRuntime& Runtime, const FAkUGCRpgN
         return true;
     case EAkUGCRpgNetCommandType::OrderMove:
     {
-        // One command, one selection: every unit named gets the same order in the same frame.
-        for (const FName& Unit : Command.AllUnits())
+        // One command, one selection: every unit named gets the same order in the same frame, spread around the point so
+        // a group walks as a block instead of piling onto one spot. The layout is computed here, from the command and
+        // nothing else, so every peer produces the same formation.
+        const TArray<FName> Units = Command.AllUnits();
+        TArray<FVector> Points;
+        FAkUGCRpgFormation::Spread(Units.Num(), Command.Location, Points);
+        for (int32 Index = 0; Index < Units.Num(); ++Index)
         {
-            if (!Runtime.OrderMove(Unit, Command.Location, Error, Command.bAttackMove)) { return false; }
+            const FVector Destination = Points.IsValidIndex(Index) ? Points[Index] : Command.Location;
+            if (Runtime.OrderMove(Units[Index], Destination, Error, Command.bAttackMove))
+            {
+                continue;
+            }
+            // A slot can land on a wall or outside the map; that unit falls back to the point everyone was sent to,
+            // which is what a player would expect from "go there" rather than from a failed frame.
+            if (!Runtime.OrderMove(Units[Index], Command.Location, Error, Command.bAttackMove)) { return false; }
         }
         return true;
     }

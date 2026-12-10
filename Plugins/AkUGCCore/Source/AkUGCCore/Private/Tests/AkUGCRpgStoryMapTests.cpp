@@ -6,6 +6,7 @@
 #include "Rpg/AkUGCRpgNet.h"
 #include "Rpg/AkUGCRpgRuntime.h"
 #include "Rpg/AkUGCRpgSelection.h"
+#include "Rpg/AkUGCRpgFormation.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -763,6 +764,162 @@ bool FAkUGCRpgGroupOrdersTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("The attack-move flag survives too"), Decoded.bAttackMove);
     TestEqual(TEXT("A single-unit order stays a single-unit order"),
         FAkUGCRpgNetCommandCodec::Serialize(Idle, Json, &Error) && !Json.Contains(TEXT("units")), true);
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgFormationTest,"AkUGC.Core.Rpg.Formation",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgFormationTest::RunTest(const FString& Parameters)
+{
+    const FVector Target(1000.0, 500.0, 0.0);
+    TArray<FVector> Points;
+
+    FAkUGCRpgFormation::Spread(1, Target, Points);
+    TestEqual(TEXT("One unit gets the point itself"), Points.Num(), 1);
+    TestTrue(TEXT("...exactly"), Points[0].Equals(Target, 0.0));
+
+    FAkUGCRpgFormation::Spread(4, Target, Points);
+    TestEqual(TEXT("Four units get four slots"), Points.Num(), 4);
+    TSet<FString> Unique;
+    FVector Sum = FVector::ZeroVector;
+    for (const FVector& Point : Points)
+    {
+        Unique.Add(FString::Printf(TEXT("%.1f/%.1f"), Point.X, Point.Y));
+        Sum += Point;
+    }
+    TestEqual(TEXT("...that do not overlap"), Unique.Num(), 4);
+    const FVector Centroid = Sum / static_cast<double>(Points.Num());
+    TestTrue(TEXT("...and are centred on the target"), Centroid.Equals(Target, 0.01));
+
+    // Determinism: the same request produces the same layout every time, which is what lets every peer compute it.
+    TArray<FVector> Again;
+    FAkUGCRpgFormation::Spread(4, Target, Again);
+    for (int32 Index = 0; Index < Points.Num(); ++Index)
+    {
+        TestTrue(TEXT("The layout is reproducible"), Points[Index].Equals(Again[Index], 0.0));
+    }
+
+    // Spacing: neighbours are one step apart, not on top of each other and not scattered across the map.
+    FAkUGCRpgFormation::Spread(2, Target, Points);
+    TestEqual(TEXT("Two units stand one spacing apart"),
+        FVector::Dist2D(Points[0], Points[1]), AkUGCRpgFormationLimits::Spacing);
+
+    // A group order really does land as a formation: three units, three distinct destinations, each unit arriving at
+    // its own point rather than all of them fighting for the same one.
+    FAkUGCRpgDocument Document;
+    Document.DisplayName = TEXT("formation");
+    FAkUGCRpgUnitDefinition Soldier;
+    Soldier.Id = FName(TEXT("soldier_unit"));
+    Soldier.DisplayName = TEXT("soldier");
+    Soldier.MaxHealth = 200.0;
+    Soldier.AttackDamage = 5.0;
+    Soldier.AttackRange = 100.0;
+    Soldier.Faction = EAkUGCRpgFaction::Hostile;
+    Soldier.MoveSpeed = 400.0;
+    Document.Units.Add(Soldier);
+    for (const TCHAR* Id : { TEXT("a"), TEXT("b"), TEXT("c") })
+    {
+        FAkUGCRpgEntityDefinition Entity;
+        Entity.Id = FName(Id);
+        Entity.UnitId = Soldier.Id;
+        Entity.Owner = FName(TEXT("host"));
+        Entity.Location = FVector(0.0, 0.0, 0.0);
+        Document.Entities.Add(Entity);
+    }
+    FAkUGCRpgPlayerDefinition Host;
+    Host.Id = FName(TEXT("host"));
+    Host.DisplayName = TEXT("host");
+    Host.StartLocation = FVector(0.0, 0.0, 0.0);
+    Document.Players.Add(Host);
+    FAkUGCRpgPlayerDefinition Guest;
+    Guest.Id = FName(TEXT("guest"));
+    Guest.DisplayName = TEXT("guest");
+    Guest.StartLocation = FVector(10.0, 0.0, 0.0);
+    Document.Players.Add(Guest);
+
+    FAkUGCRpgRuntime Runtime;
+    FString Error;
+    if (!TestTrue(TEXT("The formation document loads"), Runtime.Load(Document, &Error))
+        || !TestTrue(TEXT("...and starts"), Runtime.Start(&Error)))
+    {
+        AddError(Error);
+        return false;
+    }
+    const TArray<FName> Players = { FName(TEXT("host")), FName(TEXT("guest")) };
+    FAkUGCRpgLockstepSession Session;
+    TestTrue(TEXT("The session configures"), Session.Configure(Players, 50, &Error));
+    const FVector Destination(800.0, 400.0, 0.0);
+    FAkUGCRpgNetCommand Group;
+    Group.Frame = Session.GetFrame();
+    Group.Player = Players[0];
+    Group.Type = EAkUGCRpgNetCommandType::OrderMove;
+    Group.Actor = FName(TEXT("a"));
+    Group.ExtraUnits = { FName(TEXT("b")), FName(TEXT("c")) };
+    Group.Location = Destination;
+    TestTrue(TEXT("The group order is accepted"), Session.SubmitCommand(Group, &Error));
+    FAkUGCRpgNetCommand Idle;
+    Idle.Frame = Session.GetFrame();
+    Idle.Player = Players[1];
+    Idle.Type = EAkUGCRpgNetCommandType::NoOp;
+    TestTrue(TEXT("The other slot idles"), Session.SubmitCommand(Idle, &Error));
+    if (!TestTrue(TEXT("The frame runs"), Session.Advance(Runtime, &Error)))
+    {
+        AddError(Error);
+        return false;
+    }
+
+    const auto Goals = [&Runtime]()
+    {
+        TArray<FVector> Ordered;
+        const FAkUGCRpgSnapshot Snapshot = Runtime.GetSnapshot();
+        for (const TCHAR* Id : { TEXT("a"), TEXT("b"), TEXT("c") })
+        {
+            const FAkUGCRpgUnitState* Unit = Snapshot.Units.FindByPredicate([Id](const FAkUGCRpgUnitState& U)
+            {
+                return U.Id == FName(Id);
+            });
+            if (Unit) { Ordered.Add(Unit->OrderLocation); }
+        }
+        return Ordered;
+    };
+    const TArray<FVector> GoalsPerUnit = Goals();
+    TestEqual(TEXT("Every unit has its own destination"), GoalsPerUnit.Num(), 3);
+    FVector GoalSum = FVector::ZeroVector;
+    TSet<FString> Distinct;
+    for (const FVector& Goal : GoalsPerUnit)
+    {
+        GoalSum += Goal;
+        Distinct.Add(FString::Printf(TEXT("%.1f/%.1f"), Goal.X, Goal.Y));
+    }
+    TestEqual(TEXT("...and they are not the same point"), Distinct.Num(), 3);
+    TestTrue(TEXT("...while the formation stays centred on the order"),
+        (GoalSum / 3.0).Equals(Destination, 0.01));
+
+    // Arrival is per unit: everyone stops at its own point, not at the group centre.
+    for (int32 Step = 0; Step < 120; ++Step)
+    {
+        if (!Runtime.AdvanceTime(0.25, &Error))
+        {
+            AddError(Error);
+            return false;
+        }
+    }
+    const FAkUGCRpgSnapshot Settled = Runtime.GetSnapshot();
+    for (int32 Index = 0; Index < GoalsPerUnit.Num(); ++Index)
+    {
+        const FName Id = TArray<FName>({ FName(TEXT("a")), FName(TEXT("b")), FName(TEXT("c")) })[Index];
+        const FAkUGCRpgUnitState* Unit = Settled.Units.FindByPredicate([Id](const FAkUGCRpgUnitState& U)
+        {
+            return U.Id == Id;
+        });
+        if (!TestTrue(TEXT("The unit exists after the walk"), Unit != nullptr))
+        {
+            return false;
+        }
+        TestTrue(TEXT("Each unit stopped at its own slot"),
+            FVector::Dist2D(Unit->Location, GoalsPerUnit[Index]) <= AkUGCRpgLimits::PathArrivalRadius + 1.0);
+        TestEqual(TEXT("...and is no longer ordered anywhere"),
+            static_cast<int32>(Unit->Order), static_cast<int32>(EAkUGCRpgUnitOrder::None));
+    }
     return true;
 }
 #endif
