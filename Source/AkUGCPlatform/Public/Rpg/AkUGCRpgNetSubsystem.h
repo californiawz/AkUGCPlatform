@@ -263,6 +263,10 @@ private:
     /** Guest: the ticket this seat was given, sent back with a rejoin request. */
     FString LocalTicket;
     int32 LocalTicketSeat = INDEX_NONE;
+    /** Guest: the last frame applied and when, so a stall can be noticed even when the buffer looks empty. */
+    int32 LastAppliedFrame = INDEX_NONE;
+    double LastAppliedSeconds = 0.0;
+    double StallRequestSeconds = 0.0;
     /** Guest: how far the chunked rejoin has got. */
     FAkUGCRpgRejoinProgress RejoinProgress;
     int32 PendingRejoinChunks = 0;

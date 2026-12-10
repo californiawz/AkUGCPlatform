@@ -30,7 +30,12 @@ namespace AkUGCRpgNetRoomLimits
     /** Catch-up cap per tick, so a long hitch cannot spiral into an unbounded loop of frames. */
     inline constexpr int32 MaxFramesPerTick = 8;
     /** Jitter buffer on the receiving end; a frame further ahead than this is refused, not buffered. */
-    inline constexpr int32 MaxBufferedFrames = 64;
+    /**
+     * How far ahead of its own frame a peer may buffer. It has to cover a stall: after one second of silence the host
+     * releases a burst, and a small cap turns that burst into permanently rejected frames - which is exactly how a
+     * spectator used to get stuck at frame 51 while the match ran on without it.
+     */
+    inline constexpr int32 MaxBufferedFrames = 256;
     /** Ring size for join/leave/timeout/desync notices. */
     inline constexpr int32 MaxRoomEvents = 64;
     /** A frame broadcast carries one command per slot, so this is generous but still a hard bound. */

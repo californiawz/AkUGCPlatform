@@ -6,9 +6,13 @@
 namespace AkUGCRpgResendLimits
 {
     /** How many broadcast frames the host keeps so it can answer a request without re-simulating anything. */
-    inline constexpr int32 HistoryFrames = 64;
+    /**
+     * How many broadcast frames the host keeps for resends. It has to be at least the peer buffer cap plus one stall,
+     * otherwise a peer that fell behind cannot be served the frames it is missing - it can only be told to go away.
+     */
+    inline constexpr int32 HistoryFrames = 256;
     /** One request may cover at most this many frames: a peer that asks for "everything" gets a bounded burst. */
-    inline constexpr int32 MaxPerResend = 16;
+    inline constexpr int32 MaxPerResend = 64;
     /** Minimum gap between two requests for the same hole, so a broken peer cannot spam the host. */
     inline constexpr double RequestIntervalSeconds = 0.1;
     /** After this many unanswered requests the hole is given up on instead of being retried forever. */
