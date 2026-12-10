@@ -384,7 +384,38 @@ double FAkUGCRpgRuntime::AttackBonus(const FAkUGCRpgUnitState& U) const
         if (const auto* Def = Document.Buffs.FindByPredicate([&B](const FAkUGCRpgBuffDefinition& D) { return D.Id == B.BuffId; })) { Result += Def->AttackDamageBonus; }
     }
     for (const FName Item : U.Items) { if (const auto* Def = ItemDef(Item)) { Result += Def->AttackBonus; } }
+    // Levelling is part of the weapon: a hero that climbed three levels hits harder with or without gear.
+    if (const auto* Def = Definition(U.UnitId))
+    {
+        Result += Def->LevelDamageGrowth * FMath::Max(0, U.Level - 1);
+    }
     return Result;
+}
+
+void FAkUGCRpgRuntime::AwardExperience(FAkUGCRpgSnapshot& State, FName UnitId, double Amount) const
+{
+    using namespace AkUGCRpgRuntimePrivate;
+    if (Amount <= 0.0 || !FMath::IsFinite(Amount)) { return; }
+    auto* U = Unit(State, UnitId);
+    if (!U || !U->bAlive) { return; }
+    const auto* Def = Definition(U->UnitId);
+    if (!Def || Def->LevelExperience <= 0.0 || Def->MaxLevel <= 1) { return; }
+    U->Experience += Amount;
+    // Level up while the bank covers the next step. The requirement grows with the level, so a hero's curve is
+    // authored once (`levelExperience`) instead of a table nobody can keep in sync with the map.
+    while (U->Level < Def->MaxLevel && U->Experience >= Def->LevelExperience * U->Level)
+    {
+        U->Experience -= Def->LevelExperience * U->Level;
+        ++U->Level;
+        const double Growth = FMath::Max(0.0, Def->LevelHealthGrowth);
+        U->MaximumHealth += Growth;
+        U->CurrentHealth = FMath::Min(U->MaximumHealth, U->CurrentHealth + Growth);
+    }
+    // At the level cap the bar stays full rather than hiding the rest: experience stops mattering there anyway.
+    if (U->Level >= Def->MaxLevel)
+    {
+        U->Experience = FMath::Min(U->Experience, Def->LevelExperience * U->Level - 1.0);
+    }
 }
 
 const FAkUGCRpgItemDefinition* FAkUGCRpgRuntime::ItemDef(FName ItemId) const
@@ -904,8 +935,14 @@ bool FAkUGCRpgRuntime::Kill(FAkUGCRpgSnapshot& State, FName EntityId, int32& Bud
     Target->Buffs.Reset();
     if (State.KillCount == MAX_int32) { return Fail(Error, TEXT("RPG kill counter overflow.")); }
     ++State.KillCount;
+    // The bounty is paid to the killer, not to "the player": whoever lands the last hit levels, and a kill with no
+    // source (a script, falling damage) pays nobody.
     const FName DeadType = Target->UnitId;
     const FVector DeathLocation = Target->Location;
+    if (!Killer.IsNone())
+    {
+        if (const auto* DeadDef = Definition(DeadType)) { AwardExperience(State, Killer, DeadDef->ExperienceBounty); }
+    }
     // Each drop rolls independently from the seeded stream, so loot is reproducible per seed.
     if (const auto* Def = Definition(DeadType))
     {
@@ -1929,7 +1966,9 @@ bool FAkUGCRpgRuntime::Simulate(FAkUGCRpgSnapshot& State, double DeltaSeconds, i
                 if (U.AttackCooldownRemaining > 0.0 || Damage <= 0.0) { continue; }
                 U.AttackCooldownRemaining = Def->AttackCooldown;
                 // Kill may create units; U and Target must not be used afterwards.
-                if (!DealDamage(State, Target->Id, Damage, Budget, 0, Error)) { return false; }
+                // The attacker is named, not anonymous: the kill event and the experience bounty both depend on
+                // knowing who swung, and an AI unit's swing is the same hit as a player's.
+                if (!DealDamage(State, Target->Id, Damage, Budget, 0, Error, U.Id)) { return false; }
                 continue;
             }
             else { Goal = Target->Location; Stop = Def->AttackRange * 0.9; }

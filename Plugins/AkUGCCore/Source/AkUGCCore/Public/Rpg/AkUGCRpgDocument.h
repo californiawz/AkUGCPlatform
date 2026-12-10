@@ -23,6 +23,8 @@ namespace AkUGCRpgLimits
     inline constexpr int32 MaxMessages = 64;
     inline constexpr double MaxCoordinate = 100000000.0;
     inline constexpr double MaxDamage = 100000.0;
+    /** Level cap: high enough for any map, low enough that a runaway document cannot make the curve unreadable. */
+    inline constexpr int32 MaxHeroLevel = 99;
     inline constexpr int32 MaxTimerFiringsPerAdvance = 64;
     inline constexpr double MinTimerPeriod = 0.05;
     inline constexpr double MaxTimerPeriod = 3600.0;
@@ -493,6 +495,24 @@ struct AKUGCCORE_API FAkUGCRpgUnitDefinition
      */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
     double ThreatWeight = 1.0;
+    /** Experience the killer earns when this unit dies; 0 for units that are not worth anything. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    double ExperienceBounty = 0.0;
+    /**
+     * Experience needed to reach level 2; every further level costs this much more. 0 disables levelling entirely,
+     * which is what every unit that is not a hero wants - a map has to opt into progression.
+     */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    double LevelExperience = 0.0;
+    /** Max health gained per level. Current health rises with it, so a level-up is a heal, not a free wound. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    double LevelHealthGrowth = 0.0;
+    /** Attack damage gained per level, added to the weapon before handicaps. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    double LevelDamageGrowth = 0.0;
+    /** Levels this unit can reach; 1 means "no progression". */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    int32 MaxLevel = 1;
 };
 
 USTRUCT(BlueprintType)

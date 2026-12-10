@@ -376,8 +376,9 @@ FString FAkUGCRpgStateHasher::Describe(const FAkUGCRpgRuntime& Runtime)
 
     for (const FAkUGCRpgUnitState& Unit : Snapshot.Units)
     {
-        Lines.Add(FString::Printf(TEXT("unit=%s def=%s owner=%s alive=%d hp=%s mana=%s at=%s,%s,%s order=%d/%s auto=%d move=%d items=%d"),
+        Lines.Add(FString::Printf(TEXT("unit=%s def=%s owner=%s alive=%d lv=%d xp=%s hp=%s mana=%s at=%s,%s,%s order=%d/%s auto=%d move=%d items=%d"),
             *Unit.Id.ToString(), *Unit.UnitId.ToString(), *Unit.Owner.ToString(), Unit.bAlive ? 1 : 0,
+            Unit.Level, *Quantize(Unit.Experience),
             *Quantize(Unit.CurrentHealth), *Quantize(Unit.Mana),
             *Quantize(Unit.Location.X), *Quantize(Unit.Location.Y), *Quantize(Unit.Location.Z),
             static_cast<int32>(Unit.Order), *Unit.OrderTarget.ToString(), Unit.bAutoOrder ? 1 : 0,

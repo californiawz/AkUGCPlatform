@@ -625,7 +625,10 @@ bool FAkUGCRpgCreatorPackagingTest::RunTest(const FString& Parameters)
 
     // Identity must survive a save/load cycle, otherwise every session would publish a different map.
     const FString Id=C->GetPackageId();
-    FString Path=C->SaveProject(UAkUGCRpgCreatorSubsystem::DefaultPath(),E)?UAkUGCRpgCreatorSubsystem::DefaultPath():FString();
+    // Never the shipped example: a test that writes into Content would silently replace the playable map with this
+    // synthetic "塔防测试地图" every time the suite ran, which is exactly what it did until this line changed.
+    const FString IdentityPath=FPaths::ProjectSavedDir()/TEXT("Rpg/Tests/CreatorIdentity.json");
+    FString Path=C->SaveProject(IdentityPath,E)?IdentityPath:FString();
     if(Path.IsEmpty()){AddError(FString::Printf(TEXT("SaveProject failed: %s"),*E));return false;}
     TestTrue(TEXT("Identity sidecar exists"),FPaths::FileExists(UAkUGCRpgCreatorSubsystem::IdentityPath(Path)));
     C->NewExample(E);

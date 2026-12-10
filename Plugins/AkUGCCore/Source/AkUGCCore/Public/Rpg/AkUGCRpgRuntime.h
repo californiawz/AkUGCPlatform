@@ -109,6 +109,12 @@ struct AKUGCCORE_API FAkUGCRpgUnitState
     double AttackCooldownRemaining = 0.0;
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
     double DeathTime = 0.0;
+    /** 1 for everything that does not level; heroes climb by earning experience from kills. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    int32 Level = 1;
+    /** Experience banked towards the next level; spent on the way in, so it always shows progress, not a total. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    double Experience = 0.0;
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
     double Mana = 0.0;
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
@@ -499,6 +505,8 @@ private:
     void RecordDebugStep(FAkUGCRpgSnapshot& State, FName TriggerId, int32 ActionIndex,
         EAkUGCRpgActionType ActionType, int32 Depth) const;
     bool RequireStarted(FString* Error) const;
+    /** Awards experience to a living unit and levels it up as often as the banked total allows. Never fails. */
+    void AwardExperience(FAkUGCRpgSnapshot& State, FName UnitId, double Amount) const;
     bool IsFriendly(const FAkUGCRpgUnitState& Unit) const;
     /** Depth 0 for commands; action-caused events run at Depth + 1. Triggering may be None. */
     bool Evaluate(FAkUGCRpgSnapshot& State, EAkUGCRpgEventType Event, FName Key, FName Triggering,

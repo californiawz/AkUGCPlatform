@@ -18,7 +18,8 @@ namespace AkUGCRpgStateLimits
 {
     /** Wire marker; a JSON blob without it is never adopted. */
     inline constexpr const TCHAR* Format = TEXT("akugc.rpg.state");
-    inline constexpr int32 FormatVersion = 1;
+    /** Bumped whenever the payload layout changes: an old pack must be refused, never misread. */
+    inline constexpr int32 FormatVersion = 2;
     /** Base64 length budget: a map with hundreds of units still fits well inside 512 KB of state. */
     inline constexpr int64 MaxStateCharacters = 512 * 1024;
     /** A stream restore walks the RNG forward one draw at a time; a runaway count means a corrupt pack. */

@@ -1,250 +1,929 @@
 {
-	"schemaVersion": 1,
-	"displayName": "林地委托：可编辑的事件机制",
-	"units": [
-		{
-			"id": "hero_unit",
-			"displayName": "冒险者",
-			"maxHealth": 300,
-			"attackDamage": 45,
-			"attackRange": 500,
-			"faction": "Friendly"
-		},
-		{
-			"id": "quest_npc",
-			"displayName": "林地守望者",
-			"maxHealth": 300,
-			"attackDamage": 0,
-			"attackRange": 200,
-			"faction": "Neutral"
-		},
-		{
-			"id": "gnoll",
-			"displayName": "豺狼人",
-			"maxHealth": 90,
-			"attackDamage": 10,
-			"attackRange": 200,
-			"faction": "Hostile"
-		}
-	],
-	"items": [
-		{
-			"id": "token",
-			"displayName": "守望者信物"
-		}
-	],
-	"entities": [
-		{
-			"id": "hero",
-			"unitId": "hero_unit",
-			"location":
-			{
-				"x": 0,
-				"y": 0,
-				"z": 0
-			}
-		},
-		{
-			"id": "quest_giver",
-			"unitId": "quest_npc",
-			"location":
-			{
-				"x": -400,
-				"y": 0,
-				"z": 0
-			}
-		},
-		{
-			"id": "wolf_1",
-			"unitId": "gnoll",
-			"location":
-			{
-				"x": 900,
-				"y": -300,
-				"z": 0
-			}
-		},
-		{
-			"id": "wolf_2",
-			"unitId": "gnoll",
-			"location":
-			{
-				"x": 900,
-				"y": 0,
-				"z": 0
-			}
-		},
-		{
-			"id": "wolf_3",
-			"unitId": "gnoll",
-			"location":
-			{
-				"x": 900,
-				"y": 300,
-				"z": 0
-			}
-		}
-	],
-	"regions": [
-		{
-			"id": "forest",
-			"center":
-			{
-				"x": 900,
-				"y": 0,
-				"z": 0
-			},
-			"extent":
-			{
-				"x": 500,
-				"y": 600,
-				"z": 300
-			}
-		}
-	],
-	"variables": [
-		{
-			"id": "quest_state",
-			"initialValue": 0
-		},
-		{
-			"id": "kills",
-			"initialValue": 0
-		},
-		{
-			"id": "gold",
-			"initialValue": 0
-		}
-	],
-	"triggers": [
-		{
-			"id": "accept_quest",
-			"displayName": "接受委托",
-			"bEnabled": true,
-			"event": "Interact",
-			"eventKey": "quest_giver",
-			"conditions": [
-				{
-					"variable": "quest_state",
-					"operator": "Equal",
-					"value": 0
-				}
-			],
-			"actions": [
-				{
-					"type": "SetVariable",
-					"key": "quest_state",
-					"amount": 1,
-					"text": ""
-				},
-				{
-					"type": "Message",
-					"key": "",
-					"amount": 0,
-					"text": "请清除林地中的三名豺狼人。"
-				}
-			]
-		},
-		{
-			"id": "count_kill",
-			"displayName": "记录进度",
-			"bEnabled": true,
-			"event": "UnitKilled",
-			"eventKey": "gnoll",
-			"conditions": [
-				{
-					"variable": "quest_state",
-					"operator": "Equal",
-					"value": 1
-				}
-			],
-			"actions": [
-				{
-					"type": "AddVariable",
-					"key": "kills",
-					"amount": 1,
-					"text": ""
-				},
-				{
-					"type": "Message",
-					"key": "",
-					"amount": 0,
-					"text": "委托进度增加。"
-				}
-			]
-		},
-		{
-			"id": "complete_quest",
-			"displayName": "完成委托",
-			"bEnabled": true,
-			"event": "UnitKilled",
-			"eventKey": "gnoll",
-			"conditions": [
-				{
-					"variable": "quest_state",
-					"operator": "Equal",
-					"value": 1
-				},
-				{
-					"variable": "kills",
-					"operator": "GreaterOrEqual",
-					"value": 3
-				}
-			],
-			"actions": [
-				{
-					"type": "SetVariable",
-					"key": "quest_state",
-					"amount": 2,
-					"text": ""
-				},
-				{
-					"type": "Message",
-					"key": "",
-					"amount": 0,
-					"text": "委托已完成，请返回领取奖励。"
-				}
-			]
-		},
-		{
-			"id": "claim_reward",
-			"displayName": "领取奖励",
-			"bEnabled": true,
-			"event": "Interact",
-			"eventKey": "quest_giver",
-			"conditions": [
-				{
-					"variable": "quest_state",
-					"operator": "Equal",
-					"value": 2
-				}
-			],
-			"actions": [
-				{
-					"type": "GiveItem",
-					"key": "token",
-					"amount": 1,
-					"text": ""
-				},
-				{
-					"type": "AddVariable",
-					"key": "gold",
-					"amount": 100,
-					"text": ""
-				},
-				{
-					"type": "SetVariable",
-					"key": "quest_state",
-					"amount": 3,
-					"text": ""
-				},
-				{
-					"type": "Message",
-					"key": "",
-					"amount": 0,
-					"text": "获得守望者信物和一百金币。"
-				}
-			]
-		}
-	]
+  "schemaVersion": 1,
+  "displayName": "林地委托：三轮兽潮",
+  "units": [
+    {
+      "id": "hero_unit",
+      "displayName": "林地守望者",
+      "maxHealth": 320,
+      "attackDamage": 40,
+      "attackRange": 480,
+      "faction": "Friendly",
+      "moveSpeed": 320,
+      "acquireRange": 640,
+      "maxMana": 100,
+      "manaRegen": 3,
+      "abilities": [
+        "slam"
+      ],
+      "inventorySlots": 6,
+      "levelExperience": 90,
+      "levelHealthGrowth": 70,
+      "levelDamageGrowth": 8,
+      "maxLevel": 6
+    },
+    {
+      "id": "quest_npc",
+      "displayName": "村长",
+      "maxHealth": 500,
+      "attackDamage": 0,
+      "attackRange": 200,
+      "faction": "Neutral"
+    },
+    {
+      "id": "gnoll",
+      "displayName": "豺狼人斥候",
+      "maxHealth": 90,
+      "attackDamage": 10,
+      "attackRange": 200,
+      "faction": "Hostile",
+      "moveSpeed": 260,
+      "acquireRange": 460,
+      "experienceBounty": 45,
+      "drops": [
+        {
+          "item": "pelt",
+          "chance": 0.35
+        }
+      ]
+    },
+    {
+      "id": "gnoll_brute",
+      "displayName": "豺狼人重甲兵",
+      "maxHealth": 190,
+      "attackDamage": 16,
+      "attackRange": 220,
+      "faction": "Hostile",
+      "moveSpeed": 240,
+      "acquireRange": 480,
+      "experienceBounty": 80,
+      "drops": [
+        {
+          "item": "pelt",
+          "chance": 0.5
+        }
+      ]
+    },
+    {
+      "id": "chieftain",
+      "displayName": "兽人酋长·格鲁姆",
+      "maxHealth": 950,
+      "attackDamage": 26,
+      "attackRange": 240,
+      "faction": "Hostile",
+      "moveSpeed": 270,
+      "acquireRange": 700,
+      "threatWeight": 3.0,
+      "experienceBounty": 220,
+      "drops": [
+        {
+          "item": "tribal_axe",
+          "chance": 1.0
+        }
+      ]
+    }
+  ],
+  "items": [
+    {
+      "id": "pelt",
+      "displayName": "兽皮"
+    },
+    {
+      "id": "iron_sword",
+      "displayName": "铁剑",
+      "kind": "Equipment",
+      "attackBonus": 18
+    },
+    {
+      "id": "leather_armor",
+      "displayName": "皮甲",
+      "kind": "Equipment",
+      "healthBonus": 120
+    },
+    {
+      "id": "healing_potion",
+      "displayName": "治疗药水",
+      "kind": "Consumable",
+      "useAbility": "drink_potion"
+    },
+    {
+      "id": "tribal_axe",
+      "displayName": "酋长战斧",
+      "kind": "Equipment",
+      "attackBonus": 35,
+      "healthBonus": 100
+    }
+  ],
+  "abilities": [
+    {
+      "id": "slam",
+      "displayName": "重击",
+      "target": "Enemy",
+      "range": 480,
+      "radius": 0,
+      "manaCost": 20,
+      "cooldown": 4,
+      "damage": 70,
+      "heal": 0,
+      "buff": ""
+    },
+    {
+      "id": "drink_potion",
+      "displayName": "饮用药水",
+      "target": "Self",
+      "range": 0,
+      "radius": 0,
+      "manaCost": 0,
+      "cooldown": 1,
+      "damage": 0,
+      "heal": 150,
+      "buff": ""
+    }
+  ],
+  "entities": [
+    {
+      "id": "hero",
+      "unitId": "hero_unit",
+      "location": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      }
+    },
+    {
+      "id": "quest_giver",
+      "unitId": "quest_npc",
+      "location": {
+        "x": -380,
+        "y": 0,
+        "z": 0
+      }
+    }
+  ],
+  "regions": [
+    {
+      "id": "village",
+      "center": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "extent": {
+        "x": 700,
+        "y": 700,
+        "z": 300
+      }
+    },
+    {
+      "id": "north_wood",
+      "center": {
+        "x": 900,
+        "y": -700,
+        "z": 0
+      },
+      "extent": {
+        "x": 420,
+        "y": 360,
+        "z": 300
+      }
+    },
+    {
+      "id": "south_wood",
+      "center": {
+        "x": 900,
+        "y": 700,
+        "z": 0
+      },
+      "extent": {
+        "x": 420,
+        "y": 360,
+        "z": 300
+      }
+    },
+    {
+      "id": "east_ridge",
+      "center": {
+        "x": 1500,
+        "y": 0,
+        "z": 0
+      },
+      "extent": {
+        "x": 400,
+        "y": 400,
+        "z": 300
+      }
+    }
+  ],
+  "variables": [
+    {
+      "id": "wave",
+      "initialValue": 0
+    },
+    {
+      "id": "kills",
+      "initialValue": 0
+    },
+    {
+      "id": "gold",
+      "initialValue": 0
+    },
+    {
+      "id": "boss_done",
+      "initialValue": 0
+    },
+    {
+      "id": "quest_state",
+      "initialValue": 0
+    },
+    {
+      "id": "brutes_sent",
+      "initialValue": 0
+    }
+  ],
+  "quests": [
+    {
+      "id": "clear_waves",
+      "displayName": "清剿三轮兽潮",
+      "description": "豺狼人从北面与南面林地轮流扑向村子。守住村子，直到酋长现身。",
+      "objectives": [
+        {
+          "id": "kill_scout",
+          "text": "击杀豺狼人斥候",
+          "kind": "Kill",
+          "target": "gnoll",
+          "required": 6
+        },
+        {
+          "id": "kill_brute",
+          "text": "击杀豺狼人重甲兵",
+          "kind": "Kill",
+          "target": "gnoll_brute",
+          "required": 3
+        }
+      ]
+    },
+    {
+      "id": "hunt_chieftain",
+      "displayName": "击杀兽人酋长",
+      "description": "酋长在东面山脊现身。击败他，夺下酋长战斧。",
+      "objectives": [
+        {
+          "id": "kill_boss",
+          "text": "击败兽人酋长",
+          "kind": "Kill",
+          "target": "chieftain"
+        }
+      ]
+    },
+    {
+      "id": "report_back",
+      "displayName": "回村复命",
+      "description": "回村子找村长交令，领取悬赏。",
+      "objectives": [
+        {
+          "id": "talk_npc",
+          "text": "与村长对话"
+        }
+      ]
+    }
+  ],
+  "dialogs": [
+    {
+      "id": "village_gate",
+      "displayName": "村长",
+      "message": "林地不安宁了。第 {wave} 波兽潮已经来过，你已经放倒 {kills} 只豺狼人，身上有 {gold} 金。接下守村的活儿吧。",
+      "buttons": [
+        {
+          "id": "btn_accept",
+          "text": "接下守村任务",
+          "enabled": true
+        },
+        {
+          "id": "btn_shop",
+          "text": "去军需补给",
+          "enabled": true
+        },
+        {
+          "id": "btn_report",
+          "text": "交令领赏",
+          "enabled": false
+        },
+        {
+          "id": "btn_close",
+          "text": "退下",
+          "enabled": true
+        }
+      ]
+    },
+    {
+      "id": "shop",
+      "displayName": "军需补给",
+      "message": "铁剑 90 金 · 皮甲 80 金 · 药水 40 金。你现在有 {gold} 金。",
+      "buttons": [
+        {
+          "id": "buy_sword",
+          "text": "买铁剑（90）",
+          "enabled": true
+        },
+        {
+          "id": "buy_armor",
+          "text": "买皮甲（80）",
+          "enabled": true
+        },
+        {
+          "id": "buy_potion",
+          "text": "买药水（40）",
+          "enabled": true
+        },
+        {
+          "id": "btn_back",
+          "text": "离开",
+          "enabled": true
+        }
+      ]
+    }
+  ],
+  "triggers": [
+    {
+      "id": "intro",
+      "displayName": "开场：村长交代守村",
+      "bEnabled": true,
+      "event": "GameStart",
+      "eventKey": "",
+      "conditions": [],
+      "actions": [
+        {
+          "type": "Message",
+          "key": "",
+          "amount": 0,
+          "text": "豺狼人盯上了林地。先去找村长接令。"
+        }
+      ]
+    },
+    {
+      "id": "wave_scouts",
+      "displayName": "每 18 秒来一波斥候",
+      "bEnabled": true,
+      "event": "Timer",
+      "eventKey": "",
+      "timerPeriodSeconds": 18,
+      "bTimerRepeating": true,
+      "conditions": [
+        {
+          "variable": "wave",
+          "operator": "Less",
+          "value": 3
+        }
+      ],
+      "actions": [
+        {
+          "type": "AddVariable",
+          "key": "wave",
+          "amount": 1,
+          "text": ""
+        },
+        {
+          "type": "CreateUnit",
+          "key": "gnoll",
+          "amount": 0,
+          "text": "",
+          "target": "north_wood",
+          "amountExpression": {
+            "left": {
+              "type": "Variable",
+              "value": 0,
+              "maxValue": 0,
+              "key": "wave"
+            },
+            "operator": "Add",
+            "right": {
+              "type": "Literal",
+              "value": 1,
+              "maxValue": 0,
+              "key": ""
+            }
+          }
+        },
+        {
+          "type": "ForEachUnitInRegion",
+          "key": "north_wood",
+          "amount": 0,
+          "text": ""
+        },
+        {
+          "type": "OrderMove",
+          "key": "",
+          "amount": 1,
+          "text": "",
+          "target": "village"
+        },
+        {
+          "type": "End",
+          "key": "",
+          "amount": 0,
+          "text": ""
+        },
+        {
+          "type": "Message",
+          "key": "",
+          "amount": 0,
+          "text": "第 {wave} 波豺狼人斥候从北面林地扑来。"
+        }
+      ]
+    },
+    {
+      "id": "wave_brutes",
+      "displayName": "重甲兵从南面压上",
+      "bEnabled": true,
+      "event": "Timer",
+      "eventKey": "",
+      "timerPeriodSeconds": 30,
+      "bTimerRepeating": true,
+      "conditions": [
+        {
+          "variable": "brutes_sent",
+          "operator": "Less",
+          "value": 3
+        }
+      ],
+      "actions": [
+        {
+          "type": "AddVariable",
+          "key": "brutes_sent",
+          "amount": 1,
+          "text": ""
+        },
+        {
+          "type": "CreateUnit",
+          "key": "gnoll_brute",
+          "amount": 1,
+          "text": "",
+          "target": "south_wood"
+        },
+        {
+          "type": "ForEachUnitInRegion",
+          "key": "south_wood",
+          "amount": 0,
+          "text": ""
+        },
+        {
+          "type": "OrderMove",
+          "key": "",
+          "amount": 1,
+          "text": "",
+          "target": "village"
+        },
+        {
+          "type": "End",
+          "key": "",
+          "amount": 0,
+          "text": ""
+        },
+        {
+          "type": "Message",
+          "key": "",
+          "amount": 0,
+          "text": "重甲兵出现在南面林地。"
+        }
+      ]
+    },
+    {
+      "id": "count_scouts",
+      "displayName": "记录斥候击杀",
+      "bEnabled": true,
+      "event": "UnitKilled",
+      "eventKey": "gnoll",
+      "conditions": [],
+      "actions": [
+        {
+          "type": "AddVariable",
+          "key": "kills",
+          "amount": 1,
+          "text": ""
+        }
+      ]
+    },
+    {
+      "id": "count_brutes",
+      "displayName": "记录重甲兵击杀",
+      "bEnabled": true,
+      "event": "UnitKilled",
+      "eventKey": "gnoll_brute",
+      "conditions": [],
+      "actions": [
+        {
+          "type": "AddVariable",
+          "key": "kills",
+          "amount": 1,
+          "text": ""
+        }
+      ]
+    },
+    {
+      "id": "boss_appears",
+      "displayName": "酋长现身",
+      "bEnabled": true,
+      "event": "UnitKilled",
+      "eventKey": "gnoll_brute",
+      "conditions": [
+        {
+          "variable": "kills",
+          "operator": "GreaterOrEqual",
+          "value": 8
+        },
+        {
+          "variable": "boss_done",
+          "operator": "Equal",
+          "value": 0
+        }
+      ],
+      "actions": [
+        {
+          "type": "AcceptQuest",
+          "key": "hunt_chieftain",
+          "amount": 0,
+          "text": ""
+        },
+        {
+          "type": "CreateUnit",
+          "key": "chieftain",
+          "amount": 1,
+          "text": "",
+          "target": "east_ridge"
+        },
+        {
+          "type": "ForEachUnitInRegion",
+          "key": "east_ridge",
+          "amount": 0,
+          "text": ""
+        },
+        {
+          "type": "OrderMove",
+          "key": "",
+          "amount": 1,
+          "text": "",
+          "target": "village"
+        },
+        {
+          "type": "End",
+          "key": "",
+          "amount": 0,
+          "text": ""
+        },
+        {
+          "type": "Message",
+          "key": "",
+          "amount": 0,
+          "text": "山脊上传来号角：兽人酋长来了！"
+        }
+      ]
+    },
+    {
+      "id": "boss_slain",
+      "displayName": "酋长倒下，村子得救",
+      "bEnabled": true,
+      "event": "UnitKilled",
+      "eventKey": "chieftain",
+      "conditions": [],
+      "actions": [
+        {
+          "type": "CompleteQuest",
+          "key": "hunt_chieftain",
+          "amount": 0,
+          "text": ""
+        },
+        {
+          "type": "SetVariable",
+          "key": "boss_done",
+          "amount": 1,
+          "text": ""
+        },
+        {
+          "type": "AddVariable",
+          "key": "gold",
+          "amount": 150,
+          "text": ""
+        },
+        {
+          "type": "AcceptQuest",
+          "key": "report_back",
+          "amount": 0,
+          "text": ""
+        },
+        {
+          "type": "SetDialogButtonEnabled",
+          "key": "village_gate",
+          "amount": 1,
+          "text": "",
+          "target": "btn_report"
+        },
+        {
+          "type": "Message",
+          "key": "",
+          "amount": 0,
+          "text": "酋长倒下，兽潮退了。回村向村长复命吧。"
+        }
+      ]
+    },
+    {
+      "id": "talk_village",
+      "displayName": "和村长对话",
+      "bEnabled": true,
+      "event": "Interact",
+      "eventKey": "quest_giver",
+      "conditions": [],
+      "actions": [
+        {
+          "type": "ShowDialog",
+          "key": "village_gate",
+          "amount": 0,
+          "text": ""
+        }
+      ]
+    },
+    {
+      "id": "accept_job",
+      "displayName": "接下任务",
+      "bEnabled": true,
+      "event": "DialogButtonClicked",
+      "eventKey": "btn_accept",
+      "conditions": [
+        {
+          "variable": "quest_state",
+          "operator": "Equal",
+          "value": 0
+        }
+      ],
+      "actions": [
+        {
+          "type": "HideDialog",
+          "key": "village_gate",
+          "amount": 0,
+          "text": ""
+        },
+        {
+          "type": "AcceptQuest",
+          "key": "clear_waves",
+          "amount": 0,
+          "text": ""
+        },
+        {
+          "type": "SetVariable",
+          "key": "quest_state",
+          "amount": 1,
+          "text": ""
+        },
+        {
+          "type": "Message",
+          "key": "",
+          "amount": 0,
+          "text": "任务已接：清剿三轮兽潮。去北面或南面林地迎战。"
+        }
+      ]
+    },
+    {
+      "id": "open_shop",
+      "displayName": "打开军需补给",
+      "bEnabled": true,
+      "event": "DialogButtonClicked",
+      "eventKey": "btn_shop",
+      "conditions": [],
+      "actions": [
+        {
+          "type": "HideDialog",
+          "key": "village_gate",
+          "amount": 0,
+          "text": ""
+        },
+        {
+          "type": "ShowDialog",
+          "key": "shop",
+          "amount": 0,
+          "text": ""
+        }
+      ]
+    },
+    {
+      "id": "leave_village",
+      "displayName": "退下",
+      "bEnabled": true,
+      "event": "DialogButtonClicked",
+      "eventKey": "btn_close",
+      "conditions": [],
+      "actions": [
+        {
+          "type": "HideDialog",
+          "key": "village_gate",
+          "amount": 0,
+          "text": ""
+        }
+      ]
+    },
+    {
+      "id": "back_from_shop",
+      "displayName": "离开军需",
+      "bEnabled": true,
+      "event": "DialogButtonClicked",
+      "eventKey": "btn_back",
+      "conditions": [],
+      "actions": [
+        {
+          "type": "HideDialog",
+          "key": "shop",
+          "amount": 0,
+          "text": ""
+        }
+      ]
+    },
+    {
+      "id": "shop_buy_sword",
+      "displayName": "买铁剑",
+      "bEnabled": true,
+      "event": "DialogButtonClicked",
+      "eventKey": "buy_sword",
+      "conditions": [
+        {
+          "variable": "gold",
+          "operator": "GreaterOrEqual",
+          "value": 90
+        }
+      ],
+      "actions": [
+        {
+          "type": "AddVariable",
+          "key": "gold",
+          "amount": 0,
+          "text": "",
+          "amountExpression": {
+            "left": {
+              "type": "Variable",
+              "value": 0,
+              "maxValue": 0,
+              "key": "gold"
+            },
+            "operator": "Subtract",
+            "right": {
+              "type": "Literal",
+              "value": 90,
+              "maxValue": 0,
+              "key": ""
+            }
+          }
+        },
+        {
+          "type": "GiveUnitItem",
+          "key": "hero",
+          "amount": 1,
+          "text": "",
+          "target": "iron_sword"
+        },
+        {
+          "type": "Message",
+          "key": "",
+          "amount": 0,
+          "text": "铁剑到手，攻击力提升。"
+        }
+      ]
+    },
+    {
+      "id": "shop_buy_armor",
+      "displayName": "买皮甲",
+      "bEnabled": true,
+      "event": "DialogButtonClicked",
+      "eventKey": "buy_armor",
+      "conditions": [
+        {
+          "variable": "gold",
+          "operator": "GreaterOrEqual",
+          "value": 80
+        }
+      ],
+      "actions": [
+        {
+          "type": "AddVariable",
+          "key": "gold",
+          "amount": 0,
+          "text": "",
+          "amountExpression": {
+            "left": {
+              "type": "Variable",
+              "value": 0,
+              "maxValue": 0,
+              "key": "gold"
+            },
+            "operator": "Subtract",
+            "right": {
+              "type": "Literal",
+              "value": 80,
+              "maxValue": 0,
+              "key": ""
+            }
+          }
+        },
+        {
+          "type": "GiveUnitItem",
+          "key": "hero",
+          "amount": 1,
+          "text": "",
+          "target": "leather_armor"
+        },
+        {
+          "type": "Message",
+          "key": "",
+          "amount": 0,
+          "text": "皮甲穿上，生命上限提升。"
+        }
+      ]
+    },
+    {
+      "id": "shop_buy_potion",
+      "displayName": "买药水",
+      "bEnabled": true,
+      "event": "DialogButtonClicked",
+      "eventKey": "buy_potion",
+      "conditions": [
+        {
+          "variable": "gold",
+          "operator": "GreaterOrEqual",
+          "value": 40
+        }
+      ],
+      "actions": [
+        {
+          "type": "AddVariable",
+          "key": "gold",
+          "amount": 0,
+          "text": "",
+          "amountExpression": {
+            "left": {
+              "type": "Variable",
+              "value": 0,
+              "maxValue": 0,
+              "key": "gold"
+            },
+            "operator": "Subtract",
+            "right": {
+              "type": "Literal",
+              "value": 40,
+              "maxValue": 0,
+              "key": ""
+            }
+          }
+        },
+        {
+          "type": "GiveUnitItem",
+          "key": "hero",
+          "amount": 1,
+          "text": "",
+          "target": "healing_potion"
+        },
+        {
+          "type": "Message",
+          "key": "",
+          "amount": 0,
+          "text": "药水到手，按 5 号格使用。"
+        }
+      ]
+    },
+    {
+      "id": "quest_report_back",
+      "displayName": "交令领赏",
+      "bEnabled": true,
+      "event": "DialogButtonClicked",
+      "eventKey": "btn_report",
+      "conditions": [
+        {
+          "variable": "boss_done",
+          "operator": "Equal",
+          "value": 1
+        }
+      ],
+      "actions": [
+        {
+          "type": "CompleteQuest",
+          "key": "report_back",
+          "amount": 0,
+          "text": ""
+        },
+        {
+          "type": "AddVariable",
+          "key": "gold",
+          "amount": 200,
+          "text": ""
+        },
+        {
+          "type": "HideDialog",
+          "key": "village_gate",
+          "amount": 0,
+          "text": ""
+        },
+        {
+          "type": "Message",
+          "key": "",
+          "amount": 0,
+          "text": "村长收下兽皮：林地安全了，这是你的赏金。"
+        }
+      ]
+    }
+  ]
 }

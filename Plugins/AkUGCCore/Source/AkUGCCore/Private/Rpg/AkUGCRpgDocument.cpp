@@ -570,7 +570,8 @@ namespace AkUGCRpgDocumentPrivate
             {
                 return Fields(U, { TEXT("id"), TEXT("displayName"), TEXT("maxHealth"), TEXT("attackDamage"), TEXT("attackRange"), TEXT("faction") }, E,
                         { TEXT("moveSpeed"), TEXT("attackCooldown"), TEXT("acquireRange"), TEXT("maxMana"), TEXT("manaRegen"), TEXT("abilities"),
-                          TEXT("inventorySlots"), TEXT("drops"), TEXT("threatWeight") })
+                          TEXT("inventorySlots"), TEXT("drops"), TEXT("threatWeight"), TEXT("experienceBounty"),
+                          TEXT("levelExperience"), TEXT("levelHealthGrowth"), TEXT("levelDamageGrowth"), TEXT("maxLevel") })
                     && Name(U, TEXT("id"), V.Id, E)
                     && String(U, TEXT("displayName"), V.DisplayName, AkUGCRpgLimits::MaxDisplayNameLength, E)
                     && Number(U, TEXT("maxHealth"), V.MaxHealth, E)
@@ -583,6 +584,11 @@ namespace AkUGCRpgDocumentPrivate
                     && OptionalNumber(U, TEXT("maxMana"), 0.0, V.MaxMana, E)
                     && OptionalNumber(U, TEXT("manaRegen"), 0.0, V.ManaRegen, E)
                     && OptionalNumber(U, TEXT("threatWeight"), 1.0, V.ThreatWeight, E)
+                    && OptionalNumber(U, TEXT("experienceBounty"), 0.0, V.ExperienceBounty, E)
+                    && OptionalNumber(U, TEXT("levelExperience"), 0.0, V.LevelExperience, E)
+                    && OptionalNumber(U, TEXT("levelHealthGrowth"), 0.0, V.LevelHealthGrowth, E)
+                    && OptionalNumber(U, TEXT("levelDamageGrowth"), 0.0, V.LevelDamageGrowth, E)
+                    && (!Has(U, TEXT("maxLevel")) || Integer(U, TEXT("maxLevel"), V.MaxLevel, E))
                     && OptionalNames(U, TEXT("abilities"), V.Abilities, AkUGCRpgLimits::MaxAbilitiesPerUnit, E)
                     && (!Has(U, TEXT("inventorySlots")) || (Integer(U, TEXT("inventorySlots"), V.InventorySlots, E)
                         && (V.InventorySlots != 0 || Fail(E, TEXT("inventorySlots must be omitted when it equals its default.")))))
@@ -941,6 +947,11 @@ namespace AkUGCRpgDocumentPrivate
             if (V.MaxMana != 0.0) { I->SetNumberField(TEXT("maxMana"), V.MaxMana); }
             if (V.ManaRegen != 0.0) { I->SetNumberField(TEXT("manaRegen"), V.ManaRegen); }
             if (V.ThreatWeight != 1.0) { I->SetNumberField(TEXT("threatWeight"), V.ThreatWeight); }
+            if (V.ExperienceBounty != 0.0) { I->SetNumberField(TEXT("experienceBounty"), V.ExperienceBounty); }
+            if (V.LevelExperience != 0.0) { I->SetNumberField(TEXT("levelExperience"), V.LevelExperience); }
+            if (V.LevelHealthGrowth != 0.0) { I->SetNumberField(TEXT("levelHealthGrowth"), V.LevelHealthGrowth); }
+            if (V.LevelDamageGrowth != 0.0) { I->SetNumberField(TEXT("levelDamageGrowth"), V.LevelDamageGrowth); }
+            if (V.MaxLevel != 1) { I->SetNumberField(TEXT("maxLevel"), V.MaxLevel); }
             if (!V.Abilities.IsEmpty())
             {
                 TArray<FValue> Names;
@@ -1265,6 +1276,12 @@ bool FAkUGCRpgDocumentCodec::Validate(const FAkUGCRpgDocument& D, FString* Error
             || !FMath::IsFinite(U.AttackCooldown) || U.AttackCooldown < 0.1 || U.AttackCooldown > 60.0
             || !FMath::IsFinite(U.AcquireRange) || U.AcquireRange < 0.0 || U.AcquireRange > AkUGCRpgLimits::MaxAcquireRange
             || !FMath::IsFinite(U.ThreatWeight) || U.ThreatWeight < 0.0 || U.ThreatWeight > 100.0
+            || !FMath::IsFinite(U.ExperienceBounty) || U.ExperienceBounty < 0.0 || U.ExperienceBounty > AkUGCRpgLimits::MaxDamage
+            || !FMath::IsFinite(U.LevelExperience) || U.LevelExperience < 0.0 || U.LevelExperience > AkUGCRpgLimits::MaxDamage
+            || !FMath::IsFinite(U.LevelHealthGrowth) || U.LevelHealthGrowth < 0.0 || U.LevelHealthGrowth > AkUGCRpgLimits::MaxDamage
+            || !FMath::IsFinite(U.LevelDamageGrowth) || U.LevelDamageGrowth < 0.0 || U.LevelDamageGrowth > AkUGCRpgLimits::MaxDamage
+            || U.MaxLevel < 1 || U.MaxLevel > AkUGCRpgLimits::MaxHeroLevel
+            || (U.MaxLevel > 1 && U.LevelExperience <= 0.0)
             || static_cast<uint8>(U.Faction) >= UE_ARRAY_COUNT(Factions)) { return Fail(Error, TEXT("Invalid RPG unit definition.")); }
     }
     for (const auto& I : D.Items)

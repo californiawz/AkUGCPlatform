@@ -97,6 +97,8 @@ namespace
         Ar << Value.LeashAnchor;
         Ar << Value.AttackCooldownRemaining;
         Ar << Value.DeathTime;
+        Ar << Value.Level;
+        Ar << Value.Experience;
         Ar << Value.Mana;
         Ar << Value.MaximumMana;
         Ar << Value.AbilityCooldowns;
