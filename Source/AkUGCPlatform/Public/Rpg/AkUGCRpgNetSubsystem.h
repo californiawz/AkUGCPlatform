@@ -154,6 +154,9 @@ public:
     bool HostSpectate(AAkUGCRpgPlayerController* PC, FString& OutMessage);
     int32 GetSpectatorCount() const { return Relay.GetSpectatorCount(); }
     int32 GetRejoinChunkIndex() const { return RejoinChunkIndex; }
+    /** Guest: frames buffered but not applied yet, and whether the client is waiting on a hole. */
+    int32 GetBufferedFrameCount() const { return Client.GetBufferedFrames(); }
+    bool HasFrameGap() const { return Client.HasPendingGap(); }
     /** The frame the host last committed on this machine (guest: applied, host: released); INDEX_NONE before frame 0. */
     int32 GetCommittedFrame() const { return Role == EAkUGCRpgRoomRole::Host ? Relay.GetSession().GetFrame() : Client.GetFrame(); }
     int32 GetRejoinChunkCount() const { return RejoinSender.GetChunks(); }

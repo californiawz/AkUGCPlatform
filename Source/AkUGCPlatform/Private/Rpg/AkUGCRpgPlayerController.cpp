@@ -49,7 +49,12 @@ bool AAkUGCRpgPlayerController::RouteCommand(EAkUGCRpgNetCommandType Type, FName
     const FVector& Location, int32 Slot)
 {
     UAkUGCRpgNetSubsystem* Net = Room();
-    return Net && Net->SubmitLocalInput(Type, Actor, Key, Target, Location, Slot);
+    const bool bRouted = Net && Net->SubmitLocalInput(Type, Actor, Key, Target, Location, Slot);
+    // Whether a command reached the room or fell through to a local execution is the difference between "both peers
+    // see this" and "only this machine does", and it used to be invisible. One line makes it answerable.
+    UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] route %d actor='%s' target='%s' routed=%d%s"), static_cast<int32>(Type),
+        *Actor.ToString(), *Target.ToString(), bRouted ? 1 : 0, bRouted ? TEXT("") : TEXT(" (local fallback)"));
+    return bRouted;
 }
 
 void AAkUGCRpgPlayerController::BeginPlay()
@@ -198,13 +203,15 @@ void AAkUGCRpgPlayerController::Tick(float DeltaSeconds)
         SpectatorLogCooldown = 1.0;
         const FVector Focus = SpectatorCamera.GetFocus();
         UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=guest SPECTATE camera=(%.1f,%.1f,%.1f) "
-            "target=(%.1f,%.1f,%.1f) units=%d follow=%s blend=%.2f mode=%s unit=%s score=%.1f events=%d boosted=%d"),
+            "target=(%.1f,%.1f,%.1f) units=%d follow=%s blend=%.2f mode=%s unit=%s score=%.1f events=%d boosted=%d "
+            "netframe=%d buffered=%d gap=%d"),
             Focus.X, Focus.Y, Focus.Z, SpectatorCamera.GetTarget().X, SpectatorCamera.GetTarget().Y,
             SpectatorCamera.GetTarget().Z, SpectatorCamera.GetTargetUnits(),
             FAkUGCRpgSpectatorPanel::FollowName(SpectatorCamera.GetFollow()), SpectatorCamera.GetBlend(),
             FAkUGCRpgSpectatorCamera::ModeName(SpectatorCamera.GetMode()),
             *SpectatorCamera.GetFocusUnit().ToString(), SpectatorCamera.GetFocusScore(),
-            SpectatorCamera.GetEventsIngested(), SpectatorCamera.GetBoostedUnits());
+            SpectatorCamera.GetEventsIngested(), SpectatorCamera.GetBoostedUnits(),
+            Net->GetCommittedFrame(), Net->GetBufferedFrameCount(), Net->HasFrameGap() ? 1 : 0);
     }
 }
 
