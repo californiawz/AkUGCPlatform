@@ -2110,16 +2110,22 @@ void UAkUGCRpgNetSubsystem::LobbyProbeTick(float DeltaTime)
         UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=guest rejoin attempted with a forged ticket"));
         return;
     }
-    // Retry after a failure: a player who reads "rejoin failed" presses R again, and the probe does too. Bounded so
-    // a genuinely broken flow cannot turn the acceptance run into an endless loop.
-    if (PC && Link.NeedsRejoin() && Link.GetRejoinFailures() > LastProbeRejoinFailures && ProbeRejoinAttempts < 4)
+    // Retry watchdog: while this machine is in a dead end it keeps pressing R, once a second, up to a cap. It is
+    // deliberately *not* keyed on the failure counter - a stale or dropped failure must not be able to stall a retry,
+    // which is exactly what kept the failure drill from ever recovering.
+    if (PC && Link.NeedsRejoin() && ProbeRejoinAttempts < 6)
     {
-        LastProbeRejoinFailures = Link.GetRejoinFailures();
-        ++ProbeRejoinAttempts;
-        PC->RequestRejoin();
-        UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=guest rejoin retried after %d failure(s)"),
-            Link.GetRejoinFailures());
-        return;
+        const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+        if (Now >= ProbeRejoinNextTrySeconds)
+        {
+            ProbeRejoinNextTrySeconds = Now + 1.0;
+            ++ProbeRejoinAttempts;
+            LastProbeRejoinFailures = Link.GetRejoinFailures();
+            PC->RequestRejoin();
+            UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=guest rejoin retried (attempt %d, %d failures so far)"),
+                ProbeRejoinAttempts, Link.GetRejoinFailures());
+            return;
+        }
     }
     if (PC && Link.NeedsRejoin() && !bLobbyProbeRejoinSent)
     {

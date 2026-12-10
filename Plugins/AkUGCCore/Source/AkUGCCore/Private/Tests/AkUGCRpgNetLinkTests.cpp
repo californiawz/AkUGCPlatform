@@ -100,11 +100,24 @@ bool FAkUGCRpgClientLinkTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("A second attempt is possible"), (int32)Link.GetPhase(), (int32)EAkUGCRpgLinkPhase::Rejoining);
     TestEqual(TEXT("...and numbered"), Link.GetRejoinAttempts(), 2);
 
+    // A refusal that arrives while the room is *not* actually flowing always lands: the host is the authority, and a
+    // guest that half-applied a replay is still dead (this is the bug that made "retry after failure" never happen).
+    Link.NoteFrameApplied(51.0);
+    TestEqual(TEXT("The link is live after a frame"), (int32)Link.GetPhase(), (int32)EAkUGCRpgLinkPhase::Live);
+    for (int32 Step = 0; Step < 40; ++Step)
+    {
+        Link.Tick(51.0 + Step * 0.05);
+    }
+    Link.NoteRejoinFailed(TEXT("rejoin flow failed: chunk 1 was not acknowledged"));
+    TestEqual(TEXT("A refusal during silence still kicks"), (int32)Link.GetPhase(), (int32)EAkUGCRpgLinkPhase::Kicked);
+    TestTrue(TEXT("...and the failure is counted for the retry logic"), Link.GetRejoinFailures() >= 2);
+    Link.NoteRejoinRequested(55.0);
+
     // The host refusing (bad ticket) puts the player back at the dead end with the host's own words.
     Link.NoteRejoinFailed(TEXT("rejoin ticket for 'guest' does not match the seat"));
     TestEqual(TEXT("A refusal ends the attempt"), (int32)Link.GetPhase(), (int32)EAkUGCRpgLinkPhase::Kicked);
     TestTrue(TEXT("...and keeps the host's reason"), Link.GetReason().Contains(TEXT("does not match")));
-    TestEqual(TEXT("The refusal is counted"), Link.GetRejoinFailures(), 2);
+    TestEqual(TEXT("The refusal is counted"), Link.GetRejoinFailures(), 3);
 
     // And a frame ends it for real.
     Link.NoteRejoinRequested(60.0);

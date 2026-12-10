@@ -96,7 +96,11 @@ void FAkUGCRpgClientLink::NoteRejoinProgress(int32 Applied, int32 Total)
 
 void FAkUGCRpgClientLink::NoteRejoinFailed(const FString& InReason)
 {
-    if (Phase != EAkUGCRpgLinkPhase::Rejoining)
+    // The host is the authority on whether a rejoin worked, so its "it failed" always lands - with one exception:
+    // a duplicate/stale failure arriving while frames are actually flowing again must not kill a live match.
+    const bool bFramesFlowing = Phase == EAkUGCRpgLinkPhase::Live
+        && SecondsSinceFrame < AkUGCRpgLinkLimits::WaitingSeconds;
+    if (bFramesFlowing)
     {
         return;
     }

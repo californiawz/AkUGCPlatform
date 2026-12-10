@@ -272,6 +272,8 @@ private:
     /** Probe: how many times it has retried a failed rejoin, and the failure count it last reacted to. */
     int32 ProbeRejoinAttempts = 0;
     int32 LastProbeRejoinFailures = 0;
+    /** Probe: earliest time it may press R again; a watchdog, so a stale failure counter cannot stall it. */
+    double ProbeRejoinNextTrySeconds = 0.0;
     /** Guest: chunks that arrived out of order and are waiting for the hole in front of them. */
     TMap<int32, TArray<FString>> PendingRejoinFrameChunks;
     /** Guest: the first chunk that has not been applied yet; the rejoin is only done when it passes the last. */

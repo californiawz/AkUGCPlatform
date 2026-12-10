@@ -715,3 +715,21 @@
 - **本轮没做到的（必须记清）**：`--rejoin-fail` 目前只证明了"第一次必失败"这半边，**"重试必成功"那半边在端到端里没跑出来**——日志里 `rejoin requested (R)` 只有 1 次、`rejoin retried` 为 0，说明失败之后探针的重试分支没被触发（按代码它应当在 `GetRejoinFailures()` 增长时再按一次 R）。Core 的 `RejoinRetry` 已经证明发送器失败后可重用（计数归零、第二次三块全 ACK、零重发），所以是 UE 侧的触发条件有问题，不是协议层。下一轮要么把触发条件改成"阶段回到 Kicked 就打一次"（不看失败计数），要么先加一行诊断日志确认 `Link.GetPhase()/GetRejoinFailures()` 在那一帧的真实值。
 - 其余限制：`Percent` 模式只验证了统计性质与可复现性，没有双进程跑；预算按"单次进程生命周期"计数，跨对局不重置（一个进程只会跑一局，问题不大但语义要写清）。
 - 仍未实现（对照 War3 编辑器）：失败后重试的端到端闭环（见上）；慢启动；状态快照式长局重连；重连后补播中断画面；账号级身份与票据过期；不可靠通道 + 序号/确认的完整传输层；服务器权威校验与防作弊；回放播放器 UI；跨设备/跨网络的多端验收。
+
+## 第四十七轮：重试为什么没触发——定位与修复（失败之后必须能再按一次 R）
+
+- 现象（第四十六轮留下的缺口）：失败演练里客机确实收到 `rejoin FAILED`，但探针**再也没有发过第二次请求**——`rejoin requested (R)` 只有 1 次、`rejoin retried` 为 0。
+- 定位：两处叠加。
+  1. **Core**：`FAkUGCRpgClientLink::NoteRejoinFailed` 只在 `Phase == Rejoining` 时生效。而重连过程中客机会应用已经到达的块帧，`GuestTick` 的 `NoteFrameApplied` 会把阶段翻成 `Live`——于是主机后来的"这次重连失败了"被**静默丢弃**，`RejoinFailures` 始终是 0。
+  2. **探针**：重试条件写的是 `GetRejoinFailures() > LastProbeRejoinFailures`，而计数永远是 0 → 条件永不成立。日志里那句 `rejoin retried (attempt 1, 0 failures so far)` 就是证据：确实重试过一次，但记下的是 0 次失败。
+- 修复（两处都改，缺一不可）：
+  - **Core**：拒绝通知现在只要"链路并没有真的在流动"就生效——`Phase == Live && SecondsSinceFrame < WaitingSeconds` 时才忽略（避免一条迟到的失败把已经恢复的对局打死），其余情况一律 `++RejoinFailures; Phase = Kicked`。语义回到"主机是重连成败的权威"。
+  - **探针**：重试改成**时间看门狗**而不是计数器驱动——只要处于 `NeedsRejoin()` 就每秒再按一次 R，最多 6 次。这样一条丢失的或乱序的失败通知都不可能把重试卡死；而对局正常流动时 `NeedsRejoin()` 为假，看门狗不会误触发。
+- 验收（`--rejoin --rejoin-fail`，主机 `-RpgRejoinDropEvery=2 -RpgRejoinDropTotal=8 -RpgRejoinWindow=3`）：断言四件事全部成立——`failure_drill_failed_first`（第一次必失败）、`failure_drill_retried`（看门狗确实重试，`retries=12` 含两份日志）、`failure_drill_retried_and_succeeded`（预算用完后第 3 次尝试成功：`REJOINED frame=14 replayed=14 of 14`）、`failure_drill_ack_frontier_stalled`（失败期间 ACK 前沿停在洞前）。真跑证据序列：
+  `rejoin retried (attempt 1, 0 failures so far)` → `rejoin FAILED: chunk 1 was not acknowledged after 5 attempts` → `rejoin retried (attempt 2, …)` → `rejoin FAILED: chunk 0 …` → `rejoin retried (attempt 3, …)` → **`REJOINED frame=14 replayed=14 of 14 applied=14`**。
+- 顺带修掉的两处**断言**问题（都是这轮改动引出的）：
+  - `window_stayed_within_its_size` 原来数"首个 ACK 之前有几条发送日志"，一次运行里可能有多个重连周期（客机被踢第二次），而且窗口重发同一块本来就会连出多条发送——改成读主机日志里每行自带的 `in flight N, window W`，取最大值比较。
+  - 失败演练模式下不再要求"成功路径"的断言（重放前缀、进度、块序列），改为断言"第一次失败 + 重试 + 最终重连成功"这组真正对应演练意图的条件。
+- 验证（真实数字）：Build.bat `Result: Succeeded`；定向 `RunTests AkUGC.Core.Rpg.Link` **1/1**（新增断言：流量中断时的拒绝即使处于 Live 也必须生效，计数递增）；全量 `Automation RunTests AkUGC` **280** 项全部通过、0 失败（`Saved/Logs/RpgFull26.log`）；`python Tools/Tests/verify_rpg_lobby.py --rejoin --rejoin-fail` **57/57 通过、64.2 秒**（`Saved/Acceptance/RpgLobby/20261210_093142/lobby_result.json`）；`--rejoin --forged-ticket` **53/53、51.4 秒**（`Saved/Acceptance/RpgLobby/20261210_093044/…`）；健康链路 31/31；`Tools/Tests/verify_rpg_boundary.py` 通过。
+- 已知限制：看门狗每秒重试一次、上限 6 次，是"玩家反复按 R"的近似而不是真实输入；仍没有"重连失败后自动降级观战"；`SecondsSinceFrame` 的判定阈值复用了 `WaitingSeconds`（1 秒），意味着一条**在恢复后 1 秒内**到达的失败通知仍可能把对局打死（概率低但存在）；失败原因目前只有文本，没有错误码供 UI 分类展示。
+- 仍未实现（对照 War3 编辑器）：状态快照式长局重连；重连后补播中断画面；账号级身份与票据过期；不可靠通道 + 序号/确认的完整传输层；服务器权威校验与防作弊；回放播放器 UI；跨设备/跨网络的多端验收。

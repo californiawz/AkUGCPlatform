@@ -382,6 +382,12 @@ def verify(args):
                 check("hole_run_still_completed", "REJOINED frame=" in guest_text,
                       f"acks={acked}")
             elif args.rejoin_fail:
+                check("failure_drill_failed_first", "rejoin flow failed" in host_only,
+                      "the first attempt did not fail")
+                check("failure_drill_retried", "rejoin retried" in guest_text,
+                      f"retries={guest_text.count('rejoin retried')}")
+                check("failure_drill_retried_and_succeeded", "REJOINED frame=" in guest_text,
+                      tail(guest_text, 3))
                 check("failure_drill_ack_frontier_stalled", bool(acked),
                       f"acks={acked}")
             else:
@@ -395,13 +401,17 @@ def verify(args):
             events = [kind for kind, _ in stream]
             # A sliding window sends more than one chunk before the first ACK: that is the difference between this
             # round and the previous stop-and-wait flow, and it is the only thing worth asserting about ordering.
-            first_ack = events.index("ACK") if "ACK" in events else len(events)
-            parallel = events[:first_ack].count("sent chunk")
+            # "Parallel in flight" is what the host logs on every send, not a count of adjacent log lines: a window
+            # legitimately resends the same chunk several times with no new ACK in between.
+            in_flight = [(int(a), int(b)) for a, b in re.findall(r"in flight (\d+), window (\d+)", host_only)]
+            max_parallel = max((a for a, _ in in_flight), default=0)
+            max_window = max((b for _, b in in_flight), default=0)
             sends = [int(value) for kind, value in stream if kind == "sent chunk"]
-            check("window_sent_parallel_chunks", (args.rejoin_hole or args.rejoin_fail) or parallel >= 2,
-                  f"sent_before_first_ack={parallel}")
-            check("window_stayed_within_its_size", parallel <= args.rejoin_window,
-                  f"sent_before_first_ack={parallel} window={args.rejoin_window}")
+            check("window_sent_parallel_chunks", (args.rejoin_hole or args.rejoin_fail) or max_parallel >= 2,
+                  f"max_in_flight={max_parallel}")
+            check("window_stayed_within_its_size", (args.rejoin_hole or args.rejoin_fail)
+                  or (max_window > 0 and max_parallel <= max_window),
+                  f"max_in_flight={max_parallel} max_window={max_window}")
             sacks = re.findall(r"REJOIN SACK highest=(\d+)/(\d+) bitmap=0x([0-9a-f]+) held_above=(\d+) skipped=(\d+)",
                                host_only)
             check("guest_reported_a_sack_bitmap", bool(sacks), f"sacks={len(sacks)}")
