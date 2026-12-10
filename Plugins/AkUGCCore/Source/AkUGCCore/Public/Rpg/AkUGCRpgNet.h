@@ -55,6 +55,29 @@ enum class EAkUGCRpgNetCommandType : uint8
     Attack
 };
 
+/** What one click on the world means: the war3 rule, written once so every mouse path agrees. */
+struct AKUGCCORE_API FAkUGCRpgClickOrder
+{
+    /** Nothing but ground under the cursor. */
+    static bool IsGroundCommand(EAkUGCRpgNetCommandType Type) { return Type == EAkUGCRpgNetCommandType::OrderMove; }
+    /**
+     * The order a click resolves to.
+     *
+     * `bTargetIsUnit` says a unit was hit, `bHostile` whether its definition is hostile, `bTargetIsProp` whether a
+     * destructible doodad was hit. Anything that is not ground is Interact by default, which is what makes clicking a
+     * quest giver work without a special case per object.
+     */
+    static EAkUGCRpgNetCommandType Resolve(bool bTargetIsUnit, bool bHostile, bool bTargetIsProp)
+    {
+        if (bTargetIsUnit || bTargetIsProp)
+        {
+            // Attack the things that fight back (or can be broken); everything else is somebody to talk to.
+            return bHostile || bTargetIsProp ? EAkUGCRpgNetCommandType::Attack : EAkUGCRpgNetCommandType::Interact;
+        }
+        return EAkUGCRpgNetCommandType::OrderMove;
+    }
+};
+
 struct AKUGCCORE_API FAkUGCRpgNetCommand
 {
     /** Frame this intent belongs to; the session owns the ordering, so peers never negotiate it. */

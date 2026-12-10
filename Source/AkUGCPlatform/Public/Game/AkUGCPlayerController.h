@@ -28,6 +28,10 @@ public:
     /** 立即把相机吸附到当前目标值，跳过平滑插值。 */
     UFUNCTION(BlueprintCallable, Category = "AkUGC|Camera")
     void SnapOverviewCamera();
+    /** 滚轮缩放：塔防用滚轮绑定，RPG 用同一入口，但键位各自绑自己的。 */
+    void ZoomOverviewBy(float Steps) { ZoomOverview(Steps); }
+    /** 俯仰：RPG 用中键纵向拖拽改俯仰。 */
+    void PitchOverviewBy(float Degrees) { PitchOverview(Degrees); }
 
     UFUNCTION(Exec)
     void HostRoom();

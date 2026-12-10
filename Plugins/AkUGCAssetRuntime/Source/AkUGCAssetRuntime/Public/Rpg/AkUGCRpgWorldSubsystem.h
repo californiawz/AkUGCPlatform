@@ -118,6 +118,8 @@ public:
     FName GetEntityForActor(AActor* Actor) const;
     UFUNCTION(BlueprintPure, Category="UGC|RPG")
     FString GetLastStatus() const { return LastStatus; }
+    /** 输入层写的一句提示（选择、攻击移动等），HUD 直接画出来。 */
+    void SetStatus(const FString& Text) { LastStatus = Text; }
     const FAkUGCRpgDocument& GetDocument() const { return Runtime.GetDocument(); }
     AActor* FindVisual(FName Id) const;
 protected:

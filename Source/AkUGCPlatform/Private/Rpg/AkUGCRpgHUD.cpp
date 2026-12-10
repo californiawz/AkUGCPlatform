@@ -300,6 +300,25 @@ void AAkUGCRpgHUD::DrawHUD()
     const auto* HeroDef = Hero ? Doc.Units.FindByPredicate([&](const auto& D) { return D.Id == Hero->UnitId; }) : nullptr;
     const float BarWidth = FMath::Min(720.0f, W - 40.0f), X0 = (W - BarWidth) * 0.5f, Y0 = H - 96.0f;    if (!Rpg->GetLastStatus().IsEmpty()) { Centered(Rpg->GetLastStatus(), W * 0.5f, Y0 - 26, Body, 1.05f); }
     DrawAuthoredUi(S, Doc);
+    // War3 输入层的可见部分：选择框、以及一行随时可读的操作提示（塔防控制器没有这两个状态）。
+    if (const auto* RpgController = Cast<AAkUGCRpgPlayerController>(GetOwningPlayerController()))
+    {
+        const FBox2D Box = RpgController->GetSelectionBox();
+        if (Box.bIsValid)
+        {
+            const FLinearColor Select(0.45f, 0.95f, 0.5f, 0.9f);
+            DrawLine(Box.Min.X, Box.Min.Y, Box.Max.X, Box.Min.Y, Select, 1.0f);
+            DrawLine(Box.Max.X, Box.Min.Y, Box.Max.X, Box.Max.Y, Select, 1.0f);
+            DrawLine(Box.Max.X, Box.Max.Y, Box.Min.X, Box.Max.Y, Select, 1.0f);
+            DrawLine(Box.Min.X, Box.Max.Y, Box.Min.X, Box.Min.Y, Select, 1.0f);
+        }
+        const bool bArmed = RpgController->IsAttackingMove();
+        const FString Hint = FString::Printf(
+            TEXT("右键 移动/攻击   ·   左键 选择/框选   ·   A 攻击移动%s   ·   空格 回英雄   ·   滚轮 缩放   ·   中键 拖拽平移"),
+            bArmed ? TEXT("（已就绪，点向区域）") : TEXT(""));
+        DrawText(Hint, bArmed ? FLinearColor(0.98f, 0.86f, 0.36f) : FLinearColor(0.72f, 0.76f, 0.84f), 18.0f,
+            H - 24.0f, Font, 1.0f);
+    }
     if (!Hero || !HeroDef) { DrawDebugOverlay(S, Doc); PaintDialogs(); return; }
     DrawRect(Panel, X0, Y0, BarWidth, 84);
     DrawText(HeroDef->DisplayName + (Hero->bAlive ? FString() : FString(TEXT("（已倒下）"))), FactionColor(HeroDef->Faction), X0 + 14, Y0 + 8, Font, 1.1f);
@@ -316,6 +335,29 @@ void AAkUGCRpgHUD::DrawHUD()
         AttackX = StatX + 500;
     }
     DrawText(FString::Printf(TEXT("攻击 %.0f"), Rpg->GetEffectiveAttackDamage(PlayerId)), Gold, AttackX, Y0 + 9, Font);
+    // Money, when the map counts it: a convention on one variable name, so the HUD stays document-driven.
+    if (const int32* Money = S.Variables.Find(FName(AkUGCRpgLimits::CurrencyVariable)))
+    {
+        DrawText(FString::Printf(TEXT("金币 %d"), *Money), Gold, AttackX + 92, Y0 + 9, Font);
+    }
+    // Level and experience sit on the ability row: they move between fights, not during one.
+    float RowX = X0 + 14.0f;
+    const float RowY = Y0 + 34.0f;
+    const FString LevelText = FString::Printf(TEXT("Lv.%d"), Hero->Level);
+    DrawText(LevelText, FLinearColor(0.98f, 0.86f, 0.36f), RowX, RowY, Font, 1.1f);
+    RowX += TextWidth(LevelText, 1.1f) + 10.0f;
+    if (HeroDef->MaxLevel > 1 && HeroDef->LevelExperience > 0.0)
+    {
+        const bool bMaxed = Hero->Level >= HeroDef->MaxLevel;
+        const double Needed = HeroDef->LevelExperience * FMath::Max(1, Hero->Level);
+        Bar(RowX, RowY + 2, 104, 10, bMaxed ? 1.0 : (Needed > 0.0 ? Hero->Experience / Needed : 0.0),
+            FLinearColor(0.42f, 0.78f, 0.34f));
+        const FString ExperienceText = bMaxed
+            ? FString(TEXT("满级"))
+            : FString::Printf(TEXT("%.0f/%.0f"), Hero->Experience, Needed);
+        DrawText(ExperienceText, Body, RowX + 112, RowY, Font);
+        RowX += 112 + TextWidth(ExperienceText, 1.0f) + 14.0f;
+    }
     FString Abilities = HeroDef->Abilities.IsEmpty() ? FString(TEXT("技能  无")) : FString(TEXT("技能"));
     for (int32 Slot = 0; Slot < HeroDef->Abilities.Num(); ++Slot)
     {
@@ -324,7 +366,7 @@ void AAkUGCRpgHUD::DrawHUD()
         Abilities += FString::Printf(TEXT("   [%d] %s %s"), Slot + 1, *DisplayName(Doc.Abilities, Ability),
             Cooldown > 0.0 ? *FString::Printf(TEXT("%.1f秒"), Cooldown) : TEXT("就绪"));
     }
-    DrawText(Abilities, FLinearColor(0.6f, 0.82f, 1.0f), X0 + 14, Y0 + 34, Font);
+    DrawText(Abilities, FLinearColor(0.6f, 0.82f, 1.0f), RowX, RowY, Font);
     FString Items = HeroDef->InventorySlots > 0 ? FString(TEXT("物品")) : FString(TEXT("物品  无物品栏"));
     for (int32 Slot = 0; Slot < HeroDef->InventorySlots; ++Slot)
     {

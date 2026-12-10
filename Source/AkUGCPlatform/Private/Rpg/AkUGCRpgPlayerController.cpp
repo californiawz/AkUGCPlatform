@@ -14,9 +14,22 @@ void AAkUGCRpgPlayerController::SetupInputComponent()
     // Reuse camera update but not tower building / room / start bindings.
     APlayerController::SetupInputComponent();
     if (!InputComponent) { return; }
-    InputComponent->BindKey(EKeys::LeftMouseButton, IE_Pressed, this, &AAkUGCRpgPlayerController::ClickWorld);
+    // War3 输入层：相机（边缘推屏/缩放/平移）继续用塔防那套，这里换的是"鼠标说什么"。
+    InputComponent->BindKey(EKeys::RightMouseButton, IE_Pressed, this, &AAkUGCRpgPlayerController::OrderAtCursor);
+    InputComponent->BindKey(EKeys::LeftMouseButton, IE_Pressed, this, &AAkUGCRpgPlayerController::BeginSelect);
+    InputComponent->BindKey(EKeys::LeftMouseButton, IE_Released, this, &AAkUGCRpgPlayerController::EndSelect);
+    InputComponent->BindKey(EKeys::MiddleMouseButton, IE_Pressed, this, &AAkUGCRpgPlayerController::BeginPan);
+    InputComponent->BindKey(EKeys::MiddleMouseButton, IE_Released, this, &AAkUGCRpgPlayerController::EndPan);
+    InputComponent->BindKey(EKeys::A, IE_Pressed, this, &AAkUGCRpgPlayerController::ArmAttackMove);
+    InputComponent->BindKey(EKeys::MouseScrollUp, IE_Pressed, this, &AAkUGCRpgPlayerController::ZoomIn);
+    InputComponent->BindKey(EKeys::MouseScrollDown, IE_Pressed, this, &AAkUGCRpgPlayerController::ZoomOut);
+    InputComponent->BindKey(EKeys::PageUp, IE_Pressed, this, &AAkUGCRpgPlayerController::PitchUp);
+    InputComponent->BindKey(EKeys::PageDown, IE_Pressed, this, &AAkUGCRpgPlayerController::PitchDown);
+    InputComponent->BindKey(EKeys::F1, IE_Pressed, this, &AAkUGCRpgPlayerController::FocusHero);
+    InputComponent->BindKey(EKeys::SpaceBar, IE_Pressed, this, &AAkUGCRpgPlayerController::FocusHero);
     InputComponent->BindKey(EKeys::I, IE_Pressed, this, &AAkUGCRpgPlayerController::InteractNearest);
-    InputComponent->BindKey(EKeys::SpaceBar, IE_Pressed, this, &AAkUGCRpgPlayerController::AttackNearest);
+    // F 是"打最近"，因为空格在 War3 里是"镜头回英雄"。
+    InputComponent->BindKey(EKeys::F, IE_Pressed, this, &AAkUGCRpgPlayerController::AttackNearest);
     InputComponent->BindKey(EKeys::Enter, IE_Pressed, this, &AAkUGCRpgPlayerController::RpgRestart);
     InputComponent->BindKey(EKeys::One, IE_Pressed, this, &AAkUGCRpgPlayerController::CastSlot1);
     InputComponent->BindKey(EKeys::Two, IE_Pressed, this, &AAkUGCRpgPlayerController::CastSlot2);
@@ -158,6 +171,25 @@ void AAkUGCRpgPlayerController::ShowLobbyPanel(bool bShow)
 void AAkUGCRpgPlayerController::Tick(float DeltaSeconds)
 {
     Super::Tick(DeltaSeconds);
+    // 中键拖拽 = 抓住地面平移（War3 的手感）：焦点跟着鼠标反方向走，方向取相机的水平朝向。
+    if (bPanning)
+    {
+        float MouseX = 0.0f, MouseY = 0.0f;
+        if (GetMousePosition(MouseX, MouseY))
+        {
+            const FVector2D Now(MouseX, MouseY);
+            const FVector2D Delta = Now - LastPanMouse;
+            LastPanMouse = Now;
+            const float Yaw = PlayerCameraManager ? PlayerCameraManager->GetCameraRotation().Yaw : 0.0f;
+            const FRotationMatrix YawMatrix(FRotator(0.0f, Yaw, 0.0f));
+            const FVector Right = YawMatrix.GetUnitAxis(EAxis::Y);
+            const FVector Forward = YawMatrix.GetUnitAxis(EAxis::X);
+            // 6 世界单位/像素：在默认视距下手感和推着画面走差不多，缩放后仍可用。
+            constexpr float PanUnitsPerPixel = 6.0f;
+            SetOverviewFocus(GetOverviewFocus() + Right * (-Delta.X * PanUnitsPerPixel)
+                + Forward * (Delta.Y * PanUnitsPerPixel));
+        }
+    }
     auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr;
     auto* Rpg = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgWorldSubsystem>() : nullptr;
     if (!Net || !Rpg || !Net->GetLink().IsSpectating())
@@ -661,6 +693,195 @@ void AAkUGCRpgPlayerController::RpgUseItem(int32 Slot)
     }
     FString Error;
     Rpg->UseItemSlot(Rpg->GetPlayerEntityId(), Slot - 1, UnitUnderCursor(), Error);
+}
+
+void AAkUGCRpgPlayerController::HintMessage(const FString& Text)
+{
+    if (auto* Rpg = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgWorldSubsystem>() : nullptr)
+    {
+        Rpg->SetStatus(Text);
+    }
+}
+
+void AAkUGCRpgPlayerController::ZoomIn() { ZoomOverviewBy(1.0f); }
+void AAkUGCRpgPlayerController::ZoomOut() { ZoomOverviewBy(-1.0f); }
+void AAkUGCRpgPlayerController::PitchUp() { PitchOverviewBy(8.0f); }
+void AAkUGCRpgPlayerController::PitchDown() { PitchOverviewBy(-8.0f); }
+
+void AAkUGCRpgPlayerController::BeginPan()
+{
+    float MouseX = 0.0f, MouseY = 0.0f;
+    bPanning = GetMousePosition(MouseX, MouseY);
+    LastPanMouse = FVector2D(MouseX, MouseY);
+}
+
+void AAkUGCRpgPlayerController::EndPan()
+{
+    bPanning = false;
+}
+
+void AAkUGCRpgPlayerController::FocusHero()
+{
+    auto* Rpg = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgWorldSubsystem>() : nullptr;
+    if (!Rpg)
+    {
+        return;
+    }
+    const FName Hero = Rpg->GetPlayerEntityId();
+    const FAkUGCRpgSnapshot Snapshot = Rpg->GetSnapshot();
+    const FAkUGCRpgUnitState* Unit = Snapshot.Units.FindByPredicate([Hero](const FAkUGCRpgUnitState& U)
+    {
+        return U.Id == Hero;
+    });
+    if (!Unit)
+    {
+        return;
+    }
+    SelectedEntity = Hero;
+    FocusOverviewOn(Unit->Location);
+}
+
+void AAkUGCRpgPlayerController::ArmAttackMove()
+{
+    bAttackMoveArmed = true;
+    HintMessage(TEXT("攻击移动：左键或右键点向目标区域"));
+}
+
+void AAkUGCRpgPlayerController::BeginSelect()
+{
+    // 可见的对话框是模态的：左键只属于它的按钮，永远不属于世界。
+    const auto* Hud = Cast<AAkUGCRpgHUD>(GetHUD());
+    if (Hud && !Hud->GetDrawnDialogId().IsNone())
+    {
+        // 面板可见时左键就是"点按钮"：复用旧的对话框命中路径，不进入选择。
+        ClickWorld();
+        return;
+    }
+    float MouseX = 0.0f, MouseY = 0.0f;
+    if (!GetMousePosition(MouseX, MouseY))
+    {
+        return;
+    }
+    bSelecting = true;
+    SelectionStart = FVector2D(MouseX, MouseY);
+    SelectionEnd = SelectionStart;
+}
+
+void AAkUGCRpgPlayerController::EndSelect()
+{
+    if (!bSelecting)
+    {
+        return;
+    }
+    bSelecting = false;
+    auto* Rpg = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgWorldSubsystem>() : nullptr;
+    if (!Rpg)
+    {
+        return;
+    }
+    const bool bDragged = FVector2D::Distance(SelectionStart, SelectionEnd) > 6.0f;
+    const FName Hero = Rpg->GetPlayerEntityId();
+    if (!bDragged)
+    {
+        // 点选：光标下的单位；点到空地就等于选回英雄，War3 里也是这样退回去的。
+        const FName UnderCursor = UnitUnderCursor();
+        SelectedEntity = UnderCursor.IsNone() ? Hero : UnderCursor;
+    }
+    else
+    {
+        // 框选：矩形内的己方单位。目前地图只有一个英雄，规则按多单位写好，以后加单位不用改这里。
+        const FBox2D Box(SelectionStart, SelectionEnd);
+        const FAkUGCRpgSnapshot Snapshot = Rpg->GetSnapshot();
+        const FAkUGCRpgDocument& Document = Rpg->GetDocument();
+        FName Picked = NAME_None;
+        for (const FAkUGCRpgUnitState& Unit : Snapshot.Units)
+        {
+            if (!Unit.bAlive) { continue; }
+            const FAkUGCRpgUnitDefinition* Def = Document.Units.FindByPredicate([&Unit](const FAkUGCRpgUnitDefinition& D)
+            {
+                return D.Id == Unit.UnitId;
+            });
+            if (!Def || Def->Faction != EAkUGCRpgFaction::Friendly) { continue; }
+            FVector2D Screen;
+            if (ProjectWorldLocationToScreen(Unit.Location, Screen, false) && Box.IsInside(Screen))
+            {
+                Picked = Unit.Id;
+                break;
+            }
+        }
+        SelectedEntity = Picked.IsNone() ? Hero : Picked;
+    }
+    const FAkUGCRpgSnapshot Snapshot = Rpg->GetSnapshot();
+    const FAkUGCRpgUnitState* Unit = Snapshot.Units.FindByPredicate([this](const FAkUGCRpgUnitState& U)
+    {
+        return U.Id == SelectedEntity;
+    });
+    const FAkUGCRpgUnitDefinition* Def = Unit
+        ? Rpg->GetDocument().Units.FindByPredicate([Unit](const FAkUGCRpgUnitDefinition& D)
+        {
+            return D.Id == Unit->UnitId;
+        })
+        : nullptr;
+    HintMessage(Def
+        ? FString::Printf(TEXT("已选择：%s（%.0f/%.0f）"), *Def->DisplayName, Unit->CurrentHealth, Unit->MaximumHealth)
+        : FString(TEXT("已选择：无")));
+}
+
+void AAkUGCRpgPlayerController::OrderAtCursor()
+{
+    auto* Rpg = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgWorldSubsystem>() : nullptr;
+    if (!Rpg)
+    {
+        return;
+    }
+    // 对话框是模态的：右键既不下指令，也不会把面板点掉。
+    if (const auto* Hud = Cast<AAkUGCRpgHUD>(GetHUD()); Hud && !Hud->GetDrawnDialogId().IsNone())
+    {
+        return;
+    }
+    FHitResult Hit;
+    if (!GetHitResultUnderCursor(ECC_Visibility, true, Hit))
+    {
+        return;
+    }
+    const FName Hero = Rpg->GetPlayerEntityId();
+    const FName Target = Rpg->GetEntityForActor(Hit.GetActor());
+    const FAkUGCRpgSnapshot Snapshot = Rpg->GetSnapshot();
+    const FAkUGCRpgUnitState* Unit = Snapshot.Units.FindByPredicate([Target](const FAkUGCRpgUnitState& U)
+    {
+        return U.Id == Target;
+    });
+    const FAkUGCRpgUnitDefinition* Def = Unit
+        ? Rpg->GetDocument().Units.FindByPredicate([Unit](const FAkUGCRpgUnitDefinition& D)
+        {
+            return D.Id == Unit->UnitId;
+        })
+        : nullptr;
+    const bool bHostile = Def && Def->Faction == EAkUGCRpgFaction::Hostile;
+    const bool bProp = !Target.IsNone() && Rpg->GetDocument().Doodads.ContainsByPredicate(
+        [Target](const FAkUGCRpgDoodadDefinition& D) { return D.Id == Target; });
+    // 一条规则决定这一下是什么意思，和左键旧路径、网络命令都共用（AkUGC.Core.Rpg.ClickOrder 有用例）。
+    const EAkUGCRpgNetCommandType Order = FAkUGCRpgClickOrder::Resolve(!Target.IsNone(), bHostile, bProp);
+    if (bAttackMoveArmed)
+    {
+        // A + 点：不管点在哪，都是"走过去、路上见谁打谁"。运行时的 OrderMove 就是攻击移动。
+        bAttackMoveArmed = false;
+        RouteCommand(EAkUGCRpgNetCommandType::OrderMove, Hero, NAME_None, NAME_None, Hit.Location, 0);
+        HintMessage(TEXT("攻击移动：向该区域推进"));
+        return;
+    }
+    if (Order == EAkUGCRpgNetCommandType::Attack)
+    {
+        RouteCommand(Order, Hero, NAME_None, Target, Hit.Location, 0);
+        HintMessage(FString::Printf(TEXT("攻击：%s"), Def ? *Def->DisplayName : *Target.ToString()));
+        return;
+    }
+    if (Order == EAkUGCRpgNetCommandType::Interact)
+    {
+        RouteCommand(Order, Hero, NAME_None, Target, Hit.Location, 0);
+        return;
+    }
+    RouteCommand(Order, Hero, NAME_None, NAME_None, Hit.Location, 0);
 }
 
 void AAkUGCRpgPlayerController::ClickWorld()

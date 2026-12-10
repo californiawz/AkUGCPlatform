@@ -33,7 +33,7 @@
     {
       "id": "gnoll",
       "displayName": "豺狼人斥候",
-      "maxHealth": 90,
+      "maxHealth": 150,
       "attackDamage": 10,
       "attackRange": 200,
       "faction": "Hostile",
@@ -50,7 +50,7 @@
     {
       "id": "gnoll_brute",
       "displayName": "豺狼人重甲兵",
-      "maxHealth": 190,
+      "maxHealth": 360,
       "attackDamage": 16,
       "attackRange": 220,
       "faction": "Hostile",
@@ -67,8 +67,8 @@
     {
       "id": "chieftain",
       "displayName": "兽人酋长·格鲁姆",
-      "maxHealth": 950,
-      "attackDamage": 26,
+      "maxHealth": 2600,
+      "attackDamage": 40,
       "attackRange": 240,
       "faction": "Hostile",
       "moveSpeed": 270,
@@ -251,14 +251,14 @@
           "text": "击杀豺狼人斥候",
           "kind": "Kill",
           "target": "gnoll",
-          "required": 6
+          "required": 12
         },
         {
           "id": "kill_brute",
           "text": "击杀豺狼人重甲兵",
           "kind": "Kill",
           "target": "gnoll_brute",
-          "required": 3
+          "required": 2
         }
       ]
     },
@@ -366,13 +366,13 @@
       "bEnabled": true,
       "event": "Timer",
       "eventKey": "",
-      "timerPeriodSeconds": 18,
+      "timerPeriodSeconds": 40,
       "bTimerRepeating": true,
       "conditions": [
         {
           "variable": "wave",
           "operator": "Less",
-          "value": 3
+          "value": 5
         }
       ],
       "actions": [
@@ -437,7 +437,7 @@
       "bEnabled": true,
       "event": "Timer",
       "eventKey": "",
-      "timerPeriodSeconds": 30,
+      "timerPeriodSeconds": 60,
       "bTimerRepeating": true,
       "conditions": [
         {
@@ -500,6 +500,12 @@
           "key": "kills",
           "amount": 1,
           "text": ""
+        },
+        {
+          "type": "AddVariable",
+          "key": "gold",
+          "amount": 10,
+          "text": ""
         }
       ]
     },
@@ -516,6 +522,12 @@
           "key": "kills",
           "amount": 1,
           "text": ""
+        },
+        {
+          "type": "AddVariable",
+          "key": "gold",
+          "amount": 20,
+          "text": ""
         }
       ]
     },
@@ -523,8 +535,8 @@
       "id": "boss_appears",
       "displayName": "酋长现身",
       "bEnabled": true,
-      "event": "UnitKilled",
-      "eventKey": "gnoll_brute",
+      "event": "QuestCompleted",
+      "eventKey": "clear_waves",
       "conditions": [
         {
           "variable": "kills",

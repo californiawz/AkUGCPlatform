@@ -59,6 +59,10 @@ public:
     void RequestRejoin();
     /** Asks the host for a state pack instead of a replay (see ServerRpgStateRequest). */
     void RequestStateResync();
+    /** 当前选择（单位 id）、拖拽中的选框、以及"攻击移动已就绪"——都只是输入层状态，不参与模拟。 */
+    FName GetSelectedEntity() const { return SelectedEntity; }
+    FBox2D GetSelectionBox() const { return bSelecting ? FBox2D(SelectionStart, SelectionEnd) : FBox2D(ForceInit); }
+    bool IsAttackingMove() const { return bAttackMoveArmed; }
     /** T: cycle the side a spectator follows. */
     void CycleSpectatorFollow();
     /** M: cycle the spectator camera between the side's centroid and a single unit. */
@@ -182,8 +186,42 @@ private:
     void CastSlot3() { RpgCast(3); }
     void CastSlot4() { RpgCast(4); }
     void ClickWorld();
+    /**
+     * War3 的输入分层（塔防那套相机与左键语义原样保留在 AAkUGCPlayerController 里，本控制器换掉的是"鼠标说什么"
+     * 这一层）：
+     *  - 右键 = 智能指令：点地面移动、点敌人攻击、点可交互对象交谈/拾取；
+     *  - 左键 = 选择（点选单位，拖拽框选）；对话框可见时左键只点按钮；
+     *  - A + 点地面 = 攻击移动；空格 / F1 = 把镜头拉回英雄；
+     *  - 滚轮缩放、中键拖拽平移+俯仰、边缘推屏沿用塔防相机。
+     */
+    void OrderAtCursor();
+    /** 左键按下：开始选择（记录起点，之后拖出选框）。 */
+    void BeginSelect();
+    /** 左键松开：没有拖动就点选，拖动过就按框选处理。 */
+    void EndSelect();
+    /** A：下一次左/右键按"攻击移动"解释，直到点出一次。 */
+    void ArmAttackMove();
+    /** 空格 / F1：镜头回到英雄。 */
+    void FocusHero();
+    void BeginPan();
+    void EndPan();
+    /** 滚轮缩放与 PageUp/PageDown 俯仰：都转发给塔防相机，键位归 RPG 自己。 */
+    void ZoomIn();
+    void ZoomOut();
+    void PitchUp();
+    void PitchDown();
     void ToggleQuestLog();
     void ToggleDebugView();
     void InteractNearest();
     void AttackNearest();
+    /** 选择状态与拖拽状态（只在本地控制器上有意义，不参与模拟）。 */
+    FName SelectedEntity;
+    bool bSelecting = false;
+    FVector2D SelectionStart = FVector2D::ZeroVector;
+    FVector2D SelectionEnd = FVector2D::ZeroVector;
+    bool bAttackMoveArmed = false;
+    /** 中键拖拽：按下位置与上一次位置，位移差换算成相机平面的平移。 */
+    bool bPanning = false;
+    FVector2D LastPanMouse = FVector2D::ZeroVector;
+    void HintMessage(const FString& Text);
 };

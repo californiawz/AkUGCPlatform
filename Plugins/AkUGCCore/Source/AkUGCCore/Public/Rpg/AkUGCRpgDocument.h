@@ -23,6 +23,13 @@ namespace AkUGCRpgLimits
     inline constexpr int32 MaxMessages = 64;
     inline constexpr double MaxCoordinate = 100000000.0;
     inline constexpr double MaxDamage = 100000.0;
+    /**
+     * Scalar variable the HUD shows as the player's money.
+     *
+     * A convention rather than a rule: the runtime has no notion of currency, and a map that names its counter
+     * `gold` gets it on the HUD for free while every other map simply shows nothing.
+     */
+    inline constexpr const TCHAR* CurrencyVariable = TEXT("gold");
     /** Level cap: high enough for any map, low enough that a runaway document cannot make the curve unreadable. */
     inline constexpr int32 MaxHeroLevel = 99;
     inline constexpr int32 MaxTimerFiringsPerAdvance = 64;
