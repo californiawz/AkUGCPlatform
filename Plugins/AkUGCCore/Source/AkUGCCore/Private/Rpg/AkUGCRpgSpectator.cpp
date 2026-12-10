@@ -101,6 +101,43 @@ FString FAkUGCRpgSpectatorPanel::Describe(const FAkUGCRpgSpectatorSummary& Summa
     return Text;
 }
 
+void FAkUGCRpgSpectatorCamera::SetMode(EAkUGCRpgSpectatorMode InMode)
+{
+    if (Mode == InMode)
+    {
+        return;
+    }
+    Mode = InMode;
+    // Looking somewhere else is a retarget, exactly like switching sides.
+    Blend = 0.0;
+    ++Retargets;
+}
+
+void FAkUGCRpgSpectatorCamera::CycleMode()
+{
+    SetMode(Mode == EAkUGCRpgSpectatorMode::Centroid ? EAkUGCRpgSpectatorMode::FocusUnit
+                                                     : EAkUGCRpgSpectatorMode::Centroid);
+}
+
+const TCHAR* FAkUGCRpgSpectatorCamera::ModeName(EAkUGCRpgSpectatorMode InMode)
+{
+    return InMode == EAkUGCRpgSpectatorMode::FocusUnit ? TEXT("聚焦单位") : TEXT("质心");
+}
+
+FString FAkUGCRpgSpectatorCamera::Describe() const
+{
+    if (!bHasTarget)
+    {
+        return FString::Printf(TEXT("%s · 无可观察单位"), ModeName(Mode));
+    }
+    if (Mode == EAkUGCRpgSpectatorMode::FocusUnit)
+    {
+        return FString::Printf(TEXT("%s · %s（强度 %d）"), ModeName(Mode), *FocusUnit.ToString(),
+            static_cast<int32>(FMath::RoundToInt(FocusScore)));
+    }
+    return FString::Printf(TEXT("%s · %d 个单位"), ModeName(Mode), TargetUnits);
+}
+
 void FAkUGCRpgSpectatorCamera::Reset()
 {
     Follow = EAkUGCRpgSpectatorFollow::All;
@@ -110,6 +147,9 @@ void FAkUGCRpgSpectatorCamera::Reset()
     bHasTarget = false;
     Retargets = 0;
     TargetUnits = 0;
+    Mode = EAkUGCRpgSpectatorMode::Centroid;
+    FocusUnit = NAME_None;
+    FocusScore = 0.0;
 }
 
 void FAkUGCRpgSpectatorCamera::SetFollow(EAkUGCRpgSpectatorFollow InFollow)
@@ -129,6 +169,9 @@ FVector FAkUGCRpgSpectatorCamera::Tick(double DeltaSeconds, const FAkUGCRpgSnaps
 {
     FVector Sum = FVector::ZeroVector;
     int32 Count = 0;
+    FName BestUnit = NAME_None;
+    double BestScore = -1.0;
+    FVector BestLocation = FVector::ZeroVector;
     for (const FAkUGCRpgUnitState& Unit : Snapshot.Units)
     {
         if (!Unit.bAlive)
@@ -149,7 +192,18 @@ FVector FAkUGCRpgSpectatorCamera::Tick(double DeltaSeconds, const FAkUGCRpgSnaps
         }
         Sum += Unit.Location;
         ++Count;
+        // Strength is current health: it is the one number that says "this is the fight" without inventing a
+        // weighting the document never declared. Ties are broken by id so two peers pick the same unit.
+        const double Score = Unit.CurrentHealth;
+        if (Score > BestScore || (FMath::IsNearlyEqual(Score, BestScore) && Unit.Id.LexicalLess(BestUnit)))
+        {
+            BestScore = Score;
+            BestUnit = Unit.Id;
+            BestLocation = Unit.Location;
+        }
     }
+    FocusScore = Count > 0 ? FMath::Max(0.0, BestScore) : 0.0;
+    FocusUnit = Mode == EAkUGCRpgSpectatorMode::FocusUnit && Count > 0 ? BestUnit : NAME_None;
     TargetUnits = Count;
     if (Count == 0)
     {
@@ -158,7 +212,9 @@ FVector FAkUGCRpgSpectatorCamera::Tick(double DeltaSeconds, const FAkUGCRpgSnaps
         return Focus;
     }
     bHasTarget = true;
-    Target = Sum / static_cast<double>(Count);
+    Target = Mode == EAkUGCRpgSpectatorMode::FocusUnit
+        ? BestLocation
+        : Sum / static_cast<double>(Count);
     if (DeltaSeconds > 0.0)
     {
         Blend = FMath::Min(1.0, Blend + DeltaSeconds / SwitchBlendSeconds);

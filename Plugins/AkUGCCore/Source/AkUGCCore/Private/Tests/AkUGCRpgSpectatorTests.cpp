@@ -182,4 +182,84 @@ bool FAkUGCRpgSpectatorCameraTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("No units were counted"), Camera.GetTargetUnits(), 0);
     return true;
 }
+
+/**
+ * Following a hero, not a battle line.
+ *
+ * Centroid mode reads a fight; focus mode reads a *unit*, which is what a player usually wants when they say "follow
+ * that hero". Strength is current health - the one number the document already declares - and ties break on the unit
+ * id, so two spectators (or two builds) pick the same unit.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgSpectatorFocusTest,"AkUGC.Core.Rpg.SpectatorFocus",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgSpectatorFocusTest::RunTest(const FString& Parameters)
+{
+    using namespace AkUGCRpgSpectatorTestsPrivate;
+    const FName Hero(TEXT("hero"));
+    const FAkUGCRpgDocument Document = DocumentWith({ { Hero, EAkUGCRpgFaction::Friendly } });
+    FAkUGCRpgSnapshot Snapshot = SnapshotWith({ { Hero, true }, { Hero, true }, { Hero, true } });
+    Snapshot.Units[0].Id = TEXT("hero_a");
+    Snapshot.Units[0].CurrentHealth = 40.0;
+    Snapshot.Units[0].Location = FVector(0.0, 0.0, 0.0);
+    Snapshot.Units[1].Id = TEXT("hero_b");
+    Snapshot.Units[1].CurrentHealth = 90.0;
+    Snapshot.Units[1].Location = FVector(500.0, 0.0, 0.0);
+    Snapshot.Units[2].Id = TEXT("hero_c");
+    Snapshot.Units[2].CurrentHealth = 10.0;
+    Snapshot.Units[2].Location = FVector(-500.0, 0.0, 0.0);
+
+    FAkUGCRpgSpectatorCamera Camera;
+    Camera.SetFollow(EAkUGCRpgSpectatorFollow::Friendly);
+    TestEqual(TEXT("The camera starts on the centroid"), (int32)Camera.GetMode(),
+        (int32)EAkUGCRpgSpectatorMode::Centroid);
+    for (int32 Step = 0; Step < 12; ++Step)
+    {
+        Camera.Tick(0.1, Snapshot, Document);
+    }
+    TestTrue(TEXT("Centroid mode looks between the units"),
+        Camera.GetFocus().Equals(FVector(0.0, 0.0, 0.0), 0.5));
+    TestTrue(TEXT("No unit is followed in centroid mode"), Camera.GetFocusUnit().IsNone());
+
+    // Switching to focus mode retargets onto the healthiest unit, blending from where the camera is.
+    Camera.CycleMode();
+    TestEqual(TEXT("The mode cycles to focus"), (int32)Camera.GetMode(),
+        (int32)EAkUGCRpgSpectatorMode::FocusUnit);
+    TestEqual(TEXT("Switching modes restarts the blend"), Camera.GetBlend(), 0.0);
+    Camera.Tick(0.1, Snapshot, Document);
+    TestEqual(TEXT("The healthiest unit is followed"), Camera.GetFocusUnit(), FName(TEXT("hero_b")));
+    TestTrue(TEXT("...its health is the score"), FMath::IsNearlyEqual(Camera.GetFocusScore(), 90.0, 0.01));
+    TestTrue(TEXT("...and the target is where it stands"),
+        Camera.GetTarget().Equals(FVector(500.0, 0.0, 0.0), 0.01));
+    for (int32 Step = 0; Step < 12; ++Step)
+    {
+        Camera.Tick(0.1, Snapshot, Document);
+    }
+    TestTrue(TEXT("The camera settles on that unit"),
+        Camera.GetFocus().Equals(FVector(500.0, 0.0, 0.0), 0.5));
+    TestTrue(TEXT("The description names the unit"), Camera.Describe().Contains(TEXT("hero_b")));
+
+    // When the strongest unit dies the focus moves to the next one, without leaving focus mode.
+    Snapshot.Units[1].bAlive = false;
+    Camera.Tick(0.1, Snapshot, Document);
+    TestEqual(TEXT("The focus follows the living"), Camera.GetFocusUnit(), FName(TEXT("hero_a")));
+    TestEqual(TEXT("...and stays in focus mode"), (int32)Camera.GetMode(),
+        (int32)EAkUGCRpgSpectatorMode::FocusUnit);
+
+    // Everything dead: no target, keep the last view, and say so.
+    for (FAkUGCRpgUnitState& Unit : Snapshot.Units)
+    {
+        Unit.bAlive = false;
+    }
+    Camera.Tick(0.1, Snapshot, Document);
+    TestFalse(TEXT("A wiped side has no target in focus mode"), Camera.HasTarget());
+    TestTrue(TEXT("...and the description says nothing is observable"),
+        Camera.Describe().Contains(TEXT("无可观察")));
+
+    // Cycling twice returns to centroid mode, and the description switches back with it.
+    Camera.CycleMode();
+    TestEqual(TEXT("Cycling twice returns to centroid"), (int32)Camera.GetMode(),
+        (int32)EAkUGCRpgSpectatorMode::Centroid);
+    TestTrue(TEXT("The centroid description names the mode"), Camera.Describe().Contains(TEXT("质心")));
+    return true;
+}
 #endif

@@ -58,6 +58,15 @@ public:
     static FString Describe(const FAkUGCRpgSpectatorSummary& Summary);
 };
 
+/** How a spectator's camera decides what to look at. */
+enum class EAkUGCRpgSpectatorMode : uint8
+{
+    /** The centre of mass of the followed side: good for reading a battle line. */
+    Centroid,
+    /** One unit: good for following a hero through a fight. */
+    FocusUnit
+};
+
 /**
  * Where a spectator's camera should look.
  *
@@ -75,6 +84,17 @@ public:
     void Reset();
     /** Changes the followed side; the blend restarts only when the side actually changes. */
     void SetFollow(EAkUGCRpgSpectatorFollow InFollow);
+    /** Centroid or single-unit; switching restarts the blend for the same reason a side switch does. */
+    void SetMode(EAkUGCRpgSpectatorMode InMode);
+    void CycleMode();
+    EAkUGCRpgSpectatorMode GetMode() const { return Mode; }
+    static const TCHAR* ModeName(EAkUGCRpgSpectatorMode InMode);
+    /** The unit being followed in FocusUnit mode; None in centroid mode or when nothing is alive. */
+    FName GetFocusUnit() const { return FocusUnit; }
+    /** Why that unit: the score it won with, 0 when no unit is followed. */
+    double GetFocusScore() const { return FocusScore; }
+    /** One line for the HUD and the probe: mode, unit and score, or the centroid reading. */
+    FString Describe() const;
     EAkUGCRpgSpectatorFollow GetFollow() const { return Follow; }
 
     /**
@@ -100,4 +120,7 @@ private:
     bool bHasTarget = false;
     int32 Retargets = 0;
     int32 TargetUnits = 0;
+    EAkUGCRpgSpectatorMode Mode = EAkUGCRpgSpectatorMode::Centroid;
+    FName FocusUnit;
+    double FocusScore = 0.0;
 };

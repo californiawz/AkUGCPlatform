@@ -796,3 +796,16 @@
 - 验证（真实数字）：Build.bat `Result: Succeeded`；定向 `RunTests AkUGC.Core.Rpg.Spectator` **3/3**（新增 `SpectatorCamera`：只平均跟随侧、质心正确、切换后先滞后再收敛、换边重启混合且不从原点出发、全灭时保持焦点且不归零；原有 `Spectator` 与 `SpectatorPanel` 仍绿）；全量 `Automation RunTests AkUGC` **283** 项全部通过、0 失败（上一轮 282 + 本轮 1，`Saved/Logs/RpgFull30.log`）；`python Tools/Tests/verify_rpg_lobby.py --spectate` **41/41 通过、44.7 秒**（`Saved/Acceptance/RpgLobby/20261210_115611/lobby_result.json`）；健康链路 31/31；`Tools/Tests/verify_rpg_boundary.py` 通过。
 - 已知限制：相机只做**位置**跟随，不跟朝向/俯仰（玩家仍可用自己的相机输入调整视角距离与角度，观战跟随时两者会叠加）；质心平均会忽略单位权重（一个残血英雄和一队小兵等权），也没有"聚焦到某个具体单位"的选择；`SwitchBlendSeconds` 是常数，长距离切换和短距离切换用同一条曲线；没有观战相机与玩家相机之间的显式互斥——观战结束（重新加入）后相机会停在观战最后的位置，直到玩家自己拖动；探针每秒采样一次，抓不到快速切换的中间帧。
 - 仍未实现（对照 War3 编辑器）：聚焦单个单位/跟拍英雄；状态快照式长局重连；重连后补播中断画面；账号级身份与票据过期；不可靠通道 + 序号/确认的完整传输层；服务器权威校验与防作弊；回放播放器 UI；跨设备/跨网络的多端验收。
+
+## 第五十二轮：观战聚焦单个单位（强度挑选 + 质心/聚焦模式切换）
+
+- 目标：上一轮的跟随是"看这一方的质心"，读战线好、读英雄差。本轮补上另一种看法：**聚焦单个单位**，并且两种模式可以切换。
+- Core（仍在 `FAkUGCRpgSpectatorCamera`）：
+  - `EAkUGCRpgSpectatorMode { Centroid, FocusUnit }` + `SetMode/CycleMode/ModeName`。切模式与切阵营一样会**重启混合**（`Blend=0`、`Retargets++`）——换一个看法就是一次新的运镜，硬切会让人分不清"是换镜头还是卡了"。
+  - 聚焦目标怎么选：跟随侧**存活**单位里 `CurrentHealth` 最高的那个；同分时按 `Unit.Id` 字典序打破平局，所以两个观战者（甚至两次构建）挑到的是同一个单位。分数写进 `GetFocusScore()`，供 HUD 与日志显示"强度"。
+  - 目标单位死了就自动顺位到下一个（仍在聚焦模式），一侧全灭则 `HasTarget=false` + 保持上一焦点，`Describe()` 变成 `… · 无可观察单位`。
+  - `Describe()`：质心模式 `质心 · 5 个单位`，聚焦模式 `聚焦单位 · hero（强度 90）`。
+- UE：`M` 键 → `AAkUGCRpgPlayerController::CycleSpectatorMode()`；HUD 观战条把 `Describe()` 拼在后面（`… [质心 · 5 个单位　T 跟随 M 模式]`）；探针的 `SPECTATE` 行新增 `mode=… unit=…`，并在观战 2 秒后**自动切一次模式**，让验收能同时看到两种模式的证据。
+- 验证（真实数字）：Build.bat `Result: Succeeded`；定向 `RunTests AkUGC.Core.Rpg.Spectator` **4/4**（新增 `SpectatorFocus`：质心在三点之间、切模式重启混合、聚焦选到血量最高的 `hero_b` 且目标就是它站立处、目标死亡后顺位到 `hero_a`、全灭时无目标且文案说"无可观察"、再次切回质心）；全量 `Automation RunTests AkUGC` **284** 项全部通过、0 失败（上一轮 283 + 本轮 1，`Saved/Logs/RpgFull31.log`）；`python Tools/Tests/verify_rpg_lobby.py --spectate` **44/44 通过、45.8 秒**（`Saved/Acceptance/RpgLobby/20261210_120847/lobby_result.json`），证据里同时出现质心与聚焦两种 `mode=`，聚焦行 `unit=hero`；健康链路 31/31；`Tools/Tests/verify_rpg_boundary.py` 通过。
+- 已知限制："强度"只等于当前血量——不等于威胁度（一个满血小兵会赢过一个半血 boss），要更准需要文档提供权重；聚焦不跟单位朝向，也不做"框选下一个单位"；模式与跟随都只存在本地 PC 内存里，不进快照（观战是本地视角，不进同步是对的，但回放时无法复现当时看的镜头）；`M/T` 在非观战状态也绑着（无害空操作）。
+- 仍未实现（对照 War3 编辑器）：按威胁度/玩家指定选焦；电影化运镜（推拉、环绕）；状态快照式长局重连；重连后补播中断画面；账号级身份与票据过期；不可靠通道 + 序号/确认的完整传输层；服务器权威校验与防作弊；回放播放器 UI；跨设备/跨网络的多端验收。

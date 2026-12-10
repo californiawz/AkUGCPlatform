@@ -36,6 +36,7 @@ void AAkUGCRpgPlayerController::SetupInputComponent()
     InputComponent->BindKey(EKeys::R, IE_Pressed, this, &AAkUGCRpgPlayerController::RequestRejoin);
     // T cycles which side a spectator is following; the panel is the only place it matters.
     InputComponent->BindKey(EKeys::T, IE_Pressed, this, &AAkUGCRpgPlayerController::CycleSpectatorFollow);
+    InputComponent->BindKey(EKeys::M, IE_Pressed, this, &AAkUGCRpgPlayerController::CycleSpectatorMode);
 }
 
 UAkUGCRpgNetSubsystem* AAkUGCRpgPlayerController::Room() const
@@ -167,16 +168,27 @@ void AAkUGCRpgPlayerController::Tick(float DeltaSeconds)
     }
     SpectatorCamera.SetFollow(Follow);
     SetOverviewFocus(SpectatorCamera.Tick(DeltaSeconds, Rpg->GetSnapshot(), Rpg->GetDocument()));
+    SpectatorSeconds += DeltaSeconds;
+    if (UAkUGCRpgNetSubsystem::LobbyProbeRequested() && !bSpectatorModeCycled && SpectatorSeconds > 2.0)
+    {
+        // The probe shows both camera modes: centroid first (what the panel defaults to), then the single unit.
+        bSpectatorModeCycled = true;
+        SpectatorCamera.CycleMode();
+        UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=guest SPECTATE mode switched to %s"),
+            FAkUGCRpgSpectatorCamera::ModeName(SpectatorCamera.GetMode()));
+    }
     SpectatorLogCooldown -= DeltaSeconds;
     if (UAkUGCRpgNetSubsystem::LobbyProbeRequested() && SpectatorLogCooldown <= 0.0)
     {
         SpectatorLogCooldown = 1.0;
         const FVector Focus = SpectatorCamera.GetFocus();
         UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=guest SPECTATE camera=(%.1f,%.1f,%.1f) "
-            "target=(%.1f,%.1f,%.1f) units=%d follow=%s blend=%.2f"),
+            "target=(%.1f,%.1f,%.1f) units=%d follow=%s blend=%.2f mode=%s unit=%s"),
             Focus.X, Focus.Y, Focus.Z, SpectatorCamera.GetTarget().X, SpectatorCamera.GetTarget().Y,
             SpectatorCamera.GetTarget().Z, SpectatorCamera.GetTargetUnits(),
-            FAkUGCRpgSpectatorPanel::FollowName(SpectatorCamera.GetFollow()), SpectatorCamera.GetBlend());
+            FAkUGCRpgSpectatorPanel::FollowName(SpectatorCamera.GetFollow()), SpectatorCamera.GetBlend(),
+            FAkUGCRpgSpectatorCamera::ModeName(SpectatorCamera.GetMode()),
+            *SpectatorCamera.GetFocusUnit().ToString());
     }
 }
 
@@ -344,6 +356,11 @@ void AAkUGCRpgPlayerController::CycleSpectatorFollow()
     {
         Hud->CycleSpectatorFollow();
     }
+}
+
+void AAkUGCRpgPlayerController::CycleSpectatorMode()
+{
+    SpectatorCamera.CycleMode();
 }
 
 void AAkUGCRpgPlayerController::RequestRejoin()

@@ -1,5 +1,6 @@
 #include "Rpg/AkUGCRpgHUD.h"
 #include "Rpg/AkUGCRpgNetSubsystem.h"
+#include "Rpg/AkUGCRpgPlayerController.h"
 #include "Rpg/AkUGCRpgWorldSubsystem.h"
 #include "Rpg/AkUGCRpgRuntime.h"
 #include "Rpg/AkUGCRpgDocument.h"
@@ -456,7 +457,12 @@ void AAkUGCRpgHUD::DrawSpectatorPanel()
     const FAkUGCRpgSpectatorSummary Summary = FAkUGCRpgSpectatorPanel::Build(Rpg->GetSnapshot(),
         Rpg->GetDocument(), Net->GetCommittedFrame(), SpectatorFollow);
     UFont* Font = GEngine->GetSmallFont();
-    const FString Line = FAkUGCRpgSpectatorPanel::Describe(Summary) + TEXT("　[T] 跟随");
+    FString Camera = TEXT("质心");
+    if (const auto* PC = Cast<AAkUGCRpgPlayerController>(PlayerOwner))
+    {
+        Camera = PC->DescribeSpectatorCamera();
+    }
+    const FString Line = FAkUGCRpgSpectatorPanel::Describe(Summary) + TEXT("　[") + Camera + TEXT("　T 跟随 M 模式]");
     float Width = 0.0f, Height = 0.0f;
     GetTextSize(Line, Width, Height, Font, 1.05f);
     const FLinearColor Back(0.05f, 0.10f, 0.18f, 0.85f);

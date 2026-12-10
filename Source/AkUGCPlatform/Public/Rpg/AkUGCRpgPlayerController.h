@@ -59,6 +59,10 @@ public:
     void RequestRejoin();
     /** T: cycle the side a spectator follows. */
     void CycleSpectatorFollow();
+    /** M: cycle the spectator camera between the side's centroid and a single unit. */
+    void CycleSpectatorMode();
+    /** One line for the HUD: what the spectator camera is currently looking at. */
+    FString DescribeSpectatorCamera() const { return SpectatorCamera.Describe(); }
     /** Opens or closes the room panel. Clicks inside it come back through SubmitLobbyOp. */
     void ShowLobbyPanel(bool bShow);
     bool IsLobbyPanelVisible() const { return LobbyWidget.IsValid(); }
@@ -140,6 +144,9 @@ private:
     /** Spectator camera: where to look when following a side, with the switch blend. */
     FAkUGCRpgSpectatorCamera SpectatorCamera;
     double SpectatorLogCooldown = 0.0;
+    /** Spectating seconds accumulated, and whether the probe already demonstrated focus mode. */
+    double SpectatorSeconds = 0.0;
+    bool bSpectatorModeCycled = false;
     void UseSlot1() { RpgUseItem(1); }
     void UseSlot2() { RpgUseItem(2); }
     void UseSlot3() { RpgUseItem(3); }

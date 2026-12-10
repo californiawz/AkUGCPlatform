@@ -381,6 +381,15 @@ def verify(args):
             check("spectator_camera_looks_at_the_followed_side",
                   camera is not None and camera.group(8) != "" and float(camera.group(9)) > 0.0,
                   f"follow={camera.group(8)} blend={camera.group(9)}" if camera else "")
+            check("spectator_camera_cycle_mode_available", "mode=" in guest_text and "unit=" in guest_text,
+                  "the SPECTATE line does not report its mode")
+            modes = re.findall(r"SPECTATE camera=.*?mode=(\S+) unit=(\S*)", guest_text)
+            focus_modes = [entry for entry in modes if entry[0] not in ("", "质心")]
+            check("spectator_camera_switched_to_focus_mode", bool(focus_modes),
+                  f"modes={[m[0] for m in modes][:5]}")
+            check("focus_mode_names_a_unit",
+                  bool(focus_modes) and focus_modes[-1][1] not in ("", "None"),
+                  f"unit={focus_modes[-1][1]}" if focus_modes else "no focus mode")
             check("spectator_camera_moved_off_the_origin",
                   camera is not None and (abs(float(camera.group(1))) + abs(float(camera.group(2)))) > 0.0,
                   f"camera=({camera.group(1)},{camera.group(2)})" if camera else "")
