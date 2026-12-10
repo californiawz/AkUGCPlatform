@@ -101,6 +101,22 @@ FString FAkUGCRpgSpectatorPanel::Describe(const FAkUGCRpgSpectatorSummary& Summa
     return Text;
 }
 
+double FAkUGCRpgSpectatorCamera::ScoreFor(const FAkUGCRpgUnitState& Unit, const FAkUGCRpgDocument& Document) const
+{
+    const FAkUGCRpgUnitDefinition* Definition = Document.Units.FindByPredicate(
+        [&Unit](const FAkUGCRpgUnitDefinition& Candidate) { return Candidate.Id == Unit.UnitId; });
+    const double Weight = Definition ? FMath::Max(0.0, Definition->ThreatWeight) : 1.0;
+    if (Weight <= 0.0)
+    {
+        // A zero weight means "never worth watching": a document's way of saying a unit is scenery.
+        return 0.0;
+    }
+    // Linear falloff is deliberate: it is monotone, easy to explain in a HUD tooltip, and has no cliff at the edge.
+    const double Distance = FVector::Dist(Unit.Location, Anchor);
+    const double Falloff = 1.0 / (1.0 + Distance / FalloffRadius);
+    return FMath::Max(0.0, Unit.CurrentHealth) * Weight * Falloff;
+}
+
 void FAkUGCRpgSpectatorCamera::SetMode(EAkUGCRpgSpectatorMode InMode)
 {
     if (Mode == InMode)
@@ -192,9 +208,9 @@ FVector FAkUGCRpgSpectatorCamera::Tick(double DeltaSeconds, const FAkUGCRpgSnaps
         }
         Sum += Unit.Location;
         ++Count;
-        // Strength is current health: it is the one number that says "this is the fight" without inventing a
-        // weighting the document never declared. Ties are broken by id so two peers pick the same unit.
-        const double Score = Unit.CurrentHealth;
+        // Strength is health x the document's threat weight x distance falloff: the document says what matters, the
+        // geometry says what is in front of the viewer. Ties break by id so two spectators pick the same unit.
+        const double Score = ScoreFor(Unit, Document);
         if (Score > BestScore || (FMath::IsNearlyEqual(Score, BestScore) && Unit.Id.LexicalLess(BestUnit)))
         {
             BestScore = Score;

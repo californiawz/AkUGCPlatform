@@ -227,7 +227,10 @@ bool FAkUGCRpgSpectatorFocusTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("Switching modes restarts the blend"), Camera.GetBlend(), 0.0);
     Camera.Tick(0.1, Snapshot, Document);
     TestEqual(TEXT("The healthiest unit is followed"), Camera.GetFocusUnit(), FName(TEXT("hero_b")));
-    TestTrue(TEXT("...its health is the score"), FMath::IsNearlyEqual(Camera.GetFocusScore(), 90.0, 0.01));
+    // The score is health x weight x distance falloff, so it is strictly below the raw health.
+    TestTrue(TEXT("...its score is health times the falloff"),
+        FMath::IsNearlyEqual(Camera.GetFocusScore(), 90.0 * (1.0 / (1.0 + 500.0 / FAkUGCRpgSpectatorCamera::FalloffRadius)),
+            0.01));
     TestTrue(TEXT("...and the target is where it stands"),
         Camera.GetTarget().Equals(FVector(500.0, 0.0, 0.0), 0.01));
     for (int32 Step = 0; Step < 12; ++Step)
@@ -260,6 +263,110 @@ bool FAkUGCRpgSpectatorFocusTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("Cycling twice returns to centroid"), (int32)Camera.GetMode(),
         (int32)EAkUGCRpgSpectatorMode::Centroid);
     TestTrue(TEXT("The centroid description names the mode"), Camera.Describe().Contains(TEXT("质心")));
+    return true;
+}
+
+/**
+ * What a spectator watches is a decision the document gets a vote in.
+ *
+ * Health alone cannot tell a boss from a grunt, and distance alone would ignore the fight that matters. The score is
+ * health x the document's threat weight x distance falloff: the document says what is important, the geometry says
+ * what is in front of the viewer, and a weight of zero says "never".
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgSpectatorThreatTest,"AkUGC.Core.Rpg.SpectatorThreat",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgSpectatorThreatTest::RunTest(const FString& Parameters)
+{
+    using namespace AkUGCRpgSpectatorTestsPrivate;
+    const FName Grunt(TEXT("grunt"));
+    const FName Boss(TEXT("boss"));
+    const FName Scenery(TEXT("scenery"));
+    FAkUGCRpgDocument Document = DocumentWith({ { Grunt, EAkUGCRpgFaction::Hostile }, { Boss, EAkUGCRpgFaction::Hostile },
+        { Scenery, EAkUGCRpgFaction::Hostile } });
+    for (FAkUGCRpgUnitDefinition& Definition : Document.Units)
+    {
+        Definition.ThreatWeight = Definition.Id == Boss ? 5.0 : (Definition.Id == Scenery ? 0.0 : 1.0);
+    }
+
+    FAkUGCRpgSnapshot Snapshot;
+    FAkUGCRpgUnitState GruntUnit;
+    GruntUnit.Id = TEXT("grunt_1");
+    GruntUnit.UnitId = Grunt;
+    GruntUnit.bAlive = true;
+    GruntUnit.CurrentHealth = 200.0;
+    GruntUnit.Location = FVector(0.0, 0.0, 0.0);
+    FAkUGCRpgUnitState BossUnit = GruntUnit;
+    BossUnit.Id = TEXT("boss_1");
+    BossUnit.UnitId = Boss;
+    BossUnit.CurrentHealth = 100.0;
+    BossUnit.Location = FVector(4000.0, 0.0, 0.0);
+    FAkUGCRpgUnitState SceneryUnit = GruntUnit;
+    SceneryUnit.Id = TEXT("scenery_1");
+    SceneryUnit.UnitId = Scenery;
+    SceneryUnit.CurrentHealth = 100000.0;
+    SceneryUnit.Location = FVector(10.0, 0.0, 0.0);
+    Snapshot.Units = { GruntUnit, BossUnit, SceneryUnit };
+
+    FAkUGCRpgSpectatorCamera Camera;
+    Camera.SetFollow(EAkUGCRpgSpectatorFollow::Hostile);
+    Camera.SetMode(EAkUGCRpgSpectatorMode::FocusUnit);
+    Camera.SetFocusAnchor(FVector(0.0, 0.0, 0.0));
+    Camera.Tick(0.1, Snapshot, Document);
+    TestEqual(TEXT("A far boss does not outrank the grunt in front of the viewer"), Camera.GetFocusUnit(),
+        FName(TEXT("grunt_1")));
+
+    // Move the viewer next to the boss and the weight decides: 100 x 5 x ~1 beats 200 x 1 x 0.5.
+    Camera.SetFocusAnchor(FVector(4000.0, 0.0, 0.0));
+    Camera.Tick(0.1, Snapshot, Document);
+    TestEqual(TEXT("The weighted boss wins when the viewer is beside it"), Camera.GetFocusUnit(),
+        FName(TEXT("boss_1")));
+    TestTrue(TEXT("...and its score carries the weight"),
+        Camera.GetFocusScore() > 400.0);
+
+    // A zero weight is "never worth watching", even at zero distance and enormous health.
+    Document.Units.FindByPredicate([](const FAkUGCRpgUnitDefinition& Candidate)
+    {
+        return Candidate.Id == FName(TEXT("scenery"));
+    })->ThreatWeight = 0.0;
+    TestTrue(TEXT("A zero-weight unit scores nothing"),
+        FMath::IsNearlyEqual(Camera.ScoreFor(SceneryUnit, Document), 0.0, 0.001));
+    Camera.SetFocusAnchor(FVector(10.0, 0.0, 0.0));
+    Camera.Tick(0.1, Snapshot, Document);
+    TestNotEqual(TEXT("...and is never chosen"), Camera.GetFocusUnit(), FName(TEXT("scenery_1")));
+
+    // The weight survives a document round trip, which is what makes it authorable rather than hard-coded.
+    FAkUGCRpgDocument Example = FAkUGCRpgDocumentCodec::CreateExample();
+    FAkUGCRpgDocument Edited = Example;
+    if (!TestTrue(TEXT("The example document has units"), Edited.Units.Num() > 0))
+    {
+        return false;
+    }
+    Edited.Units[0].ThreatWeight = 5.0;
+    FString Json;
+    FString Error;
+    if (!TestTrue(TEXT("The document serializes"), FAkUGCRpgDocumentCodec::ToJson(Edited, Json, &Error)))
+    {
+        AddError(Error);
+        return false;
+    }
+    FAkUGCRpgDocument Restored;
+    if (!TestTrue(TEXT("...and parses back"), FAkUGCRpgDocumentCodec::FromJson(Json, Restored, &Error)))
+    {
+        AddError(Error);
+        return false;
+    }
+    TestTrue(TEXT("The threat weight round-trips"), FMath::IsNearlyEqual(Restored.Units[0].ThreatWeight, 5.0, 0.001));
+    TestTrue(TEXT("A document that never mentions the weight keeps the default"),
+        FMath::IsNearlyEqual(Example.Units[0].ThreatWeight, 1.0, 0.001));
+
+    // A negative weight is treated as "never" rather than trusted: the score cannot go below zero.
+    FAkUGCRpgDocument Negative = Document;
+    Negative.Units.FindByPredicate([](const FAkUGCRpgUnitDefinition& Candidate)
+    {
+        return Candidate.Id == FName(TEXT("grunt"));
+    })->ThreatWeight = -1.0;
+    TestTrue(TEXT("A negative weight scores nothing"),
+        FMath::IsNearlyEqual(Camera.ScoreFor(GruntUnit, Negative), 0.0, 0.001));
     return true;
 }
 #endif

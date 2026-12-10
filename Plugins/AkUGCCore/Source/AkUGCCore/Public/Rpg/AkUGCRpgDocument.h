@@ -484,6 +484,13 @@ struct AKUGCCORE_API FAkUGCRpgUnitDefinition
     int32 InventorySlots = 0;
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
     TArray<FAkUGCRpgDropDefinition> Drops;
+    /**
+     * How much this unit matters when somebody (a spectator, an AI director) has to choose what to look at. The
+     * simulation never reads it: it is a presentation weight, so a document can say "the boss matters more than a
+     * grunt" without changing a single rule.
+     */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    double ThreatWeight = 1.0;
 };
 
 USTRUCT(BlueprintType)

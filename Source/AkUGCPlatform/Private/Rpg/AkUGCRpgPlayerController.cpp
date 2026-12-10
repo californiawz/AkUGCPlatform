@@ -167,6 +167,8 @@ void AAkUGCRpgPlayerController::Tick(float DeltaSeconds)
         Follow = Hud->GetSpectatorFollow();
     }
     SpectatorCamera.SetFollow(Follow);
+    // Distance falloff is measured from what the viewer is looking at, so the nearest fight wins ties.
+    SpectatorCamera.SetFocusAnchor(GetOverviewFocus());
     SetOverviewFocus(SpectatorCamera.Tick(DeltaSeconds, Rpg->GetSnapshot(), Rpg->GetDocument()));
     SpectatorSeconds += DeltaSeconds;
     if (UAkUGCRpgNetSubsystem::LobbyProbeRequested() && !bSpectatorModeCycled && SpectatorSeconds > 2.0)
@@ -183,12 +185,12 @@ void AAkUGCRpgPlayerController::Tick(float DeltaSeconds)
         SpectatorLogCooldown = 1.0;
         const FVector Focus = SpectatorCamera.GetFocus();
         UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=guest SPECTATE camera=(%.1f,%.1f,%.1f) "
-            "target=(%.1f,%.1f,%.1f) units=%d follow=%s blend=%.2f mode=%s unit=%s"),
+            "target=(%.1f,%.1f,%.1f) units=%d follow=%s blend=%.2f mode=%s unit=%s score=%.1f"),
             Focus.X, Focus.Y, Focus.Z, SpectatorCamera.GetTarget().X, SpectatorCamera.GetTarget().Y,
             SpectatorCamera.GetTarget().Z, SpectatorCamera.GetTargetUnits(),
             FAkUGCRpgSpectatorPanel::FollowName(SpectatorCamera.GetFollow()), SpectatorCamera.GetBlend(),
             FAkUGCRpgSpectatorCamera::ModeName(SpectatorCamera.GetMode()),
-            *SpectatorCamera.GetFocusUnit().ToString());
+            *SpectatorCamera.GetFocusUnit().ToString(), SpectatorCamera.GetFocusScore());
     }
 }
 

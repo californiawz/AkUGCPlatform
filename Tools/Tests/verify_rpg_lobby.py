@@ -390,6 +390,10 @@ def verify(args):
             check("focus_mode_names_a_unit",
                   bool(focus_modes) and focus_modes[-1][1] not in ("", "None"),
                   f"unit={focus_modes[-1][1]}" if focus_modes else "no focus mode")
+            scored = re.findall(r"mode=\S+ unit=(\S+) score=([-\d.]+)", guest_text)
+            check("focus_unit_carries_a_threat_score",
+                  any(unit not in ("", "None") and float(score) > 0.0 for unit, score in scored),
+                  f"scored={scored[:3]}")
             check("spectator_camera_moved_off_the_origin",
                   camera is not None and (abs(float(camera.group(1))) + abs(float(camera.group(2)))) > 0.0,
                   f"camera=({camera.group(1)},{camera.group(2)})" if camera else "")

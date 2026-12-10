@@ -93,6 +93,16 @@ public:
     FName GetFocusUnit() const { return FocusUnit; }
     /** Why that unit: the score it won with, 0 when no unit is followed. */
     double GetFocusScore() const { return FocusScore; }
+    /**
+     * Where distance falloff is measured from - normally the camera target the spectators are already looking at.
+     * Further units score lower, so a fight in front of the viewer wins over an equally strong one across the map.
+     */
+    void SetFocusAnchor(const FVector& InAnchor) { Anchor = InAnchor; }
+    const FVector& GetFocusAnchor() const { return Anchor; }
+    /** Health x threat weight x distance falloff; exposed so a panel can explain the choice. */
+    double ScoreFor(const FAkUGCRpgUnitState& Unit, const FAkUGCRpgDocument& Document) const;
+    /** Radius at which the distance falloff halves. */
+    static constexpr double FalloffRadius = 2000.0;
     /** One line for the HUD and the probe: mode, unit and score, or the centroid reading. */
     FString Describe() const;
     EAkUGCRpgSpectatorFollow GetFollow() const { return Follow; }
@@ -123,4 +133,5 @@ private:
     EAkUGCRpgSpectatorMode Mode = EAkUGCRpgSpectatorMode::Centroid;
     FName FocusUnit;
     double FocusScore = 0.0;
+    FVector Anchor = FVector::ZeroVector;
 };

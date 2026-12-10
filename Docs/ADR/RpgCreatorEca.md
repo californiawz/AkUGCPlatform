@@ -809,3 +809,17 @@
 - 验证（真实数字）：Build.bat `Result: Succeeded`；定向 `RunTests AkUGC.Core.Rpg.Spectator` **4/4**（新增 `SpectatorFocus`：质心在三点之间、切模式重启混合、聚焦选到血量最高的 `hero_b` 且目标就是它站立处、目标死亡后顺位到 `hero_a`、全灭时无目标且文案说"无可观察"、再次切回质心）；全量 `Automation RunTests AkUGC` **284** 项全部通过、0 失败（上一轮 283 + 本轮 1，`Saved/Logs/RpgFull31.log`）；`python Tools/Tests/verify_rpg_lobby.py --spectate` **44/44 通过、45.8 秒**（`Saved/Acceptance/RpgLobby/20261210_120847/lobby_result.json`），证据里同时出现质心与聚焦两种 `mode=`，聚焦行 `unit=hero`；健康链路 31/31；`Tools/Tests/verify_rpg_boundary.py` 通过。
 - 已知限制："强度"只等于当前血量——不等于威胁度（一个满血小兵会赢过一个半血 boss），要更准需要文档提供权重；聚焦不跟单位朝向，也不做"框选下一个单位"；模式与跟随都只存在本地 PC 内存里，不进快照（观战是本地视角，不进同步是对的，但回放时无法复现当时看的镜头）；`M/T` 在非观战状态也绑着（无害空操作）。
 - 仍未实现（对照 War3 编辑器）：按威胁度/玩家指定选焦；电影化运镜（推拉、环绕）；状态快照式长局重连；重连后补播中断画面；账号级身份与票据过期；不可靠通道 + 序号/确认的完整传输层；服务器权威校验与防作弊；回放播放器 UI；跨设备/跨网络的多端验收。
+
+## 第五十三轮：观战选焦改成可配置的威胁度（血量 × 权重 × 距离衰减）
+
+- 目标：上一轮的"强度"只等于当前血量——一个满血小兵会赢过半血 boss。本轮让**文档**参与决定"什么值得看"：单位可以声明 `threatWeight`，观战选焦分 = `当前血量 × 权重 × 距离衰减`。
+- 文档层（`FAkUGCRpgUnitDefinition`）：新增 `double ThreatWeight = 1.0`，JSON 键 `threatWeight`（**可选**，缺省 1.0，只有非 1.0 才写出去，保持既有文档字节不变）；校验区间 `[0, 100]`，非有限或越界直接判文档非法。文档注释写明**模拟永不读它**——它是表现权重，让"boss 比小兵重要"这件事不需要改一条规则。
+- Core（`FAkUGCRpgSpectatorCamera`）：
+  - `ScoreFor(Unit, Document)`：`max(0, 当前血量) × max(0, 威胁权重) × falloff`，其中 `falloff = 1 / (1 + 距离 / FalloffRadius)`（`FalloffRadius = 2000`）。线性衰减是刻意的：单调、好解释、没有边缘断崖。
+  - `SetFocusAnchor(Vector)`：距离从这里量；UE 侧传当前相机焦点，于是"眼前的战斗"自然赢过"地图另一头的同强度战斗"。
+  - 权重 0（或负）表示"永远不值得看"，分数为 0、永不被选中——文档把布景单位排除出镜头的干净办法。
+  - 平局仍按单位 id 破，保证两个观战者选到同一个单位。
+- UE：PC 每帧 `SetFocusAnchor(GetOverviewFocus())`；`SPECTATE` 探针行新增 `score=…`，验收可以同时看到"选了谁"和"为什么"。
+- 验证（真实数字）：Build.bat `Result: Succeeded`；定向 `RunTests AkUGC.Core.Rpg.Spectator` **5/5**（新增 `SpectatorThreat`：远处的 boss 输给眼前的 grunt、把锚点移到 boss 旁边则权重获胜且分数 > 400、权重 0 的巨额血量单位分数为 0 且永不被选、权重经文档往返保真、未声明权重的文档保持默认 1.0、负权重计 0；`SpectatorFocus` 里原来断言"分数 = 血量"改为断言"分数 = 血量 × falloff"）；全量 `Automation RunTests AkUGC` **285** 项全部通过、0 失败（上一轮 284 + 本轮 1，`Saved/Logs/RpgFull32.log`）；`python Tools/Tests/verify_rpg_lobby.py --spectate` **45/45 通过、38.0 秒**（`Saved/Acceptance/RpgLobby/20261210_121721/lobby_result.json`），证据 `mode=聚焦单位 unit=hero score=243.9`；健康链路 31/31；`Tools/Tests/verify_rpg_boundary.py` 通过。
+- 已知限制：权重是静态的（文档作者手写），不随战局变化（不会"这个 boss 正在放大招所以更值得看"）；距离衰减半径是常数 2000，与地图尺度无关（大战场里全都会衰减到 0.3h 上下）；选焦只看血量不看护甲/伤害/威胁半径；观战选焦是纯本地计算，不进快照也不入回放，复现需要同一份文档与同一批单位位置。
+- 仍未实现（对照 War3 编辑器）：按事件（放大招、濒死、击杀）动态提权；电影化运镜（推拉、环绕）；状态快照式长局重连；重连后补播中断画面；账号级身份与票据过期；不可靠通道 + 序号/确认的完整传输层；服务器权威校验与防作弊；回放播放器 UI；跨设备/跨网络的多端验收。

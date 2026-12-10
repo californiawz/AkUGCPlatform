@@ -570,7 +570,7 @@ namespace AkUGCRpgDocumentPrivate
             {
                 return Fields(U, { TEXT("id"), TEXT("displayName"), TEXT("maxHealth"), TEXT("attackDamage"), TEXT("attackRange"), TEXT("faction") }, E,
                         { TEXT("moveSpeed"), TEXT("attackCooldown"), TEXT("acquireRange"), TEXT("maxMana"), TEXT("manaRegen"), TEXT("abilities"),
-                          TEXT("inventorySlots"), TEXT("drops") })
+                          TEXT("inventorySlots"), TEXT("drops"), TEXT("threatWeight") })
                     && Name(U, TEXT("id"), V.Id, E)
                     && String(U, TEXT("displayName"), V.DisplayName, AkUGCRpgLimits::MaxDisplayNameLength, E)
                     && Number(U, TEXT("maxHealth"), V.MaxHealth, E)
@@ -582,6 +582,7 @@ namespace AkUGCRpgDocumentPrivate
                     && OptionalNumber(U, TEXT("acquireRange"), 0.0, V.AcquireRange, E)
                     && OptionalNumber(U, TEXT("maxMana"), 0.0, V.MaxMana, E)
                     && OptionalNumber(U, TEXT("manaRegen"), 0.0, V.ManaRegen, E)
+                    && OptionalNumber(U, TEXT("threatWeight"), 1.0, V.ThreatWeight, E)
                     && OptionalNames(U, TEXT("abilities"), V.Abilities, AkUGCRpgLimits::MaxAbilitiesPerUnit, E)
                     && (!Has(U, TEXT("inventorySlots")) || (Integer(U, TEXT("inventorySlots"), V.InventorySlots, E)
                         && (V.InventorySlots != 0 || Fail(E, TEXT("inventorySlots must be omitted when it equals its default.")))))
@@ -939,6 +940,7 @@ namespace AkUGCRpgDocumentPrivate
             if (V.AcquireRange != 0.0) { I->SetNumberField(TEXT("acquireRange"), V.AcquireRange); }
             if (V.MaxMana != 0.0) { I->SetNumberField(TEXT("maxMana"), V.MaxMana); }
             if (V.ManaRegen != 0.0) { I->SetNumberField(TEXT("manaRegen"), V.ManaRegen); }
+            if (V.ThreatWeight != 1.0) { I->SetNumberField(TEXT("threatWeight"), V.ThreatWeight); }
             if (!V.Abilities.IsEmpty())
             {
                 TArray<FValue> Names;
@@ -1262,6 +1264,7 @@ bool FAkUGCRpgDocumentCodec::Validate(const FAkUGCRpgDocument& D, FString* Error
             || !FMath::IsFinite(U.MoveSpeed) || U.MoveSpeed < 0.0 || U.MoveSpeed > AkUGCRpgLimits::MaxMoveSpeed
             || !FMath::IsFinite(U.AttackCooldown) || U.AttackCooldown < 0.1 || U.AttackCooldown > 60.0
             || !FMath::IsFinite(U.AcquireRange) || U.AcquireRange < 0.0 || U.AcquireRange > AkUGCRpgLimits::MaxAcquireRange
+            || !FMath::IsFinite(U.ThreatWeight) || U.ThreatWeight < 0.0 || U.ThreatWeight > 100.0
             || static_cast<uint8>(U.Faction) >= UE_ARRAY_COUNT(Factions)) { return Fail(Error, TEXT("Invalid RPG unit definition.")); }
     }
     for (const auto& I : D.Items)
