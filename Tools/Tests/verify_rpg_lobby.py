@@ -366,6 +366,16 @@ def verify(args):
                   f"last_frame={frames[-1] if frames else None}")
             check("spectator_does_not_hold_the_match", "REJOINED frame=" not in guest_text,
                   "a spectator must not report a rejoin")
+            panel = re.search(r"role=guest panel frame=(\d+) friendly=(\d+)/(\d+) hostile=(\d+)/(\d+) "
+                              r"neutral=(\d+)/(\d+) text=(.*)", guest_text)
+            check("spectator_panel_reports_the_frame", panel is not None and int(panel.group(1)) > 0,
+                  panel.group(0)[:120] if panel else "no panel line")
+            check("spectator_panel_counts_both_sides",
+                  panel is not None and int(panel.group(3)) >= 1 and "友方" in panel.group(8),
+                  f"text={panel.group(8)[:80]}" if panel else "")
+            check("spectator_panel_has_a_summary_line",
+                  panel is not None and "帧" in panel.group(8) and "敌方" in panel.group(8),
+                  f"text={panel.group(8)[:80]}" if panel else "")
         if args.rejoin:
             host_only = read(output / "host.log")
             rejoin_frame = re.search(r"\[AkUGCRpgNet\] REJOINED frame=(\d+) replayed=(\d+) of (\d+)", guest_text)

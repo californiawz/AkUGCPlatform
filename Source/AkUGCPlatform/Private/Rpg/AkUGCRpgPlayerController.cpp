@@ -34,6 +34,8 @@ void AAkUGCRpgPlayerController::SetupInputComponent()
     InputComponent->BindKey(EKeys::F8, IE_Pressed, this, &AAkUGCRpgPlayerController::ToggleLobbyPanel);
     // R is the reconnect key: the HUD says "press R", so R has to be bound to the same path the probe uses.
     InputComponent->BindKey(EKeys::R, IE_Pressed, this, &AAkUGCRpgPlayerController::RequestRejoin);
+    // T cycles which side a spectator is following; the panel is the only place it matters.
+    InputComponent->BindKey(EKeys::T, IE_Pressed, this, &AAkUGCRpgPlayerController::CycleSpectatorFollow);
 }
 
 UAkUGCRpgNetSubsystem* AAkUGCRpgPlayerController::Room() const
@@ -302,6 +304,14 @@ void AAkUGCRpgPlayerController::ClientRpgRejoinFailed_Implementation(const FStri
     if (auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr)
     {
         Net->GuestRejoinFailed(Reason);
+    }
+}
+
+void AAkUGCRpgPlayerController::CycleSpectatorFollow()
+{
+    if (AAkUGCRpgHUD* Hud = Cast<AAkUGCRpgHUD>(GetHUD()))
+    {
+        Hud->CycleSpectatorFollow();
     }
 }
 

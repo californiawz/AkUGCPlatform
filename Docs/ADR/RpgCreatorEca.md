@@ -763,3 +763,20 @@
 - 这轮真正学到的：**"不稳定"往往不是被测逻辑的问题，而是测试的触发条件挂在了另一个会抖动的状态上**。把降级从"重试穷尽"改成"跑满 N 帧"，一行参数就把它变成确定性事件；而 `--spectate` 之前根本没用上探针开关，是脚本编辑锚点错了——两者叠加看起来像"实现不稳定"。
 - 已知限制：`--spectate` 是**探针驱动的**，玩家侧仍然没有"转为观战"的按钮；降级后的帧流依赖 `ClientRpgFrame` 是 Reliable RPC，长期广播没有压力测试；观战没有视角/队伍筛选；降级状态不落盘。
 - 仍未实现（对照 War3 编辑器）：观战视角与队伍筛选面板；状态快照式长局重连；重连后补播中断画面；账号级身份与票据过期；不可靠通道 + 序号/确认的完整传输层；服务器权威校验与防作弊；回放播放器 UI；跨设备/跨网络的多端验收。
+
+## 第五十轮：观战信息面板（帧号 / 双方单位数 / 局面摘要 / 跟随队伍）
+
+- 目标：上一轮的观战只有一句"观战中"。本轮给它一块真正有信息的面板：当前帧号、三个阵营的存活/总数、跟随哪一方（含那一方的最低血量），并且**跟随可以切换**。到第 50 轮，这条 UGC 网络链路终于有了"看比赛"这件小事。
+- Core（`AkUGCCore/Public/Rpg/AkUGCRpgSpectator.h`）：
+  - `FAkUGCRpgSpectatorSummary`：`Frame`、三阵营 `Alive/Total`、`Focus*`（跟随方的存活/总数/最低血量）、`Follow`。
+  - `FAkUGCRpgSpectatorPanel::Build(Snapshot, Document, Frame, Follow)`：纯函数统计。**为什么需要 Document**：单位的阵营写在定义里，运行态只有 `UnitId`；没有定义的单位按中立计（它确实在世界里），而不是丢弃。
+  - `NextFollow`（全部 → 友方 → 敌方 → 中立 → 全部）、`FollowName`、`Describe`（`第 120 帧 · 友方 1/1 · 敌方 1/2 · 中立 1/1 · 跟随：敌方 1/2（最低血量 50%）`）。同一段文本给 HUD 和探针共用，数字不可能两处不一致。
+  - 空阵营的"最低血量"取 100%（没有可失去的东西），避免除零；未开局显示"未开始"。
+- UE：
+  - `AAkUGCRpgHUD::DrawSpectatorPanel()`：左上蓝色条，只在 `Net->GetLink().IsSpectating()` 时画；文本由 Core 的 `Describe` 生成，末尾提示 `[T] 跟随`。
+  - `T` 键 → `CycleSpectatorFollow()`（HUD 上的公开方法，PC 转发）；`Net->GetCommittedFrame()` 提供帧号（host 取 relay，guest 取 client），面板不自己发明。
+  - 探针在降级后打印一行 `role=guest panel frame=… friendly=a/b hostile=c/d neutral=e/f text=…`，与 HUD 用同一个 `Build` + `Describe`。
+- 验收（`--spectate`）新增三条断言：`spectator_panel_reports_the_frame`（帧号 > 0）、`spectator_panel_counts_both_sides`（友方计数与文案）、`spectator_panel_has_a_summary_line`（文案含"帧"与"敌方"）。真跑证据：`panel frame=5 friendly=1/1 hostile=3/3 neutral=1/1 text=第 5 帧 · 友方 1/1 · 敌方 3/3 · 中立 1/1`。
+- 验证（真实数字）：Build.bat `Result: Succeeded`；定向 `RunTests AkUGC.Core.Rpg.SpectatorPanel` **1/1**（帧号透传、三阵营存活/总数、跟随只改焦点不改总数、最低血量 50%、空阵营 100%、无定义单位按中立、`NextFollow` 四态循环、`Describe` 文案含帧/友方/敌方/跟随、未开局显示"未开始"）；全量 `Automation RunTests AkUGC` **282** 项全部通过、0 失败（上一轮 281 + 本轮 1，`Saved/Logs/RpgFull29.log`）；`python Tools/Tests/verify_rpg_lobby.py --spectate` **38/38 通过、48.3 秒**（`Saved/Acceptance/RpgLobby/20261210_111300/lobby_result.json`）；健康链路 31/31；`Tools/Tests/verify_rpg_boundary.py` 通过。
+- 已知限制：面板是 Canvas 文本条，不是可交互面板（没有折叠、没有滚动、没有单位列表）；"跟随"只是**统计口径**，不会切换相机去跟着那一方（相机仍由玩家自己的视角控制）；没有经济/资源/技能冷却等更细的局面摘要；`T` 键在非观战状态也绑着（只是没有面板可画，属于无害空操作）；观战数据依赖 `Relay/Client` 的帧计数，host 与 guest 的帧号天然差一个 RTT，面板不对此做对齐说明。
+- 仍未实现（对照 War3 编辑器）：观战相机与队伍筛选的真正镜头跟随；状态快照式长局重连；重连后补播中断画面；账号级身份与票据过期；不可靠通道 + 序号/确认的完整传输层；服务器权威校验与防作弊；回放播放器 UI；跨设备/跨网络的多端验收。

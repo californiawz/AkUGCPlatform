@@ -53,6 +53,7 @@ void AAkUGCRpgHUD::DrawHUD()
     const FAkUGCRpgDocument& Doc = Rpg->GetDocument();
     // The connection hint is drawn first so no panel can cover it: a frozen picture needs an explanation on top.
     DrawLinkHint();
+    DrawSpectatorPanel();
     UFont* Font = GEngine ? GEngine->GetSmallFont() : nullptr;
     const float W = Canvas->ClipX, H = Canvas->ClipY;
     const float LineHeight = 20.0f;
@@ -438,6 +439,29 @@ void AAkUGCRpgHUD::DrawLinkHint()
         : (bSpectating ? FLinearColor(0.72f, 0.86f, 1.0f) : FLinearColor(1.0f, 0.86f, 0.45f));
     DrawRect(Back, X, Y, BoxWidth, TextHeight + 16.0f);
     DrawText(Line, Tint, X + 18.0f, Y + 8.0f, Font, 1.15f);
+}
+
+void AAkUGCRpgHUD::CycleSpectatorFollow()
+{
+    SpectatorFollow = FAkUGCRpgSpectatorPanel::NextFollow(SpectatorFollow);
+}
+
+void AAkUGCRpgHUD::DrawSpectatorPanel()
+{
+    using namespace AkUGCRpgHUDPrivate;
+    if (!Canvas || !GEngine) { return; }
+    const auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr;
+    const auto* Rpg = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgWorldSubsystem>() : nullptr;
+    if (!Net || !Rpg || !Net->GetLink().IsSpectating()) { return; }
+    const FAkUGCRpgSpectatorSummary Summary = FAkUGCRpgSpectatorPanel::Build(Rpg->GetSnapshot(),
+        Rpg->GetDocument(), Net->GetCommittedFrame(), SpectatorFollow);
+    UFont* Font = GEngine->GetSmallFont();
+    const FString Line = FAkUGCRpgSpectatorPanel::Describe(Summary) + TEXT("　[T] 跟随");
+    float Width = 0.0f, Height = 0.0f;
+    GetTextSize(Line, Width, Height, Font, 1.05f);
+    const FLinearColor Back(0.05f, 0.10f, 0.18f, 0.85f);
+    DrawRect(Back, 20.0f, 20.0f, Width + 24.0f, Height + 14.0f);
+    DrawText(Line, FLinearColor(0.78f, 0.88f, 1.0f), 32.0f, 26.0f, Font, 1.05f);
 }
 
 void AAkUGCRpgHUD::DrawDebugOverlay(const FAkUGCRpgSnapshot& Snapshot, const FAkUGCRpgDocument& Document)

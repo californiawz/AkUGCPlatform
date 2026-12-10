@@ -2,6 +2,7 @@
 #include "Rpg/AkUGCRpgPlayerController.h"
 #include "Rpg/AkUGCRpgDocument.h"
 #include "Rpg/AkUGCRpgLobbyView.h"
+#include "Rpg/AkUGCRpgSpectator.h"
 #include "Rpg/AkUGCRpgRuntime.h"
 #include "Rpg/AkUGCRpgPackage.h"
 #include "Rpg/AkUGCRpgWorldSubsystem.h"
@@ -2195,6 +2196,20 @@ void UAkUGCRpgNetSubsystem::LobbyProbeTick(float DeltaTime)
         PC->ServerRpgSpectate();
         UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=guest spectating after %d failed rejoin attempt(s)"),
             ProbeRejoinAttempts);
+    }
+    // Spectator panel read-out: the same numbers the HUD draws, logged so the acceptance run can assert them.
+    if (Link.IsSpectating() && !bLobbyProbePanelLogged)
+    {
+        if (auto* RpgSubsystem = Rpg())
+        {
+            bLobbyProbePanelLogged = true;
+            const FAkUGCRpgSpectatorSummary Summary = FAkUGCRpgSpectatorPanel::Build(RpgSubsystem->GetSnapshot(),
+                RpgSubsystem->GetDocument(), GetCommittedFrame(), EAkUGCRpgSpectatorFollow::All);
+            UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=guest panel frame=%d friendly=%d/%d hostile=%d/%d "
+                "neutral=%d/%d text=%s"), Summary.Frame, Summary.FriendlyAlive, Summary.FriendlyTotal,
+                Summary.HostileAlive, Summary.HostileTotal, Summary.NeutralAlive, Summary.NeutralTotal,
+                *FAkUGCRpgSpectatorPanel::Describe(Summary));
+        }
     }
     // The player-facing link verdict, logged on every change so an acceptance run can see Waiting and Kicked.
     if (Role == EAkUGCRpgRoomRole::Guest || Link.GetPhase() != EAkUGCRpgLinkPhase::Idle)

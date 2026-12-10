@@ -154,6 +154,8 @@ public:
     bool HostSpectate(AAkUGCRpgPlayerController* PC, FString& OutMessage);
     int32 GetSpectatorCount() const { return Relay.GetSpectatorCount(); }
     int32 GetRejoinChunkIndex() const { return RejoinChunkIndex; }
+    /** The frame the host last committed on this machine (guest: applied, host: released); INDEX_NONE before frame 0. */
+    int32 GetCommittedFrame() const { return Role == EAkUGCRpgRoomRole::Host ? Relay.GetSession().GetFrame() : Client.GetFrame(); }
     int32 GetRejoinChunkCount() const { return RejoinSender.GetChunks(); }
     /** How many chunks are allowed in flight at once (sliding window). */
     int32 GetRejoinWindowSize() const { return RejoinSender.GetWindow(); }
@@ -242,6 +244,7 @@ private:
     bool bLobbyProbeInterpLogged = false;
     bool bLobbyProbeRejoinSent = false;
     bool bLobbyProbeBadTicketSent = false;
+    bool bLobbyProbePanelLogged = false;
     /** Last interpolation state the probe reported, so only real transitions are logged. */
     int32 LastProbeInterpState = -1;
     FAkUGCRpgNetFaultInjector FaultInjector;

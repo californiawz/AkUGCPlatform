@@ -55,6 +55,8 @@ public:
     void RpgRejoin(const FString& Args);
     /** The one path both the R key and the probe take, so the acceptance run exercises the player's entry. */
     void RequestRejoin();
+    /** T: cycle the side a spectator follows. */
+    void CycleSpectatorFollow();
     /** Opens or closes the room panel. Clicks inside it come back through SubmitLobbyOp. */
     void ShowLobbyPanel(bool bShow);
     bool IsLobbyPanelVisible() const { return LobbyWidget.IsValid(); }

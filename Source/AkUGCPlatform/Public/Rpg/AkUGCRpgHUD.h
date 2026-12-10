@@ -1,5 +1,6 @@
 #pragma once
 #include "CoreMinimal.h"
+#include "Rpg/AkUGCRpgSpectator.h"
 #include "GameFramework/HUD.h"
 #include "AkUGCRpgHUD.generated.h"
 
@@ -32,12 +33,19 @@ public:
     /** F10 toggles the trigger debugger overlay; tracing itself is switched by the RpgDebug exec command. */
     void ToggleDebugView() { bShowDebugView = !bShowDebugView; }
     bool IsDebugViewVisible() const { return bShowDebugView; }
+    /** T: cycles which side a spectator follows (All -> Friendly -> Hostile -> Neutral). */
+    void CycleSpectatorFollow();
+    EAkUGCRpgSpectatorFollow GetSpectatorFollow() const { return SpectatorFollow; }
 
 private:
     /** Left-side trigger debugger overlay: newest traced actions plus the values the next action will see. */
     void DrawDebugOverlay(const FAkUGCRpgSnapshot& Snapshot, const FAkUGCRpgDocument& Document);
     /** "等待主机 / 已断开" banner; reads the net subsystem's link state and nothing else. */
     void DrawLinkHint();
+    /** Spectator read-out: frame, per-side counts, and the followed side. */
+    void DrawSpectatorPanel();
+    /** Which side the spectator is watching; cycled with T. */
+    EAkUGCRpgSpectatorFollow SpectatorFollow = EAkUGCRpgSpectatorFollow::All;
     /** Authored HUD layout: anchored text/bar/panel elements from the document, drawn below the modal dialog. */
     void DrawAuthoredUi(const FAkUGCRpgSnapshot& Snapshot, const FAkUGCRpgDocument& Document);
     TArray<FAkUGCRpgDialogHit> DialogHits;
