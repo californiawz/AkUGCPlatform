@@ -998,3 +998,30 @@
 - 下一步（具体、可执行）：在第一次不匹配的帧上，用现成的 `FAkUGCRpgStateHasher::Describe(Runtime)` 把两边的规范化状态文本打出来做 diff——它会直接指出是哪一个单位/哪一个字段不同，从而区分数值分叉（命令不等价）与时间分叉（推进次数不同）。先查"广播帧是否应该用降级后的命令列表"这一条。
 - 已知限制：观战者仍然不上报哈希（维持第六十三轮的边界）；重放期间丢弃实时帧意味着重放窗口内的实时画面会跳过（追平后恢复正常）；`FramesDroppedDuringReplay` 只累计。
 - 仍未实现（对照 War3 编辑器）：重放/实时哈希等价（本轮只缩小到"头号嫌疑：广播帧用的是降级前命令"）；状态快照式重同步；按技能强度分级提权；事件进回放；电影化运镜；状态快照式长局重连；重连后补播中断画面；账号级身份与票据过期；不可靠通道 + 序号/确认的完整传输层；服务器权威校验与防作弊；回放播放器 UI；跨设备/跨网络的多端验收。
+
+## 第六十五轮：广播降级后的命令列表 + 命令线上精度归一（观战者恢复哈希上报）
+
+**目标**：修掉上一轮锁定的头号嫌疑（广播帧携带未降级的命令列表），并让观战者的重放/实时哈希与主机等价，从而取消"观战者不上报哈希"的临时边界。
+
+**做了什么**
+
+1. `FAkUGCRpgLockstepSession::Advance` 新增可选出参 `OutApplied`：返回真正跑过的命令列表（非法命令已降级为 NoOp，`Apply` 阶段被拒的也在记录里降级），`FAkUGCRpgRoomRelay::Tick` 改为**先推进、再按 `OutApplied` 序列化广播**，不再广播提交时的原始列表。新增 Core 用例 `AkUGC.Core.Rpg.BroadcastMatchesApplied` 断言"广播内容==应用内容"，并验证降级后的命令经编解码往返不变。
+2. **头号嫌疑修完后 desync 依旧**（仍在 frame 82）。于是给状态哈希补上此前没纳入的隐藏状态（`-RpgDumpFrame=N` 诊断开关会打印规范化文本）：单位的 `OrderLocation`/`LeashAnchor`/`AttackCooldownRemaining`/`DeathTime`/技能冷却/增益剩余/路径与规划标记，以及 `Random` 随机流种子。
+3. 用新哈希逐帧 diff 两边日志，frame 81 完全相同、frame 82 只有 `hero` 的 Y 差 0.01（一个量化步）。定位到**真正的分叉源：命令的目的地点在本地是全精度应用，而对端从线上解出来的是 `int/100`（两位小数）**——同一条 `order-move` 在主机得到 (623.4412, -69.5312) 的转向目标，在客机得到 (623.44, -69.53)，误差被哈希的量化掩盖了约 80 帧，直到某帧跨过舍入边界才暴露。修法：`FAkUGCRpgNetCommandCodec::Canonicalize` 在 `SubmitCommand` 把命令吸附到线上精度，作者机与对端从此应用同一组数字。
+4. 取消观战者的哈希抑制：`GuestTick` 恢复无条件 `ServerRpgHash` 上报，状态行文案从"hashes withheld"改为"hashes reported"，字段改名为 `SpectatorHashesReported`。
+5. 新增 `-RpgDumpFrame/-RpgDumpUntil` 诊断（每帧打印规范化状态与已应用命令），作为以后定位 desync 的固定手段。
+
+**验证（真实数字）**
+
+- 编译：`Result: Succeeded`。
+- 定向：`AkUGC.Core.Rpg` **125/125**（上一轮 123，本轮 +2：`BroadcastMatchesApplied`、`CommandPrecision`）。
+- 全量回归：`AkUGC` **291/291**，0 失败（上一轮 289）。
+- 职责门禁：`verify_rpg_boundary.py` 通过（generic runtime 不含示例任务标识）。
+- 双进程房间验收：`verify_rpg_lobby.py` **32/32**，rc=0；`--spectate` **49/49**，rc=0，`host.log` 中 `desync` 计数 **0**，观战端 `SPECTATE … events=3 netframe=303`，且连续上报哈希（末条 `spectating at frame 309 (0 buffered, 304 hashes reported)`）。
+
+**边界与仍未做的**
+
+- 观战者恢复上报的前提是"重放/实时等价"，本轮靠命令精度归一达成；若将来引入任何只在本地生效的输入（表现层回溯、随机美术扰动），必须同样先归一化再应用。
+- 状态快照式重同步（不重放、直接收状态）仍未做；`DebugTrace` 之类调试态仍不入哈希（有意）。
+- 观战端事件断言仍为信息性（本轮 `events=3`，未提升为强断言，避免把已绿的验收改成看运气）。
+- 隐状态入哈希会改变所有历史哈希值：跨版本混连本就被地图哈希拒绝，故无兼容问题，但外部若缓存过哈希需重算。

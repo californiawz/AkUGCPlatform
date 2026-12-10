@@ -532,20 +532,16 @@ void UAkUGCRpgNetSubsystem::GuestTick(float DeltaTime)
     }
     if (AAkUGCRpgPlayerController* PC = LocalController())
     {
+        // A spectator reports its hash like any other peer: the frame it runs is a replay of the host's own command
+        // list, so a divergence is a real bug and hiding it would only postpone it. (Round 65 made the room broadcast
+        // the *applied* command list, which is what made this equivalence hold.)
         if (Link.IsSpectating())
         {
-            // A spectator's world is a reconstruction (a replay from frame 0), not a peer that took every decision
-            // itself: reporting its hash would flag a desync for a divergence nobody can act on, and it would close
-            // the room for the players who are still playing correctly. The replay/live hash equivalence is still an
-            // open problem (see the ADR) - until it is solved this boundary is the honest one.
-            ++SuppressedSpectatorHashes;
+            SpectatorHashesReported += Reports.Num();
         }
-        else
+        for (const FAkUGCRpgRoomApplyReport& Report : Reports)
         {
-            for (const FAkUGCRpgRoomApplyReport& Report : Reports)
-            {
-                PC->ServerRpgHash(Report.Frame, Report.Hash);
-            }
+            PC->ServerRpgHash(Report.Frame, Report.Hash);
         }
     }
     // A spectator still sends its (idle) commands: the relay ignores them, but staying in the slot keeps this
@@ -553,8 +549,8 @@ void UAkUGCRpgNetSubsystem::GuestTick(float DeltaTime)
     GuestPumpFrames();
     if (Link.IsSpectating())
     {
-        NoteStatus(FString::Printf(TEXT("spectating at frame %d (%d buffered, %d hashes withheld)"), Client.GetFrame(),
-            Client.GetBufferedFrames(), SuppressedSpectatorHashes));
+        NoteStatus(FString::Printf(TEXT("spectating at frame %d (%d buffered, %d hashes reported)"), Client.GetFrame(),
+            Client.GetBufferedFrames(), SpectatorHashesReported));
     }
     else
     {

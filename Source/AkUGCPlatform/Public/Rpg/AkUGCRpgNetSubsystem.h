@@ -272,7 +272,8 @@ private:
      */
     bool bApplyingReplay = false;
     /** Guest: hashes not reported because this machine is watching rather than playing. */
-    int32 SuppressedSpectatorHashes = 0;
+    /** Spectator frames that did report a hash. Kept apart only so the status line can call them out. */
+    int32 SpectatorHashesReported = 0;
     /** Guest: live frames dropped because a replay was in progress. */
     int32 FramesDroppedDuringReplay = 0;
     /** Guest: true while a rejoin is being used to repair a spectator's view rather than to re-enter the match. */

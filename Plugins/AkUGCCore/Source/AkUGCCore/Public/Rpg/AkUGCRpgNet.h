@@ -85,6 +85,16 @@ struct AKUGCCORE_API FAkUGCRpgNetCommandCodec
 
     /** Rejects anything the session would have to guess about: unknown type, missing ids, non-finite location. */
     static bool Validate(const FAkUGCRpgNetCommand& Command, FString* Error = nullptr);
+    /**
+     * Snaps the command to the precision the wire format carries (1/100 units), in place.
+     *
+     * The codec is canonical, so a destination that travels gets rounded to two decimals. Applying the unrounded value
+     * on the machine that authored the order and the rounded value everywhere else meant the same command produced two
+     * slightly different steering goals - the divergence stayed under the hash's quantisation for ~80 frames and then
+     * surfaced as a one-step position difference. The session canonicalises every command on submit so the local apply
+     * is byte-identical to the peers'.
+     */
+    static void Canonicalize(FAkUGCRpgNetCommand& Command);
     static bool Serialize(const FAkUGCRpgNetCommand& Command, FString& OutJson, FString* Error = nullptr);
     static bool Deserialize(const FString& Json, FAkUGCRpgNetCommand& OutCommand, FString* Error = nullptr);
 };
@@ -155,7 +165,11 @@ public:
      * Runs one frame: applies every slot's command in configured slot order, advances the simulation by exactly
      * one frame length, then recomputes the checksum. Returns false (and changes nothing) while a slot is missing.
      */
-    bool Advance(FAkUGCRpgRuntime& Runtime, FString* Error = nullptr);
+    /**
+     * Runs the current frame. `OutApplied` (optional) receives the commands that actually ran - invalid ones already
+     * demoted to NoOp - so a caller can broadcast exactly what was applied instead of the pre-demotion list.
+     */
+    bool Advance(FAkUGCRpgRuntime& Runtime, FString* Error = nullptr, TArray<FAkUGCRpgNetCommand>* OutApplied = nullptr);
 
     /**
      * Compares a peer's checksum for a frame with ours. The first mismatch latches a desync report and every later
@@ -168,6 +182,9 @@ public:
 
 private:
     int32 SlotOf(FName Player) const;
+    /** `-RpgDumpFrame=N` diagnostic: prints the canonical state after frame N on every peer. */
+    static void DumpFrameForDiagnosis(int32 CompletedFrame, const TArray<FAkUGCRpgNetCommand>& Applied,
+        const FAkUGCRpgRuntime& Runtime);
     /** Pre-flight for one command: ownership, live units and reference shape, without touching state. */
     /**
      * True when the order can run. `bOwnershipViolation` (optional) distinguishes "somebody tried to drive another

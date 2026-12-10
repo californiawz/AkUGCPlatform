@@ -26,6 +26,12 @@ namespace
         return FString::Printf(TEXT("%d"), FMath::RoundToInt(Value * 100.0));
     }
 
+    /** The value the wire text decodes to, so a local apply and a remote apply use the same number. */
+    double SnapToWire(double Value)
+    {
+        return FMath::RoundToInt(Value * 100.0) / 100.0;
+    }
+
     FString JoinNames(const TArray<FName>& Names)
     {
         TArray<FString> Parts;
@@ -153,6 +159,12 @@ bool FAkUGCRpgNetCommandCodec::Validate(const FAkUGCRpgNetCommand& Command, FStr
         return true;
     }
     return Fail(TEXT("unknown command type"));
+}
+
+void FAkUGCRpgNetCommandCodec::Canonicalize(FAkUGCRpgNetCommand& Command)
+{
+    Command.Location = FVector(SnapToWire(Command.Location.X), SnapToWire(Command.Location.Y),
+        SnapToWire(Command.Location.Z));
 }
 
 bool FAkUGCRpgNetCommandCodec::Serialize(const FAkUGCRpgNetCommand& Command, FString& OutJson, FString* Error)
@@ -370,6 +382,35 @@ FString FAkUGCRpgStateHasher::Describe(const FAkUGCRpgRuntime& Runtime)
             *Quantize(Unit.Location.X), *Quantize(Unit.Location.Y), *Quantize(Unit.Location.Z),
             static_cast<int32>(Unit.Order), *Unit.OrderTarget.ToString(), Unit.bAutoOrder ? 1 : 0,
             Unit.bAttackMove ? 1 : 0, Unit.Items.Num()));
+
+        // Movement state the unit carries between frames. Leaving it out of the hash hid a divergence until it grew
+        // large enough to move a position by one quantisation step - which is exactly how long it took to be noticed.
+        TArray<FName> CooldownKeys;
+        Unit.AbilityCooldowns.GetKeys(CooldownKeys);
+        CooldownKeys.Sort(FNameLexicalLess());
+        TArray<FString> CooldownParts;
+        for (const FName& CooldownKey : CooldownKeys)
+        {
+            CooldownParts.Add(FString::Printf(TEXT("%s=%s"), *CooldownKey.ToString(),
+                *Quantize(Unit.AbilityCooldowns.FindRef(CooldownKey))));
+        }
+        TArray<FString> BuffParts;
+        for (const FAkUGCRpgBuffState& Buff : Unit.Buffs)
+        {
+            BuffParts.Add(FString::Printf(TEXT("%s:%s"), *Buff.BuffId.ToString(), *Quantize(Buff.Remaining)));
+        }
+        const FString NextWaypoint = Unit.Path.Num() > 0
+            ? FString::Printf(TEXT("%s,%s,%s"), *Quantize(Unit.Path[0].X), *Quantize(Unit.Path[0].Y),
+                *Quantize(Unit.Path[0].Z))
+            : FString(TEXT("none"));
+        Lines.Add(FString::Printf(TEXT("  where=%s,%s,%s leash=%s,%s,%s acd=%s death=%s cd=%s buffs=[%s] path=%d next=%s goal=%s,%s,%s planned=%d"),
+            *Quantize(Unit.OrderLocation.X), *Quantize(Unit.OrderLocation.Y), *Quantize(Unit.OrderLocation.Z),
+            *Quantize(Unit.LeashAnchor.X), *Quantize(Unit.LeashAnchor.Y), *Quantize(Unit.LeashAnchor.Z),
+            *Quantize(Unit.AttackCooldownRemaining), *Quantize(Unit.DeathTime),
+            *FString::Join(CooldownParts, TEXT(";")), *FString::Join(BuffParts, TEXT(";")),
+            Unit.Path.Num(), *NextWaypoint,
+            *Quantize(Unit.PathGoal.X), *Quantize(Unit.PathGoal.Y), *Quantize(Unit.PathGoal.Z),
+            Unit.bPathPlanned ? 1 : 0));
     }
 
     for (const FAkUGCRpgDoodadState& Doodad : Snapshot.Doodads)
@@ -388,6 +429,9 @@ FString FAkUGCRpgStateHasher::Describe(const FAkUGCRpgRuntime& Runtime)
             static_cast<int32>(Quest.State), *FString::Join(Values, TEXT(","))));
     }
 
+    // The random stream is part of the simulation, not an implementation detail: a peer that drew one number fewer
+    // than the other diverges on the next roll, and nothing else in this text would say so.
+    Lines.Add(FString::Printf(TEXT("rng=%d"), Snapshot.Random.GetCurrentSeed()));
     Lines.Add(FString::Printf(TEXT("ground-items=%d"), Snapshot.GroundItems.Num()));
     Lines.Add(TEXT("disabled-triggers=") + JoinNames(Snapshot.DisabledTriggers.Array()));
 
@@ -618,7 +662,11 @@ bool FAkUGCRpgLockstepSession::SubmitCommand(const FAkUGCRpgNetCommand& Command,
     {
         FrameCommands.SetNum(Players.Num());
     }
-    FrameCommands[Slot] = Command;
+    // Stored in wire precision: the author applies the same number the peers will decode, otherwise the two worlds
+    // steer towards targets a hundredth apart and drift until the hash notices.
+    FAkUGCRpgNetCommand Stored = Command;
+    FAkUGCRpgNetCommandCodec::Canonicalize(Stored);
+    FrameCommands[Slot] = Stored;
     return true;
 }
 
@@ -782,7 +830,8 @@ bool FAkUGCRpgLockstepSession::Apply(FAkUGCRpgRuntime& Runtime, const FAkUGCRpgN
     return false;
 }
 
-bool FAkUGCRpgLockstepSession::Advance(FAkUGCRpgRuntime& Runtime, FString* Error)
+bool FAkUGCRpgLockstepSession::Advance(FAkUGCRpgRuntime& Runtime, FString* Error,
+    TArray<FAkUGCRpgNetCommand>* OutApplied)
 {
     if (!IsConfigured())
     {
@@ -843,8 +892,9 @@ bool FAkUGCRpgLockstepSession::Advance(FAkUGCRpgRuntime& Runtime, FString* Error
     }
 
     const int32 FrameToRun = Frame;
-    for (const FAkUGCRpgNetCommand& Command : Runnable)
+    for (int32 Index = 0; Index < Runnable.Num(); ++Index)
     {
+        const FAkUGCRpgNetCommand& Command = Runnable[Index];
         if (Apply(Runtime, Command, Error))
         {
             continue;
@@ -855,6 +905,17 @@ bool FAkUGCRpgLockstepSession::Advance(FAkUGCRpgRuntime& Runtime, FString* Error
         // for every peer because one player sent an order that had just become invalid.
         ++RejectedCommands;
         LastRejectedReason = *Error;
+        // ...and it is demoted in the record too: `OutApplied` is what the room broadcasts, so a command that the
+        // runtime refused must not be replayed on the peers as if it had run.
+        FAkUGCRpgNetCommand NoOp;
+        NoOp.Frame = Command.Frame;
+        NoOp.Player = Command.Player;
+        Runnable[Index] = NoOp;
+    }
+    if (OutApplied)
+    {
+        // The demoted list, not the submitted one: a peer that applied the original would run a different world.
+        *OutApplied = Runnable;
     }
     if (!Runtime.AdvanceTime(GetFrameSeconds(), Error))
     {
@@ -866,7 +927,41 @@ bool FAkUGCRpgLockstepSession::Advance(FAkUGCRpgRuntime& Runtime, FString* Error
     Pending.Remove(FrameToRun);
     Frame = FrameToRun + 1;
     FrameHash = FAkUGCRpgStateHasher::Hash(Runtime);
+    DumpFrameForDiagnosis(FrameToRun, Runnable, Runtime);
     return true;
+}
+
+void FAkUGCRpgLockstepSession::DumpFrameForDiagnosis(int32 CompletedFrame,
+    const TArray<FAkUGCRpgNetCommand>& Applied, const FAkUGCRpgRuntime& Runtime)
+{
+    // `-RpgDumpFrame=N` prints the canonical state after frame N on every peer, so a desync report can be diagnosed
+    // by diffing the two logs instead of guessing which subsystem diverged.
+    static const int32 DumpFrom = []()
+    {
+        int32 Value = INDEX_NONE;
+        FParse::Value(FCommandLine::Get(), TEXT("RpgDumpFrame="), Value);
+        return Value;
+    }();
+    static const int32 DumpTo = []()
+    {
+        int32 Value = INDEX_NONE;
+        FParse::Value(FCommandLine::Get(), TEXT("RpgDumpUntil="), Value);
+        return Value == INDEX_NONE ? TNumericLimits<int32>::Max() : Value;
+    }();
+    if (DumpFrom == INDEX_NONE || CompletedFrame < DumpFrom || CompletedFrame > DumpTo)
+    {
+        return;
+    }
+    TArray<FString> Parts;
+    for (const FAkUGCRpgNetCommand& Command : Applied)
+    {
+        Parts.Add(FString::Printf(TEXT("%s:%s:%s>%s"), *Command.Player.ToString(),
+            *FAkUGCRpgNetCommandCodec::TypeToString(Command.Type), *Command.Actor.ToString(),
+            *Command.Target.ToString()));
+    }
+    UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] DUMP frame=%d hash=%s commands=[%s]"),
+        CompletedFrame, *FAkUGCRpgStateHasher::Hash(Runtime), *FString::Join(Parts, TEXT(" ")));
+    UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] STATE %s"), *FAkUGCRpgStateHasher::Describe(Runtime));
 }
 
 bool FAkUGCRpgLockstepSession::CompareRemoteHash(int32 RemoteFrame, const FString& RemoteHash, FString* Error)

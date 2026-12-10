@@ -591,15 +591,18 @@ bool FAkUGCRpgRoomRelay::Tick(double DeltaSeconds, FAkUGCRpgRuntime& Runtime,
         && Session.CountReadyFrames() > 0)
     {
         const int32 DueFrame = Session.GetFrame();
-        TArray<FAkUGCRpgNetCommand> Commands;
-        if (!Session.GetFrameCommands(DueFrame, Commands, Error))
+        // Run the frame first, then broadcast exactly what ran: a frame that was sent with the pre-demotion command
+        // list would make every peer apply a different world than the host - which is what a spectator replaying from
+        // frame 0 then hashed differently at frame 82.
+        TArray<FAkUGCRpgNetCommand> Applied;
+        if (!Session.Advance(Runtime, Error, &Applied))
         {
             return false;
         }
         FAkUGCRpgRoomFrame Broadcast;
         Broadcast.Frame = DueFrame;
-        Broadcast.Commands.Reserve(Commands.Num());
-        for (const FAkUGCRpgNetCommand& Command : Commands)
+        Broadcast.Commands.Reserve(Applied.Num());
+        for (const FAkUGCRpgNetCommand& Command : Applied)
         {
             FString Json;
             if (!FAkUGCRpgNetCommandCodec::Serialize(Command, Json, Error))
@@ -607,10 +610,6 @@ bool FAkUGCRpgRoomRelay::Tick(double DeltaSeconds, FAkUGCRpgRuntime& Runtime,
                 return false;
             }
             Broadcast.Commands.Add(MoveTemp(Json));
-        }
-        if (!Session.Advance(Runtime, Error))
-        {
-            return false;
         }
         HostHashes.Add(DueFrame, Session.GetFrameHash());
         while (HostHashes.Num() > AkUGCRpgNetRoomLimits::HostHashHistory)

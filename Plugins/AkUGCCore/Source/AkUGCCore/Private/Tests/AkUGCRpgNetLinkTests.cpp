@@ -893,4 +893,146 @@ bool FAkUGCRpgInvalidCommandTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("...and the reason is kept"), !Session.GetLastRejectedReason().IsEmpty());
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgBroadcastMatchesAppliedTest,"AkUGC.Core.Rpg.BroadcastMatchesApplied",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgBroadcastMatchesAppliedTest::RunTest(const FString& Parameters)
+{
+    FAkUGCRpgDocument Document = FAkUGCRpgDocumentCodec::CreateExample();
+    FString Error;
+    FAkUGCRpgRuntime Runtime;
+    if (!TestTrue(TEXT("The example loads"), Runtime.Load(Document, &Error))
+        || !TestTrue(TEXT("...and starts"), Runtime.Start(&Error)))
+    {
+        AddError(Error);
+        return false;
+    }
+    const TArray<FName> Players = { FName(TEXT("host")), FName(TEXT("guest")) };
+    FAkUGCRpgLockstepSession Session;
+    if (!TestTrue(TEXT("The session configures"), Session.Configure(Players, 50, &Error)))
+    {
+        AddError(Error);
+        return false;
+    }
+
+    // The guest's slot carries an attack that cannot validate; the host's slot carries a plain NoOp.
+    FAkUGCRpgNetCommand Good;
+    Good.Frame = Session.GetFrame();
+    Good.Player = Players[0];
+    Good.Type = EAkUGCRpgNetCommandType::NoOp;
+    TestTrue(TEXT("The good command is accepted"), Session.SubmitCommand(Good, &Error));
+    FAkUGCRpgNetCommand Bad;
+    Bad.Frame = Session.GetFrame();
+    Bad.Player = Players[1];
+    Bad.Type = EAkUGCRpgNetCommandType::Attack;
+    Bad.Actor = FName(TEXT("no_such_unit"));
+    Bad.Target = FName(TEXT("also_missing"));
+    TestTrue(TEXT("The bad command is accepted into the frame"), Session.SubmitCommand(Bad, &Error));
+
+    TArray<FAkUGCRpgNetCommand> Applied;
+    if (!TestTrue(TEXT("The frame advances"), Session.Advance(Runtime, &Error, &Applied)))
+    {
+        AddError(Error);
+        return false;
+    }
+
+    // What the room broadcasts must be what the host ran: one slot per player, the bad order already demoted. A peer
+    // that replayed the submitted list instead would run a different world and hash differently at a later frame.
+    if (!TestEqual(TEXT("The applied list keeps one slot per player"), Applied.Num(), Players.Num()))
+    {
+        return false;
+    }
+    TestEqual(TEXT("The good slot runs as submitted"), Applied[0].Type, EAkUGCRpgNetCommandType::NoOp);
+    TestEqual(TEXT("The bad slot is demoted to NoOp"), Applied[1].Type, EAkUGCRpgNetCommandType::NoOp);
+    TestEqual(TEXT("...on the same frame"), Applied[1].Frame, Bad.Frame);
+    TestEqual(TEXT("...for the same player"), Applied[1].Player, Players[1]);
+    TestTrue(TEXT("...and drops the unusable actor"), Applied[1].Actor.IsNone());
+
+    // The broadcast path is exactly this list serialised per slot, so it has to survive the codec the peers use.
+    for (const FAkUGCRpgNetCommand& Command : Applied)
+    {
+        FString Json;
+        if (!TestTrue(TEXT("The applied command serialises"), FAkUGCRpgNetCommandCodec::Serialize(Command, Json, &Error)))
+        {
+            AddError(Error);
+            return false;
+        }
+        FAkUGCRpgNetCommand Decoded;
+        if (!TestTrue(TEXT("...and decodes on the peer"), FAkUGCRpgNetCommandCodec::Deserialize(Json, Decoded, &Error)))
+        {
+            AddError(Error);
+            return false;
+        }
+        TestEqual(TEXT("The peer sees the demoted type"), Decoded.Type, Command.Type);
+        TestEqual(TEXT("...on the same frame"), Decoded.Frame, Command.Frame);
+        TestEqual(TEXT("...for the same player"), Decoded.Player, Command.Player);
+    }
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgCommandPrecisionTest,"AkUGC.Core.Rpg.CommandPrecision",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgCommandPrecisionTest::RunTest(const FString& Parameters)
+{
+    FString Error;
+    const TArray<FName> Players = { FName(TEXT("host")), FName(TEXT("guest")) };
+    FAkUGCRpgLockstepSession Session;
+    if (!TestTrue(TEXT("The session configures"), Session.Configure(Players, 50, &Error)))
+    {
+        AddError(Error);
+        return false;
+    }
+
+    // A destination with more precision than the wire carries: the authoring machine must not apply a different
+    // number than the peers decode, or the two worlds steer at targets a hundredth apart and drift apart.
+    FAkUGCRpgNetCommand Command;
+    Command.Frame = Session.GetFrame();
+    Command.Player = Players[0];
+    Command.Type = EAkUGCRpgNetCommandType::OrderMove;
+    Command.Actor = FName(TEXT("hero"));
+    Command.Location = FVector(623.4412, -69.5312, 0.0049);
+    if (!TestTrue(TEXT("The move is accepted"), Session.SubmitCommand(Command, &Error)))
+    {
+        AddError(Error);
+        return false;
+    }
+
+    // The frame only reads back once every slot has decided; the guest idles.
+    FAkUGCRpgNetCommand Idle;
+    Idle.Frame = Session.GetFrame();
+    Idle.Player = Players[1];
+    Idle.Type = EAkUGCRpgNetCommandType::NoOp;
+    TestTrue(TEXT("The idle command is accepted"), Session.SubmitCommand(Idle, &Error));
+
+    TArray<FAkUGCRpgNetCommand> Stored;
+    if (!TestTrue(TEXT("The frame can be read back"), Session.GetFrameCommands(Session.GetFrame(), Stored, &Error)))
+    {
+        AddError(Error);
+        return false;
+    }
+    if (!TestEqual(TEXT("The frame has one slot per player"), Stored.Num(), Players.Num()))
+    {
+        return false;
+    }
+    TestEqual(TEXT("The destination is snapped to wire precision"), Stored[0].Location.X, 623.44);
+    TestEqual(TEXT("...on Y too"), Stored[0].Location.Y, -69.53);
+    TestEqual(TEXT("...and Z"), Stored[0].Location.Z, 0.0);
+
+    // A round trip through the codec must leave the stored command untouched: that is what "canonical" means.
+    FString Json;
+    if (!TestTrue(TEXT("The stored command serialises"), FAkUGCRpgNetCommandCodec::Serialize(Stored[0], Json, &Error)))
+    {
+        AddError(Error);
+        return false;
+    }
+    FAkUGCRpgNetCommand Decoded;
+    if (!TestTrue(TEXT("...and decodes"), FAkUGCRpgNetCommandCodec::Deserialize(Json, Decoded, &Error)))
+    {
+        AddError(Error);
+        return false;
+    }
+    TestTrue(TEXT("The peer decodes the very same destination"), Decoded.Location.Equals(Stored[0].Location, 0.0));
+    FString Reserialised;
+    TestTrue(TEXT("...which serialises back to the same text"),
+        FAkUGCRpgNetCommandCodec::Serialize(Decoded, Reserialised, &Error) && Reserialised == Json);
+    return true;
+}
 #endif
