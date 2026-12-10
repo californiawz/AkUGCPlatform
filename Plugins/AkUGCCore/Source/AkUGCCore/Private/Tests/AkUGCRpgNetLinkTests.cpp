@@ -805,8 +805,10 @@ bool FAkUGCRpgSpectatorTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("The relay knows"), Relay.IsSpectator(Guest));
     TestEqual(TEXT("One spectator"), Relay.GetSpectatorCount(), 1);
     FString CommandError;
-    TestFalse(TEXT("A spectator cannot submit commands"),
-        Relay.Submit(1, TEXT("{\"frame\":0,\"player\":\"guest\"}"), &CommandError));
+    // A spectator's payload is ignored rather than refused: refusing it would cut the watcher off from the frames it
+    // is watching.
+    TestTrue(TEXT("A spectator's command is accepted but ignored"),
+        Relay.Submit(1, TEXT("{\"frame\":0,\"player\":\"guest\",\"type\":\"NoOp\"}"), &CommandError));
 
     // Only the host has to play now: the frame releases without the guest's input.
     TArray<FAkUGCRpgRoomFrame> Released;

@@ -505,11 +505,9 @@ void UAkUGCRpgNetSubsystem::GuestTick(float DeltaTime)
             PC->ServerRpgHash(Report.Frame, Report.Hash);
         }
     }
-    if (!Link.IsSpectating())
-    {
-        // A spectator keeps applying frames - the picture stays alive - but it owes the room nothing.
-        GuestPumpFrames();
-    }
+    // A spectator still sends its (idle) commands: the relay ignores them, but staying in the slot keeps this
+    // machine caught up with the frame stream - which is the only way it can keep watching.
+    GuestPumpFrames();
     NoteStatus(FString::Printf(TEXT("frame %d (%d buffered)"), Client.GetFrame(), Client.GetBufferedFrames()));
 }
 
@@ -2035,34 +2033,81 @@ void UAkUGCRpgNetSubsystem::LobbyProbeTick(float DeltaTime)
         }();
         if (bProbeAttack && Role == EAkUGCRpgRoomRole::Host && LobbyProbeElapsed >= LobbyProbeNextAttackSeconds)
         {
-            LobbyProbeNextAttackSeconds = LobbyProbeElapsed + 0.75;
-            if (auto* RpgSubsystem = Rpg(); RpgSubsystem && PC)
+            LobbyProbeNextAttackSeconds = LobbyProbeElapsed + 0.5;
+            if (auto* RpgSubsystem = Rpg(); RpgSubsystem)
             {
                 const FAkUGCRpgSnapshot Snapshot = RpgSubsystem->GetSnapshot();
+                const FAkUGCRpgDocument& Document = RpgSubsystem->GetDocument();
                 const FName Player = RpgSubsystem->GetPlayerEntityId();
                 const FAkUGCRpgUnitState* Self = Snapshot.Units.FindByPredicate(
                     [Player](const FAkUGCRpgUnitState& Unit) { return Unit.Id == Player && Unit.bAlive; });
-                const FAkUGCRpgUnitState* Best = nullptr;
+                // Only hostile units are valid targets, and only ones we can actually reach: the previous version
+                // attacked "whatever is nearest", which happily picked the quest NPC and produced 97 swings and zero
+                // kills. That is not a bug in the game, it is a bug in the probe.
+                const FAkUGCRpgUnitState* Target = nullptr;
                 double BestDistance = TNumericLimits<double>::Max();
-                for (const FAkUGCRpgUnitState& Unit : Snapshot.Units)
+                if (Self)
                 {
-                    if (!Unit.bAlive || Unit.Id == Player)
+                    for (const FAkUGCRpgUnitState& Unit : Snapshot.Units)
                     {
-                        continue;
-                    }
-                    if (FVector::DistSquared2D(Unit.Location, Self->Location) < BestDistance)
-                    {
-                        BestDistance = FVector::DistSquared2D(Unit.Location, Self->Location);
-                        Best = &Unit;
+                        if (!Unit.bAlive || Unit.Id == Player)
+                        {
+                            continue;
+                        }
+                        const FAkUGCRpgUnitDefinition* Definition = Document.Units.FindByPredicate(
+                            [&Unit](const FAkUGCRpgUnitDefinition& Candidate) { return Candidate.Id == Unit.UnitId; });
+                        if (!Definition || Definition->Faction != EAkUGCRpgFaction::Hostile)
+                        {
+                            continue;
+                        }
+                        const double Distance = FVector::Dist2D(Unit.Location, Self->Location);
+                        if (Distance < BestDistance)
+                        {
+                            BestDistance = Distance;
+                            Target = &Unit;
+                        }
                     }
                 }
-                (void)BestDistance;
-                if (Self && Best)
+                if (Self && Target)
                 {
-                    ++LobbyProbeAttacks;
-                    PC->RpgAttack(Best->Id.ToString());
-                    UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=host attack #%d on '%s'"),
-                        LobbyProbeAttacks, *Best->Id.ToString());
+                    const FAkUGCRpgUnitDefinition* Definition = Document.Units.FindByPredicate(
+                        [Target](const FAkUGCRpgUnitDefinition& Candidate) { return Candidate.Id == Target->UnitId; });
+                    const FAkUGCRpgUnitDefinition* SelfDefinition = Document.Units.FindByPredicate(
+                        [&Self](const FAkUGCRpgUnitDefinition& Candidate) { return Candidate.Id == Self->UnitId; });
+                    const double Range = FMath::Max(60.0, SelfDefinition ? SelfDefinition->AttackRange * 0.8 : 160.0);
+                    if (BestDistance > Range && PC)
+                    {
+                        // Walk into range first: an attack issued from across the map is rejected, which is exactly
+                        // what made the previous run swing 97 times without a single death.
+                        const FVector Direction = (Self->Location - Target->Location).GetSafeNormal2D();
+                        const FVector Stand = Target->Location + Direction * Range * 0.9;
+                        ++LobbyProbeAttacks;
+                        PC->RpgMove(Stand.X, Stand.Y);
+                        UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=host step #%d toward '%s' (dist=%.0f "
+                            "range=%.0f)"), LobbyProbeAttacks, *Target->Id.ToString(), BestDistance, Range);
+                    }
+                    else if (PC)
+                    {
+                        ++LobbyProbeAttacks;
+                        PC->RpgAttack(Target->Id.ToString());
+                        UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=host attack #%d on '%s' (dist=%.0f "
+                            "range=%.0f)"), LobbyProbeAttacks, *Target->Id.ToString(), BestDistance, Range);
+                    }
+                    if (!Definition)
+                    {
+                        UE_LOG(LogTemp, Warning, TEXT("[AkUGCRpgLobbyProbe] target '%s' has no definition"),
+                            *Target->Id.ToString());
+                    }
+                }
+                const int32 Kills = Snapshot.CombatEvents.FilterByPredicate([](const FAkUGCRpgCombatEvent& Event)
+                {
+                    return Event.Type == EAkUGCRpgCombatEventType::Kill;
+                }).Num();
+                if (Kills != LobbyProbeKillsSeen)
+                {
+                    LobbyProbeKillsSeen = Kills;
+                    UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=host kill observed=%d events=%d"), Kills,
+                        Snapshot.CombatEventSequence);
                 }
             }
         }

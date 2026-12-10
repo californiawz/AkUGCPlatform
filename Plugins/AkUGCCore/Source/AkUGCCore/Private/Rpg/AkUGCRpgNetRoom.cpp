@@ -433,8 +433,9 @@ bool FAkUGCRpgRoomRelay::Submit(int32 ConnectionId, const FString& CommandJson, 
     }
     if (Spectators.Contains(Peer->Player))
     {
-        Fail(Error, FString::Printf(TEXT("'%s' is spectating and cannot drive anything"), *Peer->Player.ToString()));
-        return false;
+        // A spectator keeps talking to the room so it stays in sync; what it says is simply not applied. Refusing the
+        // command outright would make the watcher fall behind and stop receiving the very frames it is watching.
+        return Session.Idle(Peer->Player, Error);
     }
     if (Peer->bDropped)
     {
