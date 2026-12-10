@@ -761,3 +761,46 @@ bool AkUGCRpgDecodeSack(uint32 Bitmap, int32 Highest, int32 Index)
     const int32 Offset = Highest - Index;
     return Offset < 32 && (Bitmap & (1u << Offset)) != 0;
 }
+
+void FAkUGCRpgRejoinDropPattern::Configure(int32 InEvery, double InPercent, int32 InBudget, int32 InSeed)
+{
+    Every = FMath::Max(0, InEvery);
+    Percent = FMath::Clamp(InPercent, 0.0, 100.0);
+    Budget = FMath::Max(0, InBudget);
+    Random.Initialize(InSeed);
+    Sent = 0;
+    Dropped = 0;
+}
+
+void FAkUGCRpgRejoinDropPattern::Reset()
+{
+    Configure(0, 0.0, 0, 20260146);
+}
+
+bool FAkUGCRpgRejoinDropPattern::ShouldDrop()
+{
+    ++Sent;
+    if (!IsEnabled())
+    {
+        return false;
+    }
+    if (Budget > 0 && Dropped >= Budget)
+    {
+        // The budget is spent: from here on the transport is healthy, which is what lets a retry succeed.
+        return false;
+    }
+    bool bDrop = false;
+    if (Every > 0 && (Sent % Every) == 0)
+    {
+        bDrop = true;
+    }
+    else if (Percent > 0.0 && Random.FRand() * 100.0 < Percent)
+    {
+        bDrop = true;
+    }
+    if (bDrop)
+    {
+        ++Dropped;
+    }
+    return bDrop;
+}

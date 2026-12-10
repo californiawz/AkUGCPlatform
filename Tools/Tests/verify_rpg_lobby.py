@@ -154,8 +154,10 @@ def verify(args):
             if args.rejoin_fail:
                 # Drop the same chunk more often than the sender is allowed to resend: the flow must fail, the guest
                 # must be told, and the retry (drop budget spent) has to succeed.
-                host_extra.append(f"-RpgRejoinDropChunk={args.rejoin_fail}")
-                host_extra.append("-RpgRejoinDropCount=8")
+                # Periodic loss with a budget: every 2nd transmission dies until the budget is spent, so the first
+                # attempt hits the resend limit and the retry runs on a healthy wire.
+                host_extra.append("-RpgRejoinDropEvery=2")
+                host_extra.append(f"-RpgRejoinDropTotal={args.drop_budget}")
                 host_extra.append("-RpgRejoinWindow=3")
             if args.rejoin_hole:
                 # Lose one chunk on purpose: the guest ends up holding a block above a hole, which is exactly what
@@ -371,8 +373,10 @@ def verify(args):
             if args.rejoin_fail:
                 # Drop the same chunk more often than the sender is allowed to resend: the flow must fail, the guest
                 # must be told, and the retry (drop budget spent) has to succeed.
-                host_extra.append(f"-RpgRejoinDropChunk={args.rejoin_fail}")
-                host_extra.append("-RpgRejoinDropCount=8")
+                # Periodic loss with a budget: every 2nd transmission dies until the budget is spent, so the first
+                # attempt hits the resend limit and the retry runs on a healthy wire.
+                host_extra.append("-RpgRejoinDropEvery=2")
+                host_extra.append(f"-RpgRejoinDropTotal={args.drop_budget}")
                 host_extra.append("-RpgRejoinWindow=3")
             if args.rejoin_hole and not args.rejoin_fail:
                 check("hole_run_still_completed", "REJOINED frame=" in guest_text,
@@ -404,12 +408,14 @@ def verify(args):
             if args.rejoin_fail:
                 # Drop the same chunk more often than the sender is allowed to resend: the flow must fail, the guest
                 # must be told, and the retry (drop budget spent) has to succeed.
-                host_extra.append(f"-RpgRejoinDropChunk={args.rejoin_fail}")
-                host_extra.append("-RpgRejoinDropCount=8")
+                # Periodic loss with a budget: every 2nd transmission dies until the budget is spent, so the first
+                # attempt hits the resend limit and the retry runs on a healthy wire.
+                host_extra.append("-RpgRejoinDropEvery=2")
+                host_extra.append(f"-RpgRejoinDropTotal={args.drop_budget}")
                 host_extra.append("-RpgRejoinWindow=3")
             if args.rejoin_fail:
                 flow_failed = re.search(r"rejoin flow failed: (.*)", host_only)
-                dropped_times = len(re.findall(r"REJOIN dropped chunk", host_only))
+                dropped_times = len(re.findall(r"REJOIN lost chunk|REJOIN dropped chunk", host_only))
                 check("chunk_was_dropped_repeatedly", dropped_times >= 2, f"drops={dropped_times}")
                 check("host_gave_up_and_said_why", flow_failed is not None,
                       flow_failed.group(1)[:80] if flow_failed else "no failure line")
@@ -495,7 +501,8 @@ def verify(args):
             "rejoin_chunk": args.rejoin_chunk,
             "rejoin_window": args.rejoin_window,
             "rejoin_hole": args.rejoin_hole,
-            "rejoin_fail": args.rejoin_fail,
+            "rejoin_fail": bool(args.rejoin_fail),
+            "drop_budget": args.drop_budget,
             "duration_seconds": round(time.monotonic() - started, 1),
             "host_snapshot": host_sig,
             "guest_snapshot": guest_sig,
@@ -540,8 +547,10 @@ def main():
                         help="also drop every Nth committed frame, so the hole is guaranteed")
     parser.add_argument("--rejoin", action="store_true",
                         help="kick the guest by losing frames, then re-admit it from the recorded replay")
-    parser.add_argument("--rejoin-fail", type=int, default=0,
-                        help="drop this 1-based chunk past the resend limit so the flow fails, then retry")
+    parser.add_argument("--rejoin-fail", action="store_true",
+                        help="lose chunks periodically until the budget runs out: first attempt fails, retry succeeds")
+    parser.add_argument("--drop-budget", type=int, default=8,
+                        help="how many chunk transmissions the periodic loss may eat")
     parser.add_argument("--rejoin-hole", type=int, default=0,
                         help="drop this 1-based rejoin chunk on purpose so a real hole appears")
     parser.add_argument("--rejoin-window", type=int, default=2,

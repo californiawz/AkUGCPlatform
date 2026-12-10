@@ -661,4 +661,75 @@ bool FAkUGCRpgRejoinRetryTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("...with no resends on the retry"), Window.GetResends(), 0);
     return true;
 }
+/**
+ * Loss has to be a pattern with a budget, not a coin flip.
+ *
+ * "It failed and then the retry worked" is only a meaningful test if the loss stops on its own. That is what the
+ * budget buys: the pattern decides *which* transmissions die, the budget decides *when the wire becomes healthy*.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgRejoinDropPatternTest,"AkUGC.Core.Rpg.RejoinDropPattern",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgRejoinDropPatternTest::RunTest(const FString& Parameters)
+{
+    FAkUGCRpgRejoinDropPattern Pattern;
+    TestFalse(TEXT("An unconfigured pattern drops nothing"), Pattern.IsEnabled());
+    for (int32 Index = 0; Index < 5; ++Index)
+    {
+        TestFalse(TEXT("Nothing is dropped"), Pattern.ShouldDrop());
+    }
+    TestEqual(TEXT("...but transmissions are still counted"), Pattern.GetSent(), 5);
+
+    // Every second transmission dies, for as long as the budget allows.
+    Pattern.Configure(2, 0.0, 3);
+    TestTrue(TEXT("A periodic pattern is enabled"), Pattern.IsEnabled());
+    bool bFirst = Pattern.ShouldDrop();
+    bool bSecond = Pattern.ShouldDrop();
+    TestFalse(TEXT("The first transmission survives"), bFirst);
+    TestTrue(TEXT("...the second one dies"), bSecond);
+    TestEqual(TEXT("The drop is counted"), Pattern.GetDropped(), 1);
+
+    // Budget: once it is spent the wire is healthy, which is exactly what makes a retry deterministic.
+    int32 Dropped = Pattern.GetDropped();
+    while (!Pattern.IsExhausted() && Pattern.GetSent() < 40)
+    {
+        if (Pattern.ShouldDrop())
+        {
+            ++Dropped;
+        }
+    }
+    TestTrue(TEXT("The budget is spent"), Pattern.IsExhausted());
+    TestEqual(TEXT("...after exactly that many drops"), Pattern.GetDropped(), 3);
+    for (int32 Index = 0; Index < 20; ++Index)
+    {
+        TestFalse(TEXT("A spent budget never drops again"), Pattern.ShouldDrop());
+    }
+    TestEqual(TEXT("...even though transmissions continue"), Pattern.GetDropped(), 3);
+
+    // A share-based pattern is random but reproducible: same seed, same sequence.
+    FAkUGCRpgRejoinDropPattern First;
+    FAkUGCRpgRejoinDropPattern Second;
+    First.Configure(0, 40.0, 0, 7);
+    Second.Configure(0, 40.0, 0, 7);
+    int32 Differing = 0;
+    int32 FirstDrops = 0;
+    for (int32 Index = 0; Index < 500; ++Index)
+    {
+        const bool bA = First.ShouldDrop();
+        const bool bB = Second.ShouldDrop();
+        if (bA != bB)
+        {
+            ++Differing;
+        }
+        FirstDrops += bA ? 1 : 0;
+    }
+    TestEqual(TEXT("The same seed drops the same transmissions"), Differing, 0);
+    TestTrue(TEXT("A 40% share lands somewhere near 40%"),
+        FirstDrops > 160 && FirstDrops < 240);
+
+    // Reset clears the counters and the pattern together, so a new match starts healthy.
+    Pattern.Reset();
+    TestFalse(TEXT("Reset disables the pattern"), Pattern.IsEnabled());
+    TestEqual(TEXT("...and clears the budget bookkeeping"), Pattern.GetDropped(), 0);
+    return true;
+}
 #endif

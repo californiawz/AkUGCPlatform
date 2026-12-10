@@ -267,6 +267,8 @@ private:
     int32 RejoinDropRemaining = 0;
     int32 RejoinDropChunk = INDEX_NONE;
     int32 RejoinDropSpent = 0;
+    /** Host: periodic/random chunk loss with a budget that survives across rejoin attempts. */
+    FAkUGCRpgRejoinDropPattern RejoinDropPattern;
     /** Probe: how many times it has retried a failed rejoin, and the failure count it last reacted to. */
     int32 ProbeRejoinAttempts = 0;
     int32 LastProbeRejoinFailures = 0;

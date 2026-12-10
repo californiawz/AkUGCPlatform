@@ -1858,6 +1858,36 @@ void UAkUGCRpgNetSubsystem::PumpRejoinChunks()
         }
         return 1;
     }();
+    // Pattern switches: -RpgRejoinDropEvery=<n> (periodic), -RpgRejoinDropPercent=<p> (random, fixed seed) and
+    // -RpgRejoinDropTotal=<k> (budget). The budget is spent once and never refilled, which is what makes
+    // "the first attempt fails, pressing R works" deterministic instead of lucky.
+    static const bool bPatternConfigured = []
+    {
+        FString Every, Percent, Total, Seed;
+        const bool bAny = FParse::Value(FCommandLine::Get(), TEXT("RpgRejoinDropEvery="), Every)
+            || FParse::Value(FCommandLine::Get(), TEXT("RpgRejoinDropPercent="), Percent);
+        if (!bAny)
+        {
+            return false;
+        }
+        FParse::Value(FCommandLine::Get(), TEXT("RpgRejoinDropTotal="), Total);
+        FParse::Value(FCommandLine::Get(), TEXT("RpgRejoinDropSeed="), Seed);
+        return true;
+    }();
+    if (bPatternConfigured && !RejoinDropPattern.IsEnabled() && RejoinDropPattern.GetDropped() == 0)
+    {
+        FString Every, Percent, Total, Seed;
+        FParse::Value(FCommandLine::Get(), TEXT("RpgRejoinDropEvery="), Every);
+        FParse::Value(FCommandLine::Get(), TEXT("RpgRejoinDropPercent="), Percent);
+        FParse::Value(FCommandLine::Get(), TEXT("RpgRejoinDropTotal="), Total);
+        FParse::Value(FCommandLine::Get(), TEXT("RpgRejoinDropSeed="), Seed);
+        RejoinDropPattern.Configure(Every.IsEmpty() ? 0 : FCString::Atoi(*Every),
+            Percent.IsEmpty() ? 0.0 : FCString::Atod(*Percent), Total.IsEmpty() ? 0 : FCString::Atoi(*Total),
+            Seed.IsEmpty() ? 20260146 : FCString::Atoi(*Seed));
+        UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] rejoin chunk loss pattern: every=%d percent=%.0f%% budget=%d"),
+            FMath::Max(0, Every.IsEmpty() ? 0 : FCString::Atoi(*Every)),
+            Percent.IsEmpty() ? 0.0 : FCString::Atod(*Percent), Total.IsEmpty() ? 0 : FCString::Atoi(*Total));
+    }
     if (RejoinDropChunk != DropChunk)
     {
         RejoinDropChunk = DropChunk;
@@ -1868,6 +1898,14 @@ void UAkUGCRpgNetSubsystem::PumpRejoinChunks()
     {
         if (!RejoinChunks.IsValidIndex(Index))
         {
+            continue;
+        }
+        if (RejoinDropPattern.IsEnabled() && RejoinDropPattern.ShouldDrop())
+        {
+            // The pattern lost this transmission: the sender still believes it is in flight, so it will time out.
+            UE_LOG(LogTemp, Warning,
+                TEXT("[AkUGCRpgNet] REJOIN lost chunk %d/%d to the loss pattern (%d/%d of budget)"), Index + 1,
+                RejoinChunks.Num(), RejoinDropPattern.GetDropped(), RejoinDropPattern.GetBudget());
             continue;
         }
         if (Index == RejoinDropChunk && RejoinDropRemaining > 0)

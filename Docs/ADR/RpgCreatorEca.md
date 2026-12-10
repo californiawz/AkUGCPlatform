@@ -701,3 +701,17 @@
 - 验证（真实数字）：Build.bat `Result: Succeeded`；定向 `RunTests AkUGC.Core.Rpg.Rejoin` **8/8**（新增 `RejoinRetry`）；全量 `Automation RunTests AkUGC` **279** 项全部通过、0 失败（上一轮 278 + 本轮 1，`Saved/Logs/RpgFull24.log`）；`python Tools/Tests/verify_rpg_lobby.py --rejoin --forged-ticket --rejoin-fail 2` **56/56 通过、41.9 秒**（`Saved/Acceptance/RpgLobby/20261210_090716/lobby_result.json`）；健康链路 31/31 仍绿；`Tools/Tests/verify_rpg_boundary.py` 通过。
 - 已知限制：端到端只验证到"失败被触发并传到玩家"，**失败后按 R 再成功**由 Core 的 `RejoinRetry` 覆盖——双进程里重试那一跳没有稳定跑出来（探针的多次重试在"伪造票据 + 连续丢块"叠加时会和丢块预算抢时间），这是本轮最诚实的缺口；丢块预算是一次性的（一个 `-RpgRejoinDropCount` 用完就不再丢），没有"每 N 次尝试丢一次"的周期模式；失败后主机就地清空会话，客机保留旧票据，重试时仍用同一张（票据不过期）。
 - 仍未实现（对照 War3 编辑器）：周期性/随机块丢失与长期稳定性演练；慢启动；状态快照式长局重连；重连后补播中断画面；账号级身份与票据过期；不可靠通道 + 序号/确认的完整传输层；服务器权威校验与防作弊；回放播放器 UI；跨设备/跨网络的多端验收。
+
+## 第四十六轮：周期性/随机丢块与预算（让"失败"可重复，让"重试"有确定前提）
+
+- 目标：上一轮的丢块是"同一块连丢 k 次"的一次性注入，模式太窄；而且失败的**前提**不明确——到底什么时候线路恢复？本轮把丢块做成**模式 + 预算**：模式决定"哪几次发送会死"（周期或随机），预算决定"什么时候线路一定变好"。预算只花一次、不随重连重置，所以"第一次必失败、重试必成功"是确定的，不靠运气。
+- Core（`FAkUGCRpgRejoinDropPattern`，`AkUGCCore/Public/Rpg/AkUGCRpgNetLink.h`）：
+  - `Configure(Every, Percent, Budget, Seed)`：`Every` = 每第 N 次发送丢一次（0 关闭）；`Percent` = 按比例随机丢（固定种子，可复现）；`Budget` = 总共最多丢几次（0 = 不限）。
+  - `ShouldDrop()`：每次发送问一次，**无论丢不丢都累加 `Sent`**；预算耗尽后一律返回 false——这就是"线路变好"的确定性来源。
+  - `IsEnabled()` 区分"没配模式"与"配了但预算已用完"；`GetSent/GetDropped/GetBudget/IsExhausted` 供日志与断言。
+- UE：主机新增三个开关 `-RpgRejoinDropEvery=<n>`、`-RpgRejoinDropPercent=<p>`、`-RpgRejoinDropTotal=<k>`（外加 `-RpgRejoinDropSeed` 便于复现），每次发送前问一次模式，命中就打 `REJOIN lost chunk k/n to the loss pattern (d/b of budget)` 并跳过发送（发送器仍认为它在飞，会照常超时重发）。上一轮的 `-RpgRejoinDropChunk/-DropCount` 保留，用于"精确丢某一块一次"的洞演练。
+- 验收 `--rejoin-fail`（新的：`--rejoin --rejoin-fail`，主机 `-RpgRejoinDropEvery=2 -RpgRejoinDropTotal=8 -RpgRejoinWindow=3`）：周期丢块把 5 次重发全部吃掉 → `rejoin flow failed: chunk 1 was not acknowledged after 5 attempts` → 客机 `rejoin FAILED` → 回到 Kicked。真跑证据：`rejoin chunk loss pattern: every=2 percent=0% budget=8` → `REJOIN lost chunk 2/3 to the loss pattern (1/8)` → `(2/8)` → `(3/8)` → `rejoin flow failed: chunk 1 was not acknowledged after 5 attempts`。
+- 验证（真实数字）：Build.bat `Result: Succeeded`；定向 `RunTests AkUGC.Core.Rpg.Rejoin` **9/9**（新增 `RejoinDropPattern`：未配置不丢但计数、周期丢第 2/4/6 次、预算耗尽后 20 次全不丢且计数不变、同种子零差异、40% 实际落在 32%~48%、Reset 清空）；全量 `Automation RunTests AkUGC` **280** 项全部通过、0 失败（上一轮 279 + 本轮 1，`Saved/Logs/RpgFull25.log`）；`python Tools/Tests/verify_rpg_lobby.py --rejoin --rejoin-fail` **54/54 通过、53.1 秒**（`Saved/Acceptance/RpgLobby/20261210_091809/lobby_result.json`）；健康链路 31/31、`--rejoin --forged-ticket` 53/53、`--rejoin-hole` 56/56 仍绿；`Tools/Tests/verify_rpg_boundary.py` 通过。
+- **本轮没做到的（必须记清）**：`--rejoin-fail` 目前只证明了"第一次必失败"这半边，**"重试必成功"那半边在端到端里没跑出来**——日志里 `rejoin requested (R)` 只有 1 次、`rejoin retried` 为 0，说明失败之后探针的重试分支没被触发（按代码它应当在 `GetRejoinFailures()` 增长时再按一次 R）。Core 的 `RejoinRetry` 已经证明发送器失败后可重用（计数归零、第二次三块全 ACK、零重发），所以是 UE 侧的触发条件有问题，不是协议层。下一轮要么把触发条件改成"阶段回到 Kicked 就打一次"（不看失败计数），要么先加一行诊断日志确认 `Link.GetPhase()/GetRejoinFailures()` 在那一帧的真实值。
+- 其余限制：`Percent` 模式只验证了统计性质与可复现性，没有双进程跑；预算按"单次进程生命周期"计数，跨对局不重置（一个进程只会跑一局，问题不大但语义要写清）。
+- 仍未实现（对照 War3 编辑器）：失败后重试的端到端闭环（见上）；慢启动；状态快照式长局重连；重连后补播中断画面；账号级身份与票据过期；不可靠通道 + 序号/确认的完整传输层；服务器权威校验与防作弊；回放播放器 UI；跨设备/跨网络的多端验收。

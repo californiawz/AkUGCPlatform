@@ -337,3 +337,34 @@ private:
 /** Bitmap helpers for a selective acknowledgement of at most 32 chunks behind `Highest`. */
 AKUGCCORE_API uint32 AkUGCRpgEncodeSack(const TArray<bool>& Received, int32 Highest);
 AKUGCCORE_API bool AkUGCRpgDecodeSack(uint32 Bitmap, int32 Highest, int32 Index);
+
+/**
+ * When to lose a rejoin chunk on purpose.
+ *
+ * A single deliberate loss proves the hole can be closed; a *pattern* of losses is what exercises the resend limit,
+ * the failure report and the retry. The budget is part of the pattern on purpose: it is spent by the first attempt
+ * and not refilled by the retry, which is the only way "it failed, then pressing R worked" can be deterministic.
+ */
+class AKUGCCORE_API FAkUGCRpgRejoinDropPattern
+{
+public:
+    /** `Every` = drop every Nth transmission (0 disables), `Percent` = random share, `Budget` = total drops (0 = no limit). */
+    void Configure(int32 InEvery, double InPercent, int32 InBudget, int32 InSeed = 20260146);
+    void Reset();
+    /** True when counters exist at all (a pattern was configured). */
+    bool IsEnabled() const { return Every > 0 || Percent > 0.0; }
+    /** One transmission is about to happen; the answer says whether it is thrown away. Counters advance either way. */
+    bool ShouldDrop();
+    int32 GetSent() const { return Sent; }
+    int32 GetDropped() const { return Dropped; }
+    int32 GetBudget() const { return Budget; }
+    bool IsExhausted() const { return Budget > 0 && Dropped >= Budget; }
+
+private:
+    int32 Every = 0;
+    double Percent = 0.0;
+    int32 Budget = 0;
+    FRandomStream Random;
+    int32 Sent = 0;
+    int32 Dropped = 0;
+};
