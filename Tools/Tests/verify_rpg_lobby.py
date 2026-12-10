@@ -217,7 +217,8 @@ def verify(args):
             time.sleep(1.0)
         if args.spectate:
             guest.wait_for("role=guest link=5", 180)
-            time.sleep(2.0)
+            # The probe needs a few seconds of spectating to demonstrate both camera modes and an event boost.
+            time.sleep(5.0)
         if args.rejoin:
             # Kicked, then re-admitted from the recording: both halves are evidence, in that order. The failure drill
             # does not require the kick to be logged as a state change - it retries fast enough to pass through it.
@@ -391,6 +392,10 @@ def verify(args):
                   bool(focus_modes) and focus_modes[-1][1] not in ("", "None"),
                   f"unit={focus_modes[-1][1]}" if focus_modes else "no focus mode")
             scored = re.findall(r"mode=\S+ unit=(\S+) score=([-\d.]+)", guest_text)
+            boosts = re.findall(r"SPECTATE boost=([\d.]+) unit=(\S+)", guest_text)
+            check("spectator_boost_was_demonstrated",
+                  bool(boosts) and any(float(value) > 2.0 for value, _ in boosts),
+                  f"boosts={boosts[:3]}")
             check("focus_unit_carries_a_threat_score",
                   any(unit not in ("", "None") and float(score) > 0.0 for unit, score in scored),
                   f"scored={scored[:3]}")

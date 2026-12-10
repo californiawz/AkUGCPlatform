@@ -101,6 +101,22 @@ FString FAkUGCRpgSpectatorPanel::Describe(const FAkUGCRpgSpectatorSummary& Summa
     return Text;
 }
 
+void FAkUGCRpgSpectatorCamera::NoteEvent(FName UnitId, double Amount)
+{
+    if (UnitId.IsNone() || Amount <= 0.0)
+    {
+        return;
+    }
+    double& Boost = Boosts.FindOrAdd(UnitId);
+    Boost = FMath::Min(Boost + Amount, 10.0);
+}
+
+double FAkUGCRpgSpectatorCamera::GetBoost(FName UnitId) const
+{
+    const double* Found = Boosts.Find(UnitId);
+    return Found ? 1.0 + *Found : 1.0;
+}
+
 double FAkUGCRpgSpectatorCamera::ScoreFor(const FAkUGCRpgUnitState& Unit, const FAkUGCRpgDocument& Document) const
 {
     const FAkUGCRpgUnitDefinition* Definition = Document.Units.FindByPredicate(
@@ -114,7 +130,7 @@ double FAkUGCRpgSpectatorCamera::ScoreFor(const FAkUGCRpgUnitState& Unit, const 
     // Linear falloff is deliberate: it is monotone, easy to explain in a HUD tooltip, and has no cliff at the edge.
     const double Distance = FVector::Dist(Unit.Location, Anchor);
     const double Falloff = 1.0 / (1.0 + Distance / FalloffRadius);
-    return FMath::Max(0.0, Unit.CurrentHealth) * Weight * Falloff;
+    return FMath::Max(0.0, Unit.CurrentHealth) * Weight * Falloff * GetBoost(Unit.Id);
 }
 
 void FAkUGCRpgSpectatorCamera::SetMode(EAkUGCRpgSpectatorMode InMode)
@@ -166,6 +182,8 @@ void FAkUGCRpgSpectatorCamera::Reset()
     Mode = EAkUGCRpgSpectatorMode::Centroid;
     FocusUnit = NAME_None;
     FocusScore = 0.0;
+    Boosts.Reset();
+    LastHealthShare.Reset();
 }
 
 void FAkUGCRpgSpectatorCamera::SetFollow(EAkUGCRpgSpectatorFollow InFollow)
@@ -183,6 +201,35 @@ void FAkUGCRpgSpectatorCamera::SetFollow(EAkUGCRpgSpectatorFollow InFollow)
 FVector FAkUGCRpgSpectatorCamera::Tick(double DeltaSeconds, const FAkUGCRpgSnapshot& Snapshot,
     const FAkUGCRpgDocument& Document)
 {
+    // Boosts fade every tick, and a unit crossing into "near death" earns one exactly once - the crossing is what
+    // makes it interesting, not the state, otherwise a unit at 1% health would be boosted forever.
+    if (DeltaSeconds > 0.0)
+    {
+        const double Decay = FMath::Exp(-BoostDecayPerSecond * DeltaSeconds);
+        for (auto It = Boosts.CreateIterator(); It; ++It)
+        {
+            It.Value() *= Decay;
+            if (It.Value() < MinBoost)
+            {
+                It.RemoveCurrent();
+            }
+        }
+    }
+    for (const FAkUGCRpgUnitState& Unit : Snapshot.Units)
+    {
+        if (!Unit.bAlive || Unit.MaximumHealth <= KINDA_SMALL_NUMBER)
+        {
+            continue;
+        }
+        const double Share = FMath::Clamp(Unit.CurrentHealth / Unit.MaximumHealth, 0.0, 1.0);
+        const double* Before = LastHealthShare.Find(Unit.Id);
+        if (Share < 0.25 && (!Before || *Before >= 0.25))
+        {
+            NoteEvent(Unit.Id, 3.0);
+        }
+        LastHealthShare.Add(Unit.Id, Share);
+    }
+
     FVector Sum = FVector::ZeroVector;
     int32 Count = 0;
     FName BestUnit = NAME_None;

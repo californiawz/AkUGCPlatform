@@ -369,4 +369,74 @@ bool FAkUGCRpgSpectatorThreatTest::RunTest(const FString& Parameters)
         FMath::IsNearlyEqual(Camera.ScoreFor(GruntUnit, Negative), 0.0, 0.001));
     return true;
 }
+
+/**
+ * The thing that just did something is the thing worth watching - for a few seconds.
+ *
+ * A static weight says "the boss matters"; it cannot say "the boss just cast its ultimate". Boosts are the temporal
+ * half: an event adds weight, the weight decays on its own, and a unit crossing into near-death earns exactly one
+ * boost (the crossing is the interesting part, not the state, or a unit at 1% health would be boosted forever).
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgSpectatorBoostTest,"AkUGC.Core.Rpg.SpectatorBoost",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgSpectatorBoostTest::RunTest(const FString& Parameters)
+{
+    using namespace AkUGCRpgSpectatorTestsPrivate;
+    const FName Grunt(TEXT("grunt"));
+    const FAkUGCRpgDocument Document = DocumentWith({ { Grunt, EAkUGCRpgFaction::Hostile } });
+
+    FAkUGCRpgSnapshot Snapshot = SnapshotWith({ { Grunt, true }, { Grunt, true } });
+    Snapshot.Units[0].Id = TEXT("weak");
+    Snapshot.Units[0].CurrentHealth = 40.0;
+    Snapshot.Units[0].Location = FVector(0.0, 0.0, 0.0);
+    Snapshot.Units[1].Id = TEXT("strong");
+    Snapshot.Units[1].CurrentHealth = 100.0;
+    Snapshot.Units[1].Location = FVector(0.0, 0.0, 0.0);
+
+    FAkUGCRpgSpectatorCamera Camera;
+    Camera.SetFollow(EAkUGCRpgSpectatorFollow::Hostile);
+    Camera.SetMode(EAkUGCRpgSpectatorMode::FocusUnit);
+    Camera.Tick(0.1, Snapshot, Document);
+    TestEqual(TEXT("Without a boost the strong unit wins"), Camera.GetFocusUnit(), FName(TEXT("strong")));
+    TestTrue(TEXT("An unboosted unit has a neutral multiplier"), FMath::IsNearlyEqual(Camera.GetBoost(TEXT("weak")), 1.0));
+
+    // An event lifts the weak unit above the strong one.
+    Camera.NoteEvent(TEXT("weak"), 5.0);
+    TestTrue(TEXT("The boost raises the multiplier"), Camera.GetBoost(TEXT("weak")) > 5.0);
+    Camera.Tick(0.1, Snapshot, Document);
+    TestEqual(TEXT("A boosted unit becomes the focus"), Camera.GetFocusUnit(), FName(TEXT("weak")));
+    TestEqual(TEXT("One unit is boosted"), Camera.GetBoostedUnits(), 1);
+
+    // It decays: a 5.0 boost needs about twelve seconds to fade under the 0.01 floor, then the map is cleaned up.
+    for (int32 Step = 0; Step < 150; ++Step)
+    {
+        Camera.Tick(0.1, Snapshot, Document);
+    }
+    TestTrue(TEXT("The boost fades"), Camera.GetBoost(TEXT("weak")) < 1.05);
+    TestEqual(TEXT("...and the map is cleaned up"), Camera.GetBoostedUnits(), 0);
+    TestEqual(TEXT("The strong unit is back in focus"), Camera.GetFocusUnit(), FName(TEXT("strong")));
+
+    // Crossing into near death earns a boost exactly once, not on every tick spent below the threshold.
+    FAkUGCRpgSpectatorCamera Dying;
+    Dying.SetFollow(EAkUGCRpgSpectatorFollow::Hostile);
+    Dying.SetMode(EAkUGCRpgSpectatorMode::FocusUnit);
+    FAkUGCRpgSnapshot Healthy = SnapshotWith({ { Grunt, true } });
+    Healthy.Units[0].Id = TEXT("hero");
+    Healthy.Units[0].CurrentHealth = 100.0;
+    Healthy.Units[0].MaximumHealth = 100.0;
+    Dying.Tick(0.1, Healthy, Document);
+    TestTrue(TEXT("A healthy unit is not boosted"), FMath::IsNearlyEqual(Dying.GetBoost(TEXT("hero")), 1.0));
+    FAkUGCRpgSnapshot Hurt = Healthy;
+    Hurt.Units[0].CurrentHealth = 20.0;
+    Dying.Tick(0.1, Hurt, Document);
+    TestTrue(TEXT("Crossing into near death boosts the unit"), Dying.GetBoost(TEXT("hero")) > 3.0);
+    const double AfterCrossing = Dying.GetBoost(TEXT("hero"));
+    for (int32 Step = 0; Step < 5; ++Step)
+    {
+        Dying.Tick(0.1, Hurt, Document);
+    }
+    TestTrue(TEXT("Staying near death does not boost again"),
+        Dying.GetBoost(TEXT("hero")) < AfterCrossing);
+    return true;
+}
 #endif

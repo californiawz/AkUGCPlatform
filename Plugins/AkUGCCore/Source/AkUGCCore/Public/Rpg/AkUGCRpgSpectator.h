@@ -103,6 +103,18 @@ public:
     double ScoreFor(const FAkUGCRpgUnitState& Unit, const FAkUGCRpgDocument& Document) const;
     /** Radius at which the distance falloff halves. */
     static constexpr double FalloffRadius = 2000.0;
+    /**
+     * Temporary extra weight for one unit: a big cast, a near-death moment or a kill makes a unit the thing to watch
+     * for a few seconds, then it fades. `Amount` is added to a multiplier, so 2.0 more than triples the score.
+     */
+    void NoteEvent(FName UnitId, double Amount);
+    /** Current boost multiplier on top of the static weight; 1.0 means no boost. */
+    double GetBoost(FName UnitId) const;
+    int32 GetBoostedUnits() const { return Boosts.Num(); }
+    /** How fast a boost fades, in e-folds per second. */
+    static constexpr double BoostDecayPerSecond = 0.5;
+    /** Boosts below this are dropped so the map does not grow without bound. */
+    static constexpr double MinBoost = 0.01;
     /** One line for the HUD and the probe: mode, unit and score, or the centroid reading. */
     FString Describe() const;
     EAkUGCRpgSpectatorFollow GetFollow() const { return Follow; }
@@ -134,4 +146,8 @@ private:
     FName FocusUnit;
     double FocusScore = 0.0;
     FVector Anchor = FVector::ZeroVector;
+    /** Unit id -> extra weight, decaying every tick. */
+    TMap<FName, double> Boosts;
+    /** Health share per unit last tick, so a unit crossing into "near death" can be noticed exactly once. */
+    TMap<FName, double> LastHealthShare;
 };

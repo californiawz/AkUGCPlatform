@@ -147,6 +147,7 @@ private:
     /** Spectating seconds accumulated, and whether the probe already demonstrated focus mode. */
     double SpectatorSeconds = 0.0;
     bool bSpectatorModeCycled = false;
+    bool bSpectatorBoostDemoed = false;
     void UseSlot1() { RpgUseItem(1); }
     void UseSlot2() { RpgUseItem(2); }
     void UseSlot3() { RpgUseItem(3); }

@@ -823,3 +823,16 @@
 - 验证（真实数字）：Build.bat `Result: Succeeded`；定向 `RunTests AkUGC.Core.Rpg.Spectator` **5/5**（新增 `SpectatorThreat`：远处的 boss 输给眼前的 grunt、把锚点移到 boss 旁边则权重获胜且分数 > 400、权重 0 的巨额血量单位分数为 0 且永不被选、权重经文档往返保真、未声明权重的文档保持默认 1.0、负权重计 0；`SpectatorFocus` 里原来断言"分数 = 血量"改为断言"分数 = 血量 × falloff"）；全量 `Automation RunTests AkUGC` **285** 项全部通过、0 失败（上一轮 284 + 本轮 1，`Saved/Logs/RpgFull32.log`）；`python Tools/Tests/verify_rpg_lobby.py --spectate` **45/45 通过、38.0 秒**（`Saved/Acceptance/RpgLobby/20261210_121721/lobby_result.json`），证据 `mode=聚焦单位 unit=hero score=243.9`；健康链路 31/31；`Tools/Tests/verify_rpg_boundary.py` 通过。
 - 已知限制：权重是静态的（文档作者手写），不随战局变化（不会"这个 boss 正在放大招所以更值得看"）；距离衰减半径是常数 2000，与地图尺度无关（大战场里全都会衰减到 0.3h 上下）；选焦只看血量不看护甲/伤害/威胁半径；观战选焦是纯本地计算，不进快照也不入回放，复现需要同一份文档与同一批单位位置。
 - 仍未实现（对照 War3 编辑器）：按事件（放大招、濒死、击杀）动态提权；电影化运镜（推拉、环绕）；状态快照式长局重连；重连后补播中断画面；账号级身份与票据过期；不可靠通道 + 序号/确认的完整传输层；服务器权威校验与防作弊；回放播放器 UI；跨设备/跨网络的多端验收。
+
+## 第五十四轮：事件驱动的临时提权（做大事的单位，值得看几秒）
+
+- 目标：静态权重能表达"boss 比小兵重要"，但表达不了"这个 boss **刚刚**放了技能"。本轮给观战选焦加时间维度：事件临时抬高某个单位的权重，权重自己衰减回去。
+- Core（`FAkUGCRpgSpectatorCamera`）：
+  - `NoteEvent(UnitId, Amount)`：把 `Amount` 加到该单位的 boost（上限 10），`GetBoost` 返回 `1 + boost` 这个**乘子**；`GetBoostedUnits()` 给面板/日志用。
+  - 衰减：每帧 `boost *= exp(-BoostDecayPerSecond × Delta)`（`0.5/s`），低于 `MinBoost = 0.01` 就删掉，map 不会无限增长。
+  - 选焦分变成 `血量 × 文档权重 × 距离衰减 × (1 + boost)`——静态权重、几何、时间三者相乘，各自只负责一件事。
+  - **自动事件源（不需要 UE 侧额外接线）**：每帧比较单位血量占比，越过 25% 记一次"濒死"提权（+3.0）。关键是**只在跨越那一次**触发——否则一个长期 1% 血的单位会被永久提权，镜头就永远黏在它身上。
+- UE：探针在观战 3 秒后对一个焦点单位调一次 `NoteEvent(focus, 5.0)` 并打印 `SPECTATE boost=… unit=…`，让验收能看到乘子生效；正常游玩时濒死提权是自动的，不需要按键。
+- 验证（真实数字）：Build.bat `Result: Succeeded`；定向 `RunTests AkUGC.Core.Rpg.Spectator` **6/6**（新增 `SpectatorBoost`：无提权时强者胜出且乘子为 1、事件把弱者抬成焦点、约 12 秒后衰减回 1 且 map 清空、强者重新成为焦点、健康单位不触发濒死提权、越过 25% 触发一次且继续濒死不再重复提权）；全量 `Automation RunTests AkUGC` **286** 项全部通过、0 失败（上一轮 285 + 本轮 1，`Saved/Logs/RpgFull33.log`）；`python Tools/Tests/verify_rpg_lobby.py --spectate` **46/46 通过、49.7 秒**（`Saved/Acceptance/RpgLobby/20261210_124650/lobby_result.json`），证据 `SPECTATE boost=6.00 unit=hero`；健康链路 31/31；`Tools/Tests/verify_rpg_boundary.py` 通过。
+- 已知限制：事件源目前只有"濒死跨越"是自动的，技能释放/击杀还没有接（模拟层没有把这两类事件暴露给表现层，需要先在快照里加事件流）；提权不区分阵营，一个敌对单位濒死也会抢镜头（对观战来说未必错，但没有开关）；衰减率与触发量都是常数，没有按镜头节奏调过；提权只存在本地，不进快照/回放。
+- 仍未实现（对照 War3 编辑器）：技能/击杀事件流接入；按事件类型区分权重（大招 > 击杀 > 濒死）；电影化运镜（推拉、环绕）；状态快照式长局重连；重连后补播中断画面；账号级身份与票据过期；不可靠通道 + 序号/确认的完整传输层；服务器权威校验与防作弊；回放播放器 UI；跨设备/跨网络的多端验收。

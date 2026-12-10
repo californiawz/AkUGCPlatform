@@ -179,6 +179,19 @@ void AAkUGCRpgPlayerController::Tick(float DeltaSeconds)
         UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=guest SPECTATE mode switched to %s"),
             FAkUGCRpgSpectatorCamera::ModeName(SpectatorCamera.GetMode()));
     }
+    if (UAkUGCRpgNetSubsystem::LobbyProbeRequested() && bSpectatorModeCycled && !bSpectatorBoostDemoed
+        && SpectatorSeconds > 3.0)
+    {
+        // The probe demonstrates the temporal half too: an event lifts one unit's weight, and it fades on its own.
+        bSpectatorBoostDemoed = true;
+        const FName Focus = SpectatorCamera.GetFocusUnit();
+        if (!Focus.IsNone())
+        {
+            SpectatorCamera.NoteEvent(Focus, 5.0);
+            UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=guest SPECTATE boost=%.2f unit=%s"),
+                SpectatorCamera.GetBoost(Focus), *Focus.ToString());
+        }
+    }
     SpectatorLogCooldown -= DeltaSeconds;
     if (UAkUGCRpgNetSubsystem::LobbyProbeRequested() && SpectatorLogCooldown <= 0.0)
     {
