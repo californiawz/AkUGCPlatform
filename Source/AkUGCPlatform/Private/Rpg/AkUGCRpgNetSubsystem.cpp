@@ -422,9 +422,18 @@ void UAkUGCRpgNetSubsystem::HostTick(float DeltaTime)
         HostFlushInput();
     }
     DrainEvents();
-    NoteStatus(FString::Printf(TEXT("frame %d, %d/%d peers, %d released"),
-        Relay.GetSession().GetFrame(), Relay.GetConnectionCount(),
-        Relay.GetSession().GetPlayerCount(), Relay.GetReleasedFrames()));
+    // A deduplicated status line hides the one number that matters when something stops: whether the clock moved.
+    // Once a second, unconditionally.
+    static double NextMeterSeconds = 0.0;
+    const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+    if (Now >= NextMeterSeconds)
+    {
+        NextMeterSeconds = Now + 1.0;
+        UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNetMeter] host frame=%d released=%d peers=%d/%d recording=%d history=%d..%d"),
+            Relay.GetSession().GetFrame(), Relay.GetReleasedFrames(), Relay.GetConnectionCount(),
+            Relay.GetSession().GetPlayerCount(), Recorder.IsRecording() ? 1 : 0, History.GetOldestFrame(),
+            History.GetNewestFrame());
+    }
 }
 
 void UAkUGCRpgNetSubsystem::GuestTick(float DeltaTime)
