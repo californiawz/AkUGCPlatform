@@ -191,10 +191,13 @@ def verify(args):
         if args.fault:
             fault_args += [f"-RpgNetDrop={args.drop}", f"-RpgNetStall={args.stall}",
                            f"-RpgNetStallAt={args.stall_at}"]
-        if args.spectate:
+        if args.spectate or args.state_resync:
             # The degrade path on its own: no loss injection at all, the guest gives up its seat on purpose once the
             # room has actually been running for a while.
             fault_args += ["-RpgLobbyProbeSpectateOnly=1", f"-RpgLobbyProbeSpectateAt={args.spectate_at}"]
+        if args.state_resync:
+            # ...and then it takes the host's world instead of replaying the match from frame 0.
+            fault_args += ["-RpgLobbyProbeStateResync=1"]
         guest, handle, guest_args = launch(editor, project, "guest", f"127.0.0.1:{port}", output,
                                            ["-RpgNet=join", "-RpgPlayer=guest", "-RpgLobbyProbe=1", *fault_args])
         processes.append(guest)
@@ -206,7 +209,7 @@ def verify(args):
         host.wait_for(f"{PROBE} role=host frame=", 180)
         # The guest now simulates too: it loads the host's document, applies the host's frames and reports a hash
         # per frame, so its own frame counter has to move.
-        if not (args.waiting or args.rejoin or args.spectate):
+        if not (args.waiting or args.rejoin or args.spectate or args.state_resync):
             # In the waiting scenario the guest is *supposed* to never apply a frame; asking for one would just
             # burn the timeout and hide the state the run is about. The spectator run degrades too early to promise
             # an interpolation line, and its own evidence below is stronger.
@@ -219,11 +222,11 @@ def verify(args):
             guest.wait_for("frame dropped in transit", 120)
             guest.wait_for("RECOVERED frame", 120)
             time.sleep(1.0)
-        if args.spectate:
+        if args.spectate or args.state_resync:
             guest.wait_for("role=guest link=5", 180)
             # The probe needs time: two camera modes, an event boost, and the host needs long enough to actually kill
             # something so the spectator's event counter has something in it.
-            time.sleep(12.0)
+            time.sleep(12.0 if args.spectate else 6.0)
         if args.rejoin:
             # Kicked, then re-admitted from the recording: both halves are evidence, in that order. The failure drill
             # does not require the kick to be logged as a state change - it retries fast enough to pass through it.
@@ -265,7 +268,7 @@ def verify(args):
             checks.append({"check": name, "passed": bool(ok), "detail": detail})
 
         # A waiting/kicked guest has no frames to talk about, so the healthy-guest checks are not applicable there.
-        healthy = not args.waiting and not args.rejoin and not args.spectate
+        healthy = not args.waiting and not args.rejoin and not args.spectate and not args.state_resync
         check("host_sees_itself", host_self == "host", f"self={host_self}")
         check("guest_knows_its_seat_name", guest_self == "guest", f"self={guest_self}")
         both_opened = (re.search(r"\[AkUGCRpgLobbyProbe\] role=host panel=1", host_text) is not None
@@ -360,7 +363,7 @@ def verify(args):
                   f"gaps={last_gaps} stalls={last_stalls}")
             check("fault_run_logged_the_armed_switch", f"faultdrop={args.drop:.1f}%" in guest_text,
                   f"faultdrop={args.drop:.1f}%")
-        if args.spectate:
+        if args.spectate or args.state_resync:
             host_only = read(output / "host.log")
             guest_log = read(output / "guest.log")
             frames = re.findall(r"guest: frame (\d+)", guest_log)
@@ -565,6 +568,27 @@ def verify(args):
             check("host_timed_the_guest_out", 3 in links and "KICKED:" in guest_text, f"links={links}")
             check("kicked_reason_names_the_timeout", "KICKED:" in guest_text and "超时" in guest_text,
                   tail(guest_text, 3))
+        if args.state_resync:
+            adopted = re.search(r"STATE ADOPTED frame=(\d+) hash=([0-9a-f]{64}) next=(\d+)", guest_text)
+            check("spectator_adopted_the_host_state", adopted is not None,
+                  adopted.group(0) if adopted else "no STATE ADOPTED line")
+            if adopted:
+                check("adoption_moved_the_clock_past_that_frame",
+                      int(adopted.group(3)) == int(adopted.group(1)) + 1,
+                      f"frame={adopted.group(1)} next={adopted.group(3)}")
+            exported = re.search(r"state export for 'guest': frame=(\d+) bytes=(\d+)", host_text)
+            check("host_exported_the_state_of_a_finished_frame", exported is not None,
+                  exported.group(0) if exported else "no state export line")
+            if exported:
+                check("the_pack_is_one_message_not_a_replay",
+                      0 < int(exported.group(2)) < 512 * 1024, f"bytes={exported.group(2)}")
+                check("the_exported_frame_is_the_adopted_one",
+                      adopted is None or int(exported.group(1)) >= int(adopted.group(1)),
+                      f"exported={exported.group(1)} adopted={adopted.group(1) if adopted else None}")
+            reported = re.findall(r"(\d+) hashes reported", guest_text)
+            check("the_adopter_kept_reporting_hashes",
+                  bool(reported) and int(reported[-1]) > 0,
+                  f"reported={reported[-1] if reported else 0}")
         if args.transport_drop:
             dropped = "frame dropped in transit" in guest_text
             requested = "resent" in host_text or "resent" in guest_text
@@ -597,6 +621,7 @@ def verify(args):
             "rejoin_hole": args.rejoin_hole,
             "rejoin_fail": bool(args.rejoin_fail),
             "spectate": bool(args.spectate),
+            "state_resync": bool(args.state_resync),
             "drop_budget": args.drop_budget,
             "duration_seconds": round(time.monotonic() - started, 1),
             "host_snapshot": host_sig,
@@ -646,6 +671,8 @@ def main():
                         help="degrade to spectator once the room has applied this many frames")
     parser.add_argument("--spectate", action="store_true",
                         help="kick the guest and let it degrade straight to spectator")
+    parser.add_argument("--state-resync", action="store_true",
+                        help="spectate, then take the host's state pack instead of replaying the match")
     parser.add_argument("--rejoin-fail", action="store_true",
                         help="lose chunks periodically until the budget runs out: first attempt fails, retry succeeds")
     parser.add_argument("--drop-budget", type=int, default=8,

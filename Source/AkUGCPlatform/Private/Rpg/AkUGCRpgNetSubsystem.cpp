@@ -4,6 +4,7 @@
 #include "Rpg/AkUGCRpgLobbyView.h"
 #include "Rpg/AkUGCRpgSpectator.h"
 #include "Rpg/AkUGCRpgRuntime.h"
+#include "Rpg/AkUGCRpgStatePack.h"
 #include "Rpg/AkUGCRpgPackage.h"
 #include "Rpg/AkUGCRpgWorldSubsystem.h"
 #include "Engine/World.h"
@@ -1093,6 +1094,85 @@ void UAkUGCRpgNetSubsystem::GuestRejoinChunk(int32 Index, int32 ChunkCount, cons
     UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] REJOINED frame=%d replayed=%d of %d applied=%d"), Client.GetFrame(),
         RejoinProgress.GetApplied(), RejoinProgress.GetTotal(), Client.GetAppliedFrames());
     NoteStatus(FString::Printf(TEXT("rejoined at frame %d"), Client.GetFrame()));
+}
+
+bool UAkUGCRpgNetSubsystem::HostExportState(AAkUGCRpgPlayerController* PC, FName Player, const FString& Ticket,
+    FString& OutPackJson, FString& OutMessage)
+{
+    if (Role != EAkUGCRpgRoomRole::Host || !PC || Player.IsNone())
+    {
+        OutMessage = TEXT("only the host exports a state");
+        return false;
+    }
+    // Same identity check as a rejoin: the pack is a whole authoritative world, so handing it out on a self-reported
+    // name would let anyone watch (and, worse, mirror) a match they were never seated in.
+    FString TicketError;
+    if (!Tickets.Verify(Player, Ticket, &TicketError))
+    {
+        OutMessage = TicketError;
+        UE_LOG(LogTemp, Warning, TEXT("[AkUGCRpgNet] state export refused: %s"), *TicketError);
+        return false;
+    }
+    UAkUGCRpgWorldSubsystem* RpgSubsystem = Rpg();
+    if (!RpgSubsystem)
+    {
+        OutMessage = TEXT("no simulation is running");
+        return false;
+    }
+    FAkUGCRpgStatePack Pack;
+    FString Error;
+    if (!Relay.ExportState(RpgSubsystem->GetRuntimeMutable(), Pack, &Error))
+    {
+        OutMessage = Error;
+        UE_LOG(LogTemp, Warning, TEXT("[AkUGCRpgNet] state export refused: %s"), *Error);
+        return false;
+    }
+    if (!FAkUGCRpgStatePack::Serialize(Pack, OutPackJson, &Error))
+    {
+        OutMessage = Error;
+        return false;
+    }
+    OutMessage = FString::Printf(TEXT("state of frame %d (%d bytes)"), Pack.Frame, Pack.State.Num());
+    UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] state export for '%s': frame=%d bytes=%d hash=%s"),
+        *Player.ToString(), Pack.Frame, Pack.State.Num(), *Pack.Hash);
+    return true;
+}
+
+bool UAkUGCRpgNetSubsystem::GuestAdoptState(const FString& PackJson, FString& OutMessage)
+{
+    if (Role != EAkUGCRpgRoomRole::Guest)
+    {
+        OutMessage = TEXT("only a guest adopts a state");
+        return false;
+    }
+    UAkUGCRpgWorldSubsystem* RpgSubsystem = Rpg();
+    if (!RpgSubsystem)
+    {
+        OutMessage = TEXT("no simulation is running");
+        return false;
+    }
+    FAkUGCRpgStatePack Pack;
+    FString Error;
+    if (!FAkUGCRpgStatePack::Deserialize(PackJson, Pack, &Error))
+    {
+        OutMessage = Error;
+        UE_LOG(LogTemp, Warning, TEXT("[AkUGCRpgNet] state adopt refused: %s"), *Error);
+        return false;
+    }
+    if (!Client.AdoptState(Pack, RpgSubsystem->GetRuntimeMutable(), &Error))
+    {
+        OutMessage = Error;
+        UE_LOG(LogTemp, Warning, TEXT("[AkUGCRpgNet] state adopt refused: %s"), *Error);
+        return false;
+    }
+    // Presentation follows the simulation: the adopted frame is a fresh anchor, so the interpolator must not blend
+    // across the gap between where this machine was and where the host already is.
+    RpgSubsystem->RefreshPresentation();
+    OutMessage = FString::Printf(TEXT("adopted frame %d"), Pack.Frame);
+    UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] STATE ADOPTED frame=%d hash=%s next=%d"), Pack.Frame, *Pack.Hash,
+        Client.GetFrame());
+    NoteStatus(FString::Printf(TEXT("adopted the host state at frame %d"), Pack.Frame));
+    return true;
 }
 
 bool UAkUGCRpgNetSubsystem::HostSpectate(AAkUGCRpgPlayerController* PC, FString& OutMessage)
@@ -2380,6 +2460,23 @@ void UAkUGCRpgNetSubsystem::LobbyProbeTick(float DeltaTime)
         PC->ServerRpgSpectate();
         UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=guest spectating after %d failed rejoin attempt(s)"),
             ProbeRejoinAttempts);
+    }
+    // State-resync probe: a spectator that never saw frame 0 takes the host's world instead of replaying it. It runs
+    // once the machine is actually spectating, so the request arrives while frames are flowing (the case the replay
+    // path was worst at: the recorder no longer covers the start of the match).
+    static const bool bStateResyncProbe = []
+    {
+        FString Value;
+        return FParse::Value(FCommandLine::Get(), TEXT("RpgLobbyProbeStateResync="), Value)
+            && !Value.IsEmpty() && Value != TEXT("0");
+    }();
+    if (PC && bStateResyncProbe && !bLobbyProbeStateResyncSent && Link.IsSpectating()
+        && Client.GetFrame() >= SpectateAtFrame)
+    {
+        bLobbyProbeStateResyncSent = true;
+        UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=guest state resync requested at frame %d"),
+            Client.GetFrame());
+        PC->RequestStateResync();
     }
     // Spectator panel read-out: the same numbers the HUD draws, logged so the acceptance run can assert them.
     if (Link.IsSpectating() && !bLobbyProbePanelLogged)

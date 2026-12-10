@@ -459,6 +459,15 @@ public:
     bool AdvanceTime(double DeltaSeconds, FString* Error = nullptr);
     const FAkUGCRpgDocument& GetDocument() const { return Document; }
     FAkUGCRpgSnapshot GetSnapshot() const { return Snapshot; }
+    /**
+     * Replaces the whole simulation state with `In` - the adoption path for a peer that never saw frame 0.
+     *
+     * A late spectator cannot always replay the match (the host would have to keep every command ever issued), so it
+     * takes the host's state instead and carries on from there. The document must already be loaded and the state must
+     * be a started world; everything the runtime derives from the state (the nav grid, which doodads no longer block)
+     * is rebuilt here rather than trusted from the caller.
+     */
+    bool ImportState(const FAkUGCRpgSnapshot& In, FString* Error = nullptr);
     /** Audio layer drain: drops the cues it has already played. Cues are a snapshot ring, so the presentation
      * consumer calls this once per frame; dropping them never changes simulation state.
      */

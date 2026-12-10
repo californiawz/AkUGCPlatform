@@ -1025,3 +1025,47 @@
 - 状态快照式重同步（不重放、直接收状态）仍未做；`DebugTrace` 之类调试态仍不入哈希（有意）。
 - 观战端事件断言仍为信息性（本轮 `events=3`，未提升为强断言，避免把已绿的验收改成看运气）。
 - 隐状态入哈希会改变所有历史哈希值：跨版本混连本就被地图哈希拒绝，故无兼容问题，但外部若缓存过哈希需重算。
+
+## 第六十六轮：状态快照式重同步（观战者不再重放整局）
+
+**目标**：把观战重同步从「从 frame 0 重放整局命令」换成「主机把当前帧的世界打包发过去，客机接管后继续跟随」，并证明接管后哈希立刻一致。
+
+**做了什么**
+
+1. 新增 Core 模块 `Rpg/AkUGCRpgStatePack.{h,cpp}`：
+   - `FAkUGCRpgStateCodec::Stream` 逐字段手写整个 `FAkUGCRpgSnapshot`（变量/数组/作用域/背包/单位/玩家/消息/音效/战斗事件/计数器/禁用触发器/计时器/生成序号/地面物品/任务/装饰物/对话框/区域成员）。
+   - 故意不走反射：每个字段只在一处列出，模拟状态加了字段却没进包会在用例里炸，而不是安静地失步。
+   - `Random` 是 `FRandomStream`，没有 seed setter，所以包里写 `(InitialSeed, CurrentSeed)`，恢复时用引擎自己的 `GetUnsignedInt()` 往前走到同一位置（上限 1M 次，损坏包直接拒绝而不是空转）。
+   - `FAkUGCRpgStatePack` 是线格式：`{format, version, frame, state(sha-256), bytes(base64)}`，每次导出实测 **1552 字节**。
+2. `FAkUGCRpgRuntime::ImportState`：接管整份快照，并要求文档已加载、状态是跑起来的世界；接管后按包里的「已破坏装饰物」重建导航网格（路由是派生量，不该信对方传）。
+3. `FAkUGCRpgLockstepSession::AdoptState`：把时钟跳到 `InFrame + 1`、清空缓冲命令、清掉失步闩锁，把主机哈希记为锚点。
+4. `FAkUGCRpgRoomRelay::ExportState`（主机，导出「刚刚跑完那一帧」的状态与哈希）与 `FAkUGCRpgRoomClient::AdoptState`（客机）：后者**先导入到运行时的副本**再比对哈希，不一致就整包拒绝且本地世界分毫不变；一致才真接管，并把 `<= 接管帧` 的缓冲帧丢掉。
+5. UE 侧接线：`ServerRpgStateRequest` / `ClientRpgStateSnapshot` 两个 RPC，主机侧沿用重连的票据校验（状态包等于一整个权威世界，不能凭自报名字领取）；探针开关 `-RpgLobbyProbeStateResync=1`，观战态且帧数到阈值后请求一次。
+6. 验收脚本新增 `--state-resync`（与 `--spectate-at` 组合）：断言「客机确实接管」「接管后时钟正好越过该帧」「主机导出的是一帧的状态而不是重放」「包在预算内」「接管后仍在回报哈希」。
+
+**新增测试**（`AkUGC.Core.Rpg.*`，2 个）
+
+- `StatePackRoundTrip`：跑 6 帧真实移动 → 编码/解码 → 新运行时 `ImportState` → 哈希与主机完全一致；**随机流的下一次 roll 也一致**；再走一遍 JSON 封装（序列化/反序列化/解码）仍一致。
+- `StateAdoption`：主机 5 帧后导包 → 篡改哈希的包被拒且客机哈希与时钟都没动 → 真包被接管（哈希一致、时钟 = 接管帧+1）→ 之后 3 帧用真实广播继续推进，客机每帧哈希都跟主机一致（**不重放**）。
+
+**验证（真实数字）**
+
+- 编译：`Result: Succeeded`。
+- 全量回归：`Automation RunTests AkUGC` **293/293**，0 失败（上一轮 291 + 本轮 2）。
+- 职责门禁：`verify_rpg_boundary.py` 通过。
+- 房间验收（健康链路）：**32/32**，rc=0。
+- 观战链路回归：`--spectate` **49/49**，rc=0，`host.log` 中 `desync` 计数 **0**。
+- 本轮新验收：`--state-resync --spectate-at 60` **55/55**，rc=0。真跑证据：
+  - 客机：`role=guest state resync requested at frame 5…` → `STATE ADOPTED frame=59 hash=cedaae6e…0222 next=60`
+  - 主机：`state export for 'guest': frame=59 bytes=1552 hash=cedaae6e…0222`
+  - 接管后客机继续跟到 `spectating at frame 218 (0 buffered, 158 hashes reported)`，主机 `desync` 计数 **0** —— 即接管后每一帧哈希都与主机一致。
+
+**已知的红（不在本轮范围）**
+
+- `verify_rpg_lobby.py --rejoin`（干净重连演练）超时在等待 `role=guest link=3`。**这是既有漂移，不是本轮引入**：把本轮改动 `git stash` 后重新编译同一台机器跑同一条命令，仍然卡在同一个标记上。真日志里客机确实被踢了 8 次（`KICKED: 主机判定你超时`）并且每次都 `REJOINED frame=N`，只是第 47 轮加的「重试看门狗」让 `Kicked` 阶段在探针采样前就被 `Rejoining` 覆盖，脚本等待的 `link=3` 再也采不到。要么把等待换成 `KICKED:`（真证据），要么让看门狗在 Kicked 上停一拍；下一轮处理，本轮不动它以免把红改绿。
+
+**边界与仍未做的**
+
+- 状态包目前只在「观战者主动请求」时下发；掉队后的自动重同步（缺帧超过历史窗口 → 自动请求状态包）还没接进客机的主循环。
+- `DebugTrace` 故意不进包（本地诊断产物），`SoundEvents`/`Messages` 会随包过去（属于表现层环形缓冲，接管后由主机的历史覆盖）。
+- 状态包跨版本不兼容由 `format/version` 拒绝；同版本但模拟代码不同则会哈希不一致 → 整包拒绝（这正是想要的）。

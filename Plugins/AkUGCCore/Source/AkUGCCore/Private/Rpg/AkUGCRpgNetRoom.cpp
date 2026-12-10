@@ -639,6 +639,28 @@ bool FAkUGCRpgRoomRelay::Tick(double DeltaSeconds, FAkUGCRpgRuntime& Runtime,
     return true;
 }
 
+bool FAkUGCRpgRoomRelay::ExportState(const FAkUGCRpgRuntime& Runtime, FAkUGCRpgStatePack& Out, FString* Error) const
+{
+    if (!bConfigured)
+    {
+        Fail(Error, TEXT("room relay is not configured"));
+        return false;
+    }
+    if (Session.GetFrame() <= 0)
+    {
+        Fail(Error, TEXT("no frame has run yet, so there is no state to export"));
+        return false;
+    }
+    if (!FAkUGCRpgStateCodec::Encode(Runtime.GetSnapshot(), Out.State, Error))
+    {
+        return false;
+    }
+    // The session counts the *next* frame; the state belongs to the one that just finished.
+    Out.Frame = Session.GetFrame() - 1;
+    Out.Hash = Session.GetFrameHash();
+    return Out.IsValid(Error);
+}
+
 bool FAkUGCRpgRoomRelay::ReportHash(FName Player, int32 Frame, const FString& Hash, FString* Error)
 {
     if (!bConfigured)
@@ -788,6 +810,52 @@ bool FAkUGCRpgRoomClient::ReceiveFrameJson(const FString& Json, FString* Error)
         return false;
     }
     return ReceiveFrame(Parsed, Error);
+}
+
+bool FAkUGCRpgRoomClient::AdoptState(const FAkUGCRpgStatePack& Pack, FAkUGCRpgRuntime& Runtime, FString* Error)
+{
+    if (!bConfigured)
+    {
+        Fail(Error, TEXT("room client is not configured"));
+        return false;
+    }
+    if (!Pack.IsValid(Error))
+    {
+        return false;
+    }
+    FAkUGCRpgSnapshot State;
+    if (!FAkUGCRpgStateCodec::Decode(Pack.State, State, Error))
+    {
+        return false;
+    }
+    // Imported into a copy first: the same world on two processes must hash the same, and a pack that does not must
+    // leave this peer's simulation exactly as it was - not half replaced and then refused.
+    FAkUGCRpgRuntime Candidate = Runtime;
+    if (!Candidate.ImportState(State, Error))
+    {
+        return false;
+    }
+    const FString LocalHash = FAkUGCRpgStateHasher::Hash(Candidate);
+    if (LocalHash != Pack.Hash)
+    {
+        Fail(Error, FString::Printf(
+            TEXT("adopted state of frame %d hashes %s locally but %s on the host"), Pack.Frame, *LocalHash, *Pack.Hash));
+        return false;
+    }
+    Runtime = MoveTemp(Candidate);
+    if (!Session.AdoptState(Pack.Frame, Pack.Hash, Error))
+    {
+        return false;
+    }
+    // History is the host's; only frames after the adoption can still be applied here.
+    for (auto It = Buffered.CreateIterator(); It; ++It)
+    {
+        if (It.Key() <= Pack.Frame)
+        {
+            It.RemoveCurrent();
+        }
+    }
+    return true;
 }
 
 bool FAkUGCRpgRoomClient::ApplyReady(FAkUGCRpgRuntime& Runtime, TArray<FAkUGCRpgRoomApplyReport>& OutReports,

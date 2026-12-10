@@ -175,6 +175,27 @@ namespace AkUGCRpgRuntimePrivate
     }
 }
 
+bool FAkUGCRpgRuntime::ImportState(const FAkUGCRpgSnapshot& In, FString* Error)
+{
+    using namespace AkUGCRpgRuntimePrivate;
+    if (!bLoaded) { return Fail(Error, TEXT("no map is loaded; a state pack cannot be adopted onto nothing")); }
+    if (!In.bStarted) { return Fail(Error, TEXT("state pack is not a started world")); }
+    if (!FMath::IsFinite(In.ElapsedGameSeconds) || In.ElapsedGameSeconds < 0.0)
+    {
+        return Fail(Error, TEXT("state pack has an invalid game clock"));
+    }
+    Snapshot = In;
+    // The debugger trace is local diagnostic output, not simulation: a peer must never adopt another machine's.
+    Snapshot.DebugTrace.Reset();
+    // Routing is derived, not stored: rebuilding it from the adopted doodads keeps the gaps the match already broke.
+    if (bHasNavGrid || AkUGCRpgHasHeightmap(Document))
+    {
+        const TSet<FName> Broken = BrokenDoodads(Snapshot);
+        bHasNavGrid = AkUGCRpgBuildNavGrid(Document, NavGrid, &Broken);
+    }
+    return true;
+}
+
 bool FAkUGCRpgRuntime::Load(const FAkUGCRpgDocument& InDocument, FString* Error)
 {
     if (!FAkUGCRpgDocumentCodec::Validate(InDocument, Error)) { return false; }

@@ -611,6 +611,35 @@ bool FAkUGCRpgLockstepSession::Submit(const FString& CommandJson, FString* Error
     return SubmitCommand(Command, Error);
 }
 
+bool FAkUGCRpgLockstepSession::AdoptState(int32 InFrame, const FString& InHash, FString* Error)
+{
+    if (!IsConfigured())
+    {
+        Fail(Error, TEXT("lockstep session is not configured"));
+        return false;
+    }
+    if (InFrame < 0)
+    {
+        Fail(Error, FString::Printf(TEXT("cannot adopt a state from frame %d"), InFrame));
+        return false;
+    }
+    if (InHash.Len() != 64)
+    {
+        Fail(Error, TEXT("adopted state hash is not a sha-256 hex digest"));
+        return false;
+    }
+    // Buffered commands belong to a candidate history that no longer applies: the adopter starts at InFrame + 1.
+    Pending.Reset();
+    Frame = InFrame + 1;
+    FrameHash = InHash;
+    bDesync = false;
+    DesyncFrame = INDEX_NONE;
+    DesyncDetail.Reset();
+    RejectedCommands = 0;
+    LastRejectedReason.Reset();
+    return true;
+}
+
 bool FAkUGCRpgLockstepSession::SubmitCommand(const FAkUGCRpgNetCommand& Command, FString* Error)
 {
     if (!IsConfigured())

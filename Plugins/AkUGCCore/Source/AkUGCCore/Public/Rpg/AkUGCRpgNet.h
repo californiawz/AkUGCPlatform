@@ -140,6 +140,15 @@ public:
     const FString& GetFrameHash() const { return FrameHash; }
     int32 GetAdvancedFrames() const { return Frame; }
 
+    /**
+     * Moves the clock to the frame after an adopted state: `InFrame` is a frame that already ran somewhere else.
+     *
+     * Everything buffered is dropped (those frames describe a history this peer never applied) and any desync latch
+     * is cleared, because adopting a state is how a peer that fell behind rejoins without replaying from frame 0.
+     * The hash is stored as the anchor the next comparison is made against.
+     */
+    bool AdoptState(int32 InFrame, const FString& InHash, FString* Error = nullptr);
+
     bool HasCommand(int32 Frame, FName Player) const;
     /** Slots that still owe a command for this frame; empty means the frame is ready to run. */
     TArray<FName> WaitingFor(int32 Frame) const;

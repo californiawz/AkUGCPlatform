@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Rpg/AkUGCRpgNet.h"
+#include "Rpg/AkUGCRpgStatePack.h"
 
 struct FAkUGCRpgDocument;
 class FAkUGCRpgRuntime;
@@ -166,6 +167,14 @@ public:
     bool IsSpectator(FName Player) const { return Spectators.Contains(Player); }
     int32 GetSpectatorCount() const { return Spectators.Num(); }
 
+    /**
+     * The state of the last completed frame, packed for a peer that cannot replay the match.
+     *
+     * The relay owns the frame clock but not the world, so the runtime is passed in: the pack must describe exactly
+     * the frame the session just finished, otherwise the adopter would start from a state nobody ever had.
+     */
+    bool ExportState(const FAkUGCRpgRuntime& Runtime, struct FAkUGCRpgStatePack& Out, FString* Error = nullptr) const;
+
     /** Compares a peer's checksum with the host's. First mismatch latches the desync and closes the room. */
     bool ReportHash(FName Player, int32 Frame, const FString& Hash, FString* Error = nullptr);
     bool FindHostHash(int32 Frame, FString& OutHash) const;
@@ -249,6 +258,15 @@ public:
      * Stops at the first gap; whatever is left stays buffered.
      */
     bool ApplyReady(FAkUGCRpgRuntime& Runtime, TArray<FAkUGCRpgRoomApplyReport>& OutReports, FString* Error = nullptr);
+
+    /**
+     * Adopts a host state pack instead of replaying frames 0..N.
+     *
+     * The world is imported first and hashed *before* the clock moves: a pack that does not reproduce the host's hash on
+     * this machine is a broken pack (or a different build), and taking it would only move the desync a few frames on.
+     * Only frames after the adopted one stay buffered - everything below describes a history this peer never ran.
+     */
+    bool AdoptState(const FAkUGCRpgStatePack& Pack, FAkUGCRpgRuntime& Runtime, FString* Error = nullptr);
 
     FAkUGCRpgLockstepSession& GetSession() { return Session; }
     const FAkUGCRpgLockstepSession& GetSession() const { return Session; }

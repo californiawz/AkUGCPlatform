@@ -408,6 +408,56 @@ void AAkUGCRpgPlayerController::RpgRejoin(const FString& Args)
     RequestRejoin();
 }
 
+void AAkUGCRpgPlayerController::RequestStateResync()
+{
+    auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr;
+    if (!Net)
+    {
+        return;
+    }
+    const FString SeatName = Net->GetLocalLobbyName().ToString();
+    const FString Ticket = Net->GetRejoinTicket();
+    UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] state resync requested as '%s' ticket=%s"), *SeatName,
+        Ticket.IsEmpty() ? TEXT("<none>") : TEXT("<held>"));
+    ServerRpgStateRequest(SeatName, Ticket);
+}
+
+void AAkUGCRpgPlayerController::ServerRpgStateRequest_Implementation(const FString& RequestedSlot,
+    const FString& Ticket)
+{
+    auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr;
+    if (!Net)
+    {
+        return;
+    }
+    FName SeatName = Net->GetLobbyPlayerName(this);
+    if (SeatName.IsNone() && !RequestedSlot.IsEmpty())
+    {
+        SeatName = FName(*RequestedSlot);
+    }
+    FString PackJson;
+    FString Message;
+    const bool bOk = Net->HostExportState(this, SeatName, Ticket, PackJson, Message);
+    UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobby] state request '%s': %s"), *SeatName.ToString(),
+        bOk ? *Message : *FString::Printf(TEXT("refused: %s"), *Message));
+    if (bOk)
+    {
+        ClientRpgStateSnapshot(PackJson);
+    }
+}
+
+void AAkUGCRpgPlayerController::ClientRpgStateSnapshot_Implementation(const FString& PackJson)
+{
+    auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr;
+    if (!Net)
+    {
+        return;
+    }
+    FString Message;
+    const bool bOk = Net->GuestAdoptState(PackJson, Message);
+    UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobby] state adopt (%d): %s"), bOk ? 1 : 0, *Message);
+}
+
 void AAkUGCRpgPlayerController::ServerRpgRejoin_Implementation(const FString& RequestedSlot,
     const FString& Ticket)
 {

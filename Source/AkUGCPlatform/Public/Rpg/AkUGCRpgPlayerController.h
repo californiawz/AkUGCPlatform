@@ -57,6 +57,8 @@ public:
     void RpgRejoin(const FString& Args);
     /** The one path both the R key and the probe take, so the acceptance run exercises the player's entry. */
     void RequestRejoin();
+    /** Asks the host for a state pack instead of a replay (see ServerRpgStateRequest). */
+    void RequestStateResync();
     /** T: cycle the side a spectator follows. */
     void CycleSpectatorFollow();
     /** M: cycle the spectator camera between the side's centroid and a single unit. */
@@ -115,6 +117,18 @@ public:
     /** Host -> guest: one slice of the replay, so a long rejoin has visible progress instead of one big payload. */
     UFUNCTION(Client, Reliable)
     void ClientRpgRejoinChunk(int32 Index, int32 ChunkCount, const TArray<FString>& Frames);
+    /**
+     * Guest -> host: "send me the state of the frame you are on instead of the replay".
+     *
+     * A replay needs the host to still hold the whole command log; a state pack is one message and works at any point
+     * in the match. Same ticket as a rejoin, because it hands out the whole world.
+     */
+    UFUNCTION(Server, Reliable)
+    void ServerRpgStateRequest(const FString& RequestedSlot, const FString& Ticket);
+    /** Host -> guest: one state pack; the guest adopts it and continues from the frame it describes. */
+    UFUNCTION(Client, Reliable)
+    void ClientRpgStateSnapshot(const FString& PackJson);
+
     /** Guest -> host: which chunks it holds, highest first. Bit i of Bitmap means (Highest - i) is held. */
     UFUNCTION(Server, Reliable)
     void ServerRpgRejoinAck(int32 Highest, int32 Bitmap);

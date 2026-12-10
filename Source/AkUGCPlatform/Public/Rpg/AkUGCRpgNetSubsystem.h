@@ -152,6 +152,17 @@ public:
     void HostRejoinAck(AAkUGCRpgPlayerController* PC, int32 Highest, uint32 Bitmap, FString& OutMessage);
     /** Host: this connection will never play again in this match; its seat becomes a spectator seat. */
     bool HostSpectate(AAkUGCRpgPlayerController* PC, FString& OutMessage);
+    /**
+     * Host: pack the state of the frame that just finished, for a peer that cannot replay the match.
+     *
+     * The replay path hands over a command log; this hands over the world it produced. It is the only way to admit a
+     * spectator after the recorder no longer covers the start of the match, and it is bound in time: the pack is only
+     * useful if it describes a frame the adopter can continue from.
+     */
+    bool HostExportState(AAkUGCRpgPlayerController* PC, FName Player, const FString& Ticket, FString& OutPackJson,
+        FString& OutMessage);
+    /** Guest: adopt a host state pack instead of replaying, then keep receiving frames from there. */
+    bool GuestAdoptState(const FString& PackJson, FString& OutMessage);
     int32 GetSpectatorCount() const { return Relay.GetSpectatorCount(); }
     int32 GetRejoinChunkIndex() const { return RejoinChunkIndex; }
     /** Guest: frames buffered but not applied yet, and whether the client is waiting on a hole. */
@@ -248,6 +259,8 @@ private:
     bool bLobbyProbeRejoinSent = false;
     bool bLobbyProbeBadTicketSent = false;
     bool bLobbyProbePanelLogged = false;
+    /** Probe: whether the state-resync request has already gone out, so it is not repeated every tick. */
+    bool bLobbyProbeStateResyncSent = false;
     /** Probe: the host attacks the nearest enemy periodically, so a spectator sees real kills and casts. */
     double LobbyProbeNextAttackSeconds = 0.0;
     int32 LobbyProbeAttacks = 0;
