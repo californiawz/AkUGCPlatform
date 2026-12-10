@@ -439,6 +439,51 @@ FVector FAkUGCRpgRuntime::ResolveSeparation(const FAkUGCRpgSnapshot& State, cons
     return Resolved;
 }
 
+FVector FAkUGCRpgRuntime::AvoidCrowd(const FAkUGCRpgSnapshot& State, const FAkUGCRpgUnitState& Unit,
+    const FVector& SteerGoal) const
+{
+    const double MyRadius = RadiusOf(Unit);
+    FVector ToGoal(SteerGoal.X - Unit.Location.X, SteerGoal.Y - Unit.Location.Y, 0.0);
+    const double GoalLength = ToGoal.Size2D();
+    if (GoalLength <= KINDA_SMALL_NUMBER)
+    {
+        return SteerGoal;
+    }
+    ToGoal /= GoalLength;
+    // Walk the neighbours that sit ahead of us, closest to our line first: that is the one to go around.
+    const FAkUGCRpgUnitState* Blocker = nullptr;
+    double BlockerAlong = TNumericLimits<double>::Max();
+    double BlockerSide = 0.0;
+    for (const FAkUGCRpgUnitState& Other : State.Units)
+    {
+        if (Other.Id == Unit.Id || !Other.bAlive) { continue; }
+        const FVector Offset(Other.Location.X - Unit.Location.X, Other.Location.Y - Unit.Location.Y, 0.0);
+        const double Along = FVector::DotProduct(Offset, ToGoal);
+        if (Along <= 0.0 || Along > GoalLength) { continue; }
+        const double Side = Offset.X * ToGoal.Y - Offset.Y * ToGoal.X;
+        const double Clearance = FMath::Abs(Side);
+        const double Needed = MyRadius + RadiusOf(Other);
+        if (Clearance >= Needed) { continue; }
+        if (Along < BlockerAlong)
+        {
+            Blocker = &Other;
+            BlockerAlong = Along;
+            BlockerSide = Side;
+        }
+    }
+    if (!Blocker)
+    {
+        return SteerGoal;
+    }
+    // Step around it on the side it is already biased to; an exactly centred blocker is passed on the left, which is
+    // the same choice on every peer.
+    const double Needed = MyRadius + RadiusOf(*Blocker) + 20.0;
+    const FVector Side(ToGoal.Y, -ToGoal.X, 0.0);
+    const double Sign = BlockerSide >= 0.0 ? -1.0 : 1.0;
+    return FVector(Blocker->Location.X + Side.X * Needed * Sign, Blocker->Location.Y + Side.Y * Needed * Sign,
+        SteerGoal.Z);
+}
+
 FVector FAkUGCRpgRuntime::FindFreeDestination(const FAkUGCRpgSnapshot& State, const FAkUGCRpgUnitState& Unit,
     const FVector& Desired) const
 {
@@ -2094,6 +2139,9 @@ bool FAkUGCRpgRuntime::Simulate(FAkUGCRpgSnapshot& State, double DeltaSeconds, i
             }
             if (!U.Path.IsEmpty()) { SteerGoal = U.Path[0]; }
         }
+        // A body on the line is walked around, not pushed through: the steer goal becomes a point beside it. Once the
+        // unit passes it the geometry stops matching, so the unit is back on its own route without any bookkeeping.
+        SteerGoal = AvoidCrowd(State, U, SteerGoal);
         const FVector Delta = SteerGoal - U.Location;
         const double Distance = Delta.Size();
         const double GoalDistance = FVector::Dist2D(U.Location, Goal);

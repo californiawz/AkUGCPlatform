@@ -1174,4 +1174,92 @@ bool FAkUGCRpgBodyCollisionTest::RunTest(const FString& Parameters)
         static_cast<int32>(Walker->Order), static_cast<int32>(EAkUGCRpgUnitOrder::None));
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgCrowdNavigationTest,"AkUGC.Core.Rpg.CrowdNavigation",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgCrowdNavigationTest::RunTest(const FString& Parameters)
+{
+    // Two bodies on one line: the mover has to walk around the one in front of it instead of pushing into it.
+    auto BuildDocument = [](FAkUGCRpgDocument& Out, bool bBlocked)
+    {
+        Out.DisplayName = TEXT("crowd");
+        FAkUGCRpgUnitDefinition Unit;
+        Unit.Id = FName(TEXT("unit"));
+        Unit.DisplayName = TEXT("unit");
+        Unit.MaxHealth = 500.0;
+        Unit.AttackDamage = 0.0;
+        Unit.AttackRange = 100.0;
+        Unit.MoveSpeed = 300.0;
+        Unit.Faction = EAkUGCRpgFaction::Hostile;
+        Unit.BodyRadius = 40.0;
+        Out.Units.Add(Unit);
+        FAkUGCRpgEntityDefinition Mover;
+        Mover.Id = FName(TEXT("mover"));
+        Mover.UnitId = Unit.Id;
+        Mover.Location = FVector::ZeroVector;
+        Out.Entities.Add(Mover);
+        FAkUGCRpgEntityDefinition Blocker;
+        Blocker.Id = FName(TEXT("blocker"));
+        Blocker.UnitId = Unit.Id;
+        Blocker.Location = bBlocked ? FVector(500.0, 0.0, 0.0) : FVector(500.0, 5000.0, 0.0);
+        Out.Entities.Add(Blocker);
+    };
+    const auto LocationOf = [](const FAkUGCRpgRuntime& Runtime, const TCHAR* Id)
+    {
+        const FAkUGCRpgSnapshot Snapshot = Runtime.GetSnapshot();
+        const FAkUGCRpgUnitState* Unit = Snapshot.Units.FindByPredicate([Id](const FAkUGCRpgUnitState& U)
+        {
+            return U.Id == FName(Id);
+        });
+        return Unit ? Unit->Location : FVector(-1.0, -1.0, -1.0);
+    };
+
+    FString Error;
+    const FVector Goal(1000.0, 0.0, 0.0);
+    FAkUGCRpgDocument Blocked;
+    BuildDocument(Blocked, true);
+    FAkUGCRpgRuntime Runtime;
+    if (!TestTrue(TEXT("The crowd document loads"), Runtime.Load(Blocked, &Error))
+        || !TestTrue(TEXT("...and starts"), Runtime.Start(&Error)))
+    {
+        AddError(Error);
+        return false;
+    }
+    TestTrue(TEXT("The mover is ordered past the blocker"), Runtime.OrderMove(FName(TEXT("mover")), Goal, &Error));
+    double MaxLateral = 0.0;
+    for (int32 Step = 0; Step < 160; ++Step)
+    {
+        if (!Runtime.AdvanceTime(0.25, &Error))
+        {
+            AddError(Error);
+            return false;
+        }
+        MaxLateral = FMath::Max(MaxLateral, FMath::Abs(LocationOf(Runtime, TEXT("mover")).Y));
+    }
+    const double Reached = FVector::Dist2D(LocationOf(Runtime, TEXT("mover")), Goal);
+    TestTrue(TEXT("The mover gets round the body in its way"), Reached <= AkUGCRpgLimits::PathArrivalRadius + 1.0);
+    TestTrue(TEXT("...by stepping aside, not by shoving"), MaxLateral >= 60.0);
+    TestTrue(TEXT("...and the blocker stays where it stood"), FVector::Dist2D(LocationOf(Runtime, TEXT("blocker")),
+        FVector(500.0, 0.0, 0.0)) <= 90.0);
+
+    // Congestion that clears: the body is teleported away mid-march and the mover resumes its own route to the goal.
+    FAkUGCRpgDocument Clearing;
+    BuildDocument(Clearing, true);
+    FAkUGCRpgRuntime Resuming;
+    TestTrue(TEXT("The clearing document loads"), Resuming.Load(Clearing, &Error) && Resuming.Start(&Error));
+    TestTrue(TEXT("The mover is ordered"), Resuming.OrderMove(FName(TEXT("mover")), Goal, &Error));
+    for (int32 Step = 0; Step < 12; ++Step) { Resuming.AdvanceTime(0.25, &Error); }
+    TestTrue(TEXT("The way is cleared"), Resuming.Move(FName(TEXT("blocker")), FVector(500.0, 6000.0, 0.0), &Error));
+    for (int32 Step = 0; Step < 120; ++Step) { Resuming.AdvanceTime(0.25, &Error); }
+    TestTrue(TEXT("After the crowd clears the mover returns to its goal"),
+        FVector::Dist2D(LocationOf(Resuming, TEXT("mover")), Goal) <= AkUGCRpgLimits::PathArrivalRadius + 1.0);
+
+    // Determinism: detours are geometry, so the same world produces the same trajectory.
+    FAkUGCRpgRuntime Again;
+    TestTrue(TEXT("The blocked world loads twice"), Again.Load(Blocked, &Error) && Again.Start(&Error));
+    TestTrue(TEXT("...and is ordered the same way"), Again.OrderMove(FName(TEXT("mover")), Goal, &Error));
+    for (int32 Step = 0; Step < 160; ++Step) { Again.AdvanceTime(0.25, &Error); }
+    TestTrue(TEXT("The detour is reproducible"), LocationOf(Again, TEXT("mover")).Equals(
+        LocationOf(Runtime, TEXT("mover")), 0.01));
+    return true;
+}
 #endif

@@ -521,6 +521,14 @@ private:
      */
     FVector FindFreeDestination(const FAkUGCRpgSnapshot& State, const FAkUGCRpgUnitState& Unit,
         const FVector& Desired) const;
+    /**
+     * Detour a marching unit around the bodies standing in its way.
+     *
+     * Purely geometric on purpose: the side is chosen by the cross product of "where I am going" against "where the
+     * blocker is", so the choice only flips once the unit has actually walked past it (that is the hysteresis), and
+     * nothing is stored between frames - every peer derives the same detour from the same snapshot.
+     */
+    FVector AvoidCrowd(const FAkUGCRpgSnapshot& State, const FAkUGCRpgUnitState& Unit, const FVector& SteerGoal) const;
     /** Awards experience to a living unit and levels it up as often as the banked total allows. Never fails. */
 
     void AwardExperience(FAkUGCRpgSnapshot& State, FName UnitId, double Amount) const;
