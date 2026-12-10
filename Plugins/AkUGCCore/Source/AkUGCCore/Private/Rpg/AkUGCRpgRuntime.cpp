@@ -486,14 +486,15 @@ bool FAkUGCRpgRuntime::IsStunned(const FAkUGCRpgUnitState& U) const
     });
 }
 
-bool FAkUGCRpgRuntime::DealDamage(FAkUGCRpgSnapshot& State, FName TargetId, double Amount, int32& Budget, int32 EventDepth, FString* Error) const
+bool FAkUGCRpgRuntime::DealDamage(FAkUGCRpgSnapshot& State, FName TargetId, double Amount, int32& Budget,
+    int32 EventDepth, FString* Error, FName SourceId) const
 {
     using namespace AkUGCRpgRuntimePrivate;
     auto* Target = Unit(State, TargetId);
     if (!Target) { return Fail(Error, TEXT("RPG damage target is not registered.")); }
     if (!Target->bAlive || Amount <= 0.0) { return true; }
     Target->CurrentHealth = FMath::Max(0.0, Target->CurrentHealth - Amount);
-    return Target->CurrentHealth > 0.0 || Kill(State, TargetId, Budget, EventDepth, Error);
+    return Target->CurrentHealth > 0.0 || Kill(State, TargetId, Budget, EventDepth, Error, SourceId);
 }
 
 void FAkUGCRpgRuntime::ApplyBuff(FAkUGCRpgSnapshot& State, FName UnitId, FName BuffId) const
@@ -613,7 +614,7 @@ bool FAkUGCRpgRuntime::TryCast(FAkUGCRpgSnapshot& State, FName CasterId, FName A
             if (auto* Healed = Unit(State, Id); Healed && Healed->bAlive) { Healed->CurrentHealth = FMath::Min(Healed->MaximumHealth, Healed->CurrentHealth + Ability->Heal); }
         }
         if (!Ability->Buff.IsNone()) { ApplyBuff(State, Id, Ability->Buff); }
-        if (Ability->Damage > 0.0 && !DealDamage(State, Id, Ability->Damage, Budget, Depth, Error)) { return false; }
+        if (Ability->Damage > 0.0 && !DealDamage(State, Id, Ability->Damage, Budget, Depth, Error, CasterId)) { return false; }
     }
     return Evaluate(State, EAkUGCRpgEventType::AbilityCast, AbilityId, CasterId, Budget, Depth, Error);
 }
@@ -864,7 +865,8 @@ void FAkUGCRpgRuntime::NoteCombatEvent(FAkUGCRpgSnapshot& State, EAkUGCRpgCombat
     State.CombatEvents.Add(Event);
 }
 
-bool FAkUGCRpgRuntime::Kill(FAkUGCRpgSnapshot& State, FName EntityId, int32& Budget, int32 EventDepth, FString* Error) const
+bool FAkUGCRpgRuntime::Kill(FAkUGCRpgSnapshot& State, FName EntityId, int32& Budget, int32 EventDepth, FString* Error,
+    FName Killer) const
 {
     using namespace AkUGCRpgRuntimePrivate;
     auto* Target = Unit(State, EntityId);
@@ -872,7 +874,9 @@ bool FAkUGCRpgRuntime::Kill(FAkUGCRpgSnapshot& State, FName EntityId, int32& Bud
     if (EventDepth > AkUGCRpgLimits::MaxEventDepth) { return Fail(Error, TEXT("RPG nested event depth exceeded; command rolled back.")); }
     Target->CurrentHealth = 0.0;
     Target->bAlive = false;
-    NoteCombatEvent(State, EAkUGCRpgCombatEventType::Kill, NAME_None, EntityId, NAME_None);
+    // The killer is what makes a kill event useful to an observer: "somebody died" is noise, "this unit killed it"
+    // is the moment the camera should find.
+    NoteCombatEvent(State, EAkUGCRpgCombatEventType::Kill, Killer, EntityId, NAME_None);
     Target->DeathTime = State.ElapsedGameSeconds;
     Target->Order = EAkUGCRpgUnitOrder::None;
     Target->bAutoOrder = false;
@@ -1558,7 +1562,7 @@ bool FAkUGCRpgRuntime::Damage(FName SourceEntity, FName TargetEntity, double Amo
     }
     Target->CurrentHealth = FMath::Max(0.0, Target->CurrentHealth - Amount);
     int32 Budget = 0;
-    if (Target->CurrentHealth == 0.0 && !Kill(Candidate, TargetEntity, Budget, 0, Error)) { return false; }
+    if (Target->CurrentHealth == 0.0 && !Kill(Candidate, TargetEntity, Budget, 0, Error, SourceEntity)) { return false; }
     Snapshot = MoveTemp(Candidate);
     return Succeed(Error);
 }

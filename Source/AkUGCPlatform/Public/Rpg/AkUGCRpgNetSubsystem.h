@@ -245,6 +245,9 @@ private:
     bool bLobbyProbeRejoinSent = false;
     bool bLobbyProbeBadTicketSent = false;
     bool bLobbyProbePanelLogged = false;
+    /** Probe: the host attacks the nearest enemy periodically, so a spectator sees real kills and casts. */
+    double LobbyProbeNextAttackSeconds = 0.0;
+    int32 LobbyProbeAttacks = 0;
     /** Last interpolation state the probe reported, so only real transitions are logged. */
     int32 LastProbeInterpState = -1;
     FAkUGCRpgNetFaultInjector FaultInjector;

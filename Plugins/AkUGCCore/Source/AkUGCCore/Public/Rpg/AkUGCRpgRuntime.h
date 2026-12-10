@@ -505,7 +505,8 @@ private:
     bool Check(FAkUGCRpgSnapshot& State, const FAkUGCRpgCondition& Condition, FName Unit, bool& bPass, FString* Error) const;
     bool RunAction(FAkUGCRpgSnapshot& State, const FAkUGCRpgAction& Action, FName Triggering,
         int32& Budget, int32 Depth, FString* Error) const;
-    bool Kill(FAkUGCRpgSnapshot& State, FName EntityId, int32& Budget, int32 EventDepth, FString* Error) const;
+    bool Kill(FAkUGCRpgSnapshot& State, FName EntityId, int32& Budget, int32 EventDepth, FString* Error,
+        FName Killer = NAME_None) const;
     /** Appends one observed event, trimming the oldest; `Sequence` is what consumers use to read only what is new. */
     void NoteCombatEvent(FAkUGCRpgSnapshot& State, EAkUGCRpgCombatEventType Type, FName Source, FName Target,
         FName Ability) const;
@@ -514,7 +515,8 @@ private:
     bool Simulate(FAkUGCRpgSnapshot& State, double DeltaSeconds, int32& Budget, FString* Error) const;
     const FAkUGCRpgUnitDefinition* Definition(FName UnitId) const;
     /** Reduces health and raises UnitKilled (at EventDepth) when lethal; dead targets are ignored. */
-    bool DealDamage(FAkUGCRpgSnapshot& State, FName TargetId, double Amount, int32& Budget, int32 EventDepth, FString* Error) const;
+    bool DealDamage(FAkUGCRpgSnapshot& State, FName TargetId, double Amount, int32& Budget, int32 EventDepth,
+        FString* Error, FName SourceId = NAME_None) const;
     void ApplyBuff(FAkUGCRpgSnapshot& State, FName UnitId, FName BuffId) const;
     /** bAI adds "worth casting" checks. Sets Reason (and returns true with bCast false) when not castable. */
     /** bFromItem skips the ownership and mana checks for item use. */

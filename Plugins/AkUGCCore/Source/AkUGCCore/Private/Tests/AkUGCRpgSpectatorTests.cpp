@@ -505,4 +505,70 @@ bool FAkUGCRpgSpectatorEventsTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("A source-less event still ticks"), Camera.GetBoost(TEXT("other")) < 1.01);
     return true;
 }
+
+/**
+ * A kill event has to say who did it, or the camera has nothing to look at.
+ *
+ * "Somebody died" is noise; "this unit killed that one" is the moment a spectator wants to see. The killer travels
+ * from whatever dealt the blow - an attack, an ability, a direct Damage call - into the event stream.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgSpectatorKillSourceTest,"AkUGC.Core.Rpg.SpectatorKillSource",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgSpectatorKillSourceTest::RunTest(const FString& Parameters)
+{
+    FAkUGCRpgDocument Document = FAkUGCRpgDocumentCodec::CreateExample();
+    FString Error;
+    FAkUGCRpgRuntime Runtime;
+    if (!TestTrue(TEXT("The example document loads"), Runtime.Load(Document, &Error))
+        || !TestTrue(TEXT("...and starts"), Runtime.Start(&Error)))
+    {
+        AddError(Error);
+        return false;
+    }
+    const FAkUGCRpgSnapshot Before = Runtime.GetSnapshot();
+    const FAkUGCRpgUnitState* Hero = Before.Units.FindByPredicate([](const FAkUGCRpgUnitState& Unit)
+    {
+        return Unit.bAlive && Unit.Id.ToString().StartsWith(TEXT("hero"));
+    });
+    const FAkUGCRpgUnitState* Wolf = Before.Units.FindByPredicate([](const FAkUGCRpgUnitState& Unit)
+    {
+        return Unit.bAlive && Unit.Id.ToString().StartsWith(TEXT("wolf"));
+    });
+    if (!TestNotNull(TEXT("The example has a hero"), Hero) || !TestNotNull(TEXT("...and a wolf"), Wolf))
+    {
+        return false;
+    }
+    const FName HeroId = Hero->Id;
+    const FName WolfId = Wolf->Id;
+    TestEqual(TEXT("No events before anybody does anything"), Runtime.GetSnapshot().CombatEventSequence, 0);
+
+    // A lethal hit from the hero: the event must name the hero as the killer.
+    if (!TestTrue(TEXT("The hero can damage the wolf"),
+            Runtime.Damage(HeroId, WolfId, 100000.0, &Error)))
+    {
+        AddError(Error);
+        return false;
+    }
+    const FAkUGCRpgSnapshot After = Runtime.GetSnapshot();
+    TestTrue(TEXT("A kill produces an event"), After.CombatEventSequence >= 1);
+    const FAkUGCRpgCombatEvent* Kill = After.CombatEvents.FindByPredicate([](const FAkUGCRpgCombatEvent& Event)
+    {
+        return Event.Type == EAkUGCRpgCombatEventType::Kill;
+    });
+    if (!TestNotNull(TEXT("The kill event is there"), Kill))
+    {
+        return false;
+    }
+    TestEqual(TEXT("The killer is named"), Kill->Source, HeroId);
+    TestEqual(TEXT("The victim is named"), Kill->Target, WolfId);
+    TestTrue(TEXT("Events are ordered"), Kill->Sequence > 0);
+
+    // And the spectator turns that into a boost on the killer, without any extra wiring.
+    FAkUGCRpgSpectatorCamera Camera;
+    Camera.SetFollow(EAkUGCRpgSpectatorFollow::Friendly);
+    Camera.Tick(0.1, After, Document);
+    TestTrue(TEXT("The killer gets the kill boost"), Camera.GetBoost(HeroId) > 3.0);
+    TestTrue(TEXT("...and at least one event was ingested"), Camera.GetEventsIngested() >= 1);
+    return true;
+}
 #endif

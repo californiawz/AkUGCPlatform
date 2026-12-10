@@ -2025,6 +2025,47 @@ void UAkUGCRpgNetSubsystem::LobbyProbeTick(float DeltaTime)
 
     if (bAuthority)
     {
+        // -RpgLobbyProbeAttack=1: the host pokes the nearest enemy now and then. Without something actually happening
+        // there is no event stream to observe, and an acceptance run about events with zero events proves nothing.
+        static const bool bProbeAttack = []
+        {
+            FString Value;
+            return FParse::Value(FCommandLine::Get(), TEXT("RpgLobbyProbeAttack="), Value)
+                && !Value.IsEmpty() && Value != TEXT("0");
+        }();
+        if (bProbeAttack && Role == EAkUGCRpgRoomRole::Host && LobbyProbeElapsed >= LobbyProbeNextAttackSeconds)
+        {
+            LobbyProbeNextAttackSeconds = LobbyProbeElapsed + 0.75;
+            if (auto* RpgSubsystem = Rpg(); RpgSubsystem && PC)
+            {
+                const FAkUGCRpgSnapshot Snapshot = RpgSubsystem->GetSnapshot();
+                const FName Player = RpgSubsystem->GetPlayerEntityId();
+                const FAkUGCRpgUnitState* Self = Snapshot.Units.FindByPredicate(
+                    [Player](const FAkUGCRpgUnitState& Unit) { return Unit.Id == Player && Unit.bAlive; });
+                const FAkUGCRpgUnitState* Best = nullptr;
+                double BestDistance = TNumericLimits<double>::Max();
+                for (const FAkUGCRpgUnitState& Unit : Snapshot.Units)
+                {
+                    if (!Unit.bAlive || Unit.Id == Player)
+                    {
+                        continue;
+                    }
+                    if (FVector::DistSquared2D(Unit.Location, Self->Location) < BestDistance)
+                    {
+                        BestDistance = FVector::DistSquared2D(Unit.Location, Self->Location);
+                        Best = &Unit;
+                    }
+                }
+                (void)BestDistance;
+                if (Self && Best)
+                {
+                    ++LobbyProbeAttacks;
+                    PC->RpgAttack(Best->Id.ToString());
+                    UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=host attack #%d on '%s'"),
+                        LobbyProbeAttacks, *Best->Id.ToString());
+                }
+            }
+        }
         // The host waits one second before opening: the world has to have started its document first, which is the
         // same ordering a player gets after the level finishes loading.
         if (!bLobbyProbeOpened && !Lobby.IsOpen() && !Lobby.IsClosed() && LobbyProbeElapsed >= 1.0)

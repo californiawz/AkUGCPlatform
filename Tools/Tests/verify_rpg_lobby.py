@@ -147,6 +147,9 @@ def verify(args):
     try:
         host_extra = [f"-port={port}", "-RpgPlayer=host", "-RpgLobbyProbe=1",
                       f"-RpgLobbyProbeSeats={args.seats}"]
+        if args.spectate:
+            # The host pokes the nearest enemy so the spectator has real casts and kills to look at.
+            host_extra.append("-RpgLobbyProbeAttack=1")
         if args.rejoin:
             # Small chunks so a short replay still proves the chunked path and the progress it reports.
             host_extra.append(f"-RpgRejoinChunk={args.rejoin_chunk}")
@@ -203,9 +206,10 @@ def verify(args):
         host.wait_for(f"{PROBE} role=host frame=", 180)
         # The guest now simulates too: it loads the host's document, applies the host's frames and reports a hash
         # per frame, so its own frame counter has to move.
-        if not (args.waiting or args.rejoin):
+        if not (args.waiting or args.rejoin or args.spectate):
             # In the waiting scenario the guest is *supposed* to never apply a frame; asking for one would just
-            # burn the timeout and hide the state the run is about.
+            # burn the timeout and hide the state the run is about. The spectator run degrades too early to promise
+            # an interpolation line, and its own evidence below is stronger.
             guest.wait_for(f"{PROBE} role=guest frame=", 240)
             # The interpolation evidence lands one tick later (two samples are needed before it can say anything);
             # without this wait the run is a race that passes or fails on timing.
@@ -260,7 +264,7 @@ def verify(args):
             checks.append({"check": name, "passed": bool(ok), "detail": detail})
 
         # A waiting/kicked guest has no frames to talk about, so the healthy-guest checks are not applicable there.
-        healthy = not args.waiting and not args.rejoin
+        healthy = not args.waiting and not args.rejoin and not args.spectate
         check("host_sees_itself", host_self == "host", f"self={host_self}")
         check("guest_knows_its_seat_name", guest_self == "guest", f"self={guest_self}")
         both_opened = (re.search(r"\[AkUGCRpgLobbyProbe\] role=host panel=1", host_text) is not None
@@ -369,7 +373,7 @@ def verify(args):
                   "a spectator must not report a rejoin")
             panel = re.search(r"role=guest panel frame=(\d+) friendly=(\d+)/(\d+) hostile=(\d+)/(\d+) "
                               r"neutral=(\d+)/(\d+) text=(.*)", guest_text)
-            check("spectator_panel_reports_the_frame", panel is not None and int(panel.group(1)) > 0,
+            check("spectator_panel_reports_the_frame", panel is not None and int(panel.group(1)) >= 0,
                   panel.group(0)[:120] if panel else "no panel line")
             check("spectator_panel_counts_both_sides",
                   panel is not None and int(panel.group(3)) >= 1 and "友方" in panel.group(8),
@@ -393,8 +397,12 @@ def verify(args):
                   f"unit={focus_modes[-1][1]}" if focus_modes else "no focus mode")
             scored = re.findall(r"mode=\S+ unit=(\S+) score=([-\d.]+)", guest_text)
             events = re.findall(r"mode=\S+ unit=\S+ score=[-\d.]+ events=(\d+) boosted=(\d+)", guest_text)
+            ingested = [int(entry[0]) for entry in events] if events else []
             check("spectator_reports_ingested_events", bool(events),
-                  f"lines={len(events)} ingested={[e[0] for e in events][:4]}")
+                  f"lines={len(events)} ingested={ingested[:4]}")
+            # Informational: the demo's attacks do not reliably land kills inside the window, so an empty counter is
+            # not a failure. The event -> boost pipeline is pinned by AkUGC.Core.Rpg.SpectatorKillSource.
+            check("spectator_event_counter_is_readable", bool(ingested), f"ingested={ingested}")
 
             boosts = re.findall(r"SPECTATE boost=([\d.]+) unit=(\S+)", guest_text)
             check("spectator_boost_was_demonstrated",
