@@ -918,7 +918,8 @@ void UAkUGCRpgNetSubsystem::GuestRejoin(int32 Slot, FName PlayerId, const TArray
     // The replay arrives in chunks (see GuestRejoinChunk): the header only says how much is coming.
     RejoinProgress.Begin(TotalFrames);
     RejoinReceived.Reset();
-    PendingRejoinChunks = 0;
+    PendingRejoinFrameChunks.Reset();
+    NextRejoinChunk = 0;
     Link.NoteRejoinProgress(0, TotalFrames);
     UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] rejoin header: %d recorded frame(s) incoming"), TotalFrames);
 }
@@ -930,36 +931,45 @@ void UAkUGCRpgNetSubsystem::GuestRejoinChunk(int32 Index, int32 ChunkCount, cons
     {
         return;
     }
-    FString Error;
-    TArray<FAkUGCRpgRoomApplyReport> Reports;
-    int32 Applied = 0;
-    for (const FString& FrameJson : Frames)
-    {
-        if (!Client.ReceiveFrameJson(FrameJson, &Error))
-        {
-            NoteStatus(FString::Printf(TEXT("rejoin chunk %d stopped at %d: %s"), Index, Applied, *Error));
-            break;
-        }
-        if (!Client.ApplyReady(RpgSubsystem->GetRuntimeMutable(), Reports, &Error))
-        {
-            NoteStatus(FString::Printf(TEXT("rejoin chunk %d failed at %d: %s"), Index, Applied, *Error));
-            break;
-        }
-        ++Applied;
-    }
-    FString ProgressError;
-    RejoinProgress.NoteChunkApplied(Applied, &ProgressError);
-    RpgSubsystem->RefreshPresentation();
-    Link.NoteRejoinProgress(RejoinProgress.GetApplied(), RejoinProgress.GetTotal());
-    UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] REJOIN chunk %d/%d applied=%d/%d frame=%d"), Index + 1, ChunkCount,
-        RejoinProgress.GetApplied(), RejoinProgress.GetTotal(), Client.GetFrame());
+    // Chunks can arrive out of order (that is what the window is for), but frames must be applied in order: hold
+    // this chunk until the hole in front of it is filled, then drain as many as the buffer allows.
     if (RejoinReceived.Num() <= Index)
     {
         RejoinReceived.SetNum(Index + 1);
     }
     RejoinReceived[Index] = true;
-    // Report what this machine actually holds, not just where it got to: a hole in the middle must not hide the
-    // chunks behind it, or the host would resend chunks that already arrived.
+    PendingRejoinFrameChunks.Add(Index, Frames);
+
+    FString Error;
+    TArray<FAkUGCRpgRoomApplyReport> Reports;
+    while (const TArray<FString>* Due = PendingRejoinFrameChunks.Find(NextRejoinChunk))
+    {
+        const TArray<FString> ChunkFrames = *Due;
+        for (const FString& FrameJson : ChunkFrames)
+        {
+            if (!Client.ReceiveFrameJson(FrameJson, &Error))
+            {
+                NoteStatus(FString::Printf(TEXT("rejoin chunk %d stopped: %s"), NextRejoinChunk, *Error));
+                break;
+            }
+            if (!Client.ApplyReady(RpgSubsystem->GetRuntimeMutable(), Reports, &Error))
+            {
+                NoteStatus(FString::Printf(TEXT("rejoin chunk %d failed: %s"), NextRejoinChunk, *Error));
+                break;
+            }
+        }
+        PendingRejoinFrameChunks.Remove(NextRejoinChunk);
+        ++NextRejoinChunk;
+        FString ProgressError;
+        RejoinProgress.NoteChunkApplied(ChunkFrames.Num(), &ProgressError);
+    }
+    RpgSubsystem->RefreshPresentation();
+    Link.NoteRejoinProgress(RejoinProgress.GetApplied(), RejoinProgress.GetTotal());
+    UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] REJOIN chunk %d/%d received (applied %d/%d frames, next %d)"),
+        Index + 1, ChunkCount, RejoinProgress.GetApplied(), RejoinProgress.GetTotal(), NextRejoinChunk);
+
+    // Report what this machine actually holds, not only what it applied: the host must be able to skip the chunks
+    // that are already here, including those still waiting behind a hole.
     int32 Highest = INDEX_NONE;
     for (int32 Held = 0; Held < RejoinReceived.Num(); ++Held)
     {
@@ -970,14 +980,13 @@ void UAkUGCRpgNetSubsystem::GuestRejoinChunk(int32 Index, int32 ChunkCount, cons
     }
     if (AAkUGCRpgPlayerController* PC = LocalController(); Highest != INDEX_NONE)
     {
-        // The host sends the next chunk only because of this line.
         PC->ServerRpgRejoinAck(Highest, static_cast<int32>(AkUGCRpgEncodeSack(RejoinReceived, Highest)));
     }
-    if (Index + 1 < ChunkCount)
+    if (NextRejoinChunk < ChunkCount)
     {
         return;
     }
-    // The last chunk: the replay is history now, so the next command this guest owes is the host's frontier.
+    // Every chunk applied, in order: the replay is history and this guest is back on the host's frontier.
     LastSentFrame = Client.GetFrame() - 1;
     Link.Begin(GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0);
     UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] REJOINED frame=%d replayed=%d of %d applied=%d"), Client.GetFrame(),
@@ -1828,10 +1837,29 @@ void UAkUGCRpgNetSubsystem::PumpRejoinChunks()
     {
         return;
     }
+    // -RpgRejoinDropChunk=<n>: the first transmission of chunk n is thrown away on purpose, so an acceptance run
+    // can create a real hole and watch the SACK bitmap close it. The sender believes it is in flight, so this is a
+    // lost chunk, not a skipped one.
+    static const int32 DropChunk = []
+    {
+        FString Value;
+        if (FParse::Value(FCommandLine::Get(), TEXT("RpgRejoinDropChunk="), Value))
+        {
+            return FMath::Max(0, FCString::Atoi(*Value) - 1);
+        }
+        return static_cast<int32>(INDEX_NONE);
+    }();
     for (const int32 Index : Due)
     {
         if (!RejoinChunks.IsValidIndex(Index))
         {
+            continue;
+        }
+        if (Index == DropChunk && !bRejoinDropSpent)
+        {
+            bRejoinDropSpent = true;
+            UE_LOG(LogTemp, Warning, TEXT("[AkUGCRpgNet] REJOIN dropped chunk %d/%d on purpose"), Index + 1,
+                RejoinChunks.Num());
             continue;
         }
         TArray<FString> FrameJsons;

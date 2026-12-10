@@ -678,3 +678,14 @@
 - 验证（真实数字）：Build.bat `Result: Succeeded`；定向 `RunTests AkUGC.Core.Rpg.Rejoin` **7/7**（新增 `RejoinSack`：位图编解码往返、最高块恒置位、洞不置位、洞后到 3/4 被记为 `ReceivedAbove`、超时只重发洞 2 而不重发 3/4、跳过数递增、洞补上后前沿一次跳到 5 且帧数正好 10、越界 SACK 被拒）；全量 `Automation RunTests AkUGC` **278** 项全部通过、0 失败（上一轮 277 + 本轮 1，`Saved/Logs/RpgFull22.log`）；`python Tools/Tests/verify_rpg_lobby.py --rejoin --forged-ticket` **53/53 通过、25.1 秒**；健康链路 31/31 仍绿；`Tools/Tests/verify_rpg_boundary.py` 通过。
 - 已知限制：**端到端没有真的制造"洞"**——本机 loopback 上块从不丢，所以双进程只验证到"位图被回报、被接受、RTT 照常"，`held_above` 与 `skipped` 始终为 0；真正的"只补洞"行为由 Core 的 `RejoinSack` 测试逐条钉住（想端到端看到它，需要在块级别注入丢块，下一轮候选）。位图只有 32 位，窗口上限 16 所以够用，但如果将来把窗口放大到 32 以上就得换变长编码。SACK 不改变累积语义的失败判定（仍是"某块累计重发超过 5 次"）。
 - 仍未实现（对照 War3 编辑器）：端到端的块级丢块注入；慢启动；状态快照式长局重连；重连后补播中断画面；账号级身份；不可靠通道 + 序号/确认的完整传输层；服务器权威校验与防作弊；回放播放器 UI；跨设备/跨网络的多端验收。
+
+## 第四十四轮：块级丢块注入（真造一个洞，让 SACK 有活干）
+
+- 目标：上一轮的 SACK 在双进程里始终 `held_above=0 skipped=0`——loopback 上块从不丢，位图永远是"全中"。本轮让主机**主动**把某一块的第一次发送丢掉，验收里就真的出现"洞里缺一块、洞后已收到"的局面，于是 `held_above`、`skipped` 和"只补洞"都能被端到端断言。
+- 主机开关 `-RpgRejoinDropChunk=<n>`（1 起）：第 n 块**第一次**发送被丢弃并打一行 `REJOIN dropped chunk k/n on purpose`，只丢一次（`bRejoinDropSpent`）。发送器认为它已经在飞，所以这是**真的丢了一块**，不是跳过——它会照常超时、照常重发。
+- 验收 `--rejoin-hole <n>`：把它与 `--rejoin-window 3` 组合，窗口一次把 3 块全发出去，丢掉第 2 块后客机手里有第 1、3 块、缺第 2 块，SACK 正好是 `bitmap=0x00000005`（最高=3、位 0 和位 2 置位）、`held_above=1`、`skipped=2`；主机随后只重发第 2 块。
+- **这轮又抓到一个真 bug**（而且是这类注入才可能暴露的）：客机原来**收到即应用**，并且"最后一块的索引到了"就宣布 `REJOINED`。块乱序时（第 3 块先于第 2 块到）它会先应用 1、3 段帧、把 `Client.GetFrame()` 推到 5，然后宣布重连完成——而第 2 块的帧到达时客户端回一句 `frame 2 is already history`，那段重放直接丢了。修法：客机做**有序重组**——`PendingRejoinFrameChunks` 按块号缓冲乱序块，`NextRejoinChunk` 只从最小缺口开始按序应用，**所有块按序应用完**才算 `REJOINED`。SACK 报的是"手上有哪些块"（含缓冲中的），所以主机仍能跳过已到的好块。
+- 验收断言的分工也随之上了一课：注入洞的场景里，**窗口增长与"首个 ACK 前并行发送"不再适用**（超时折半是自适应在正常工作），"主机 ACKED all"也可能还在等最后一个 SACK——所以这些断言在 hole 模式下改为"客机最终 `REJOINED`"和"窗口/并行断言跳过"。不这么做的话，测的就不是被测行为了。
+- 验证（真实数字）：Build.bat `Result: Succeeded`；全量 `Automation RunTests AkUGC` **278** 项全部通过、0 失败（本轮没有新增 Core 测试，修的是 UE 侧重组逻辑；`Saved/Logs/RpgFull23.log`）；`python Tools/Tests/verify_rpg_lobby.py --rejoin --forged-ticket --rejoin-hole 2` **56/56 通过、59.9 秒**：`REJOIN dropped chunk 2/3 on purpose` → `SACK highest=1/3 bitmap=0x00000001 held_above=0 skipped=1` → `SACK highest=3/3 bitmap=0x00000005 held_above=1 skipped=2` → 客机 `REJOINED frame=6 replayed=6 of 6 applied=6`；健康链路 31/31、常规 `--rejoin` 53/53 仍绿；`Tools/Tests/verify_rpg_boundary.py` 通过。
+- 已知限制：注入只丢掉**第一次**发送，用来验证"洞 + 只补洞"，不覆盖"连续丢同一块直到失败"（那条由 Core 的 `MaxChunkResends` 测试覆盖）；洞场景下主机的 ACK 前沿可能停在洞前面直到最后一个 SACK，日志里的 `REJOIN ACKED all` 不一定会出现（验收因此改用客机侧 `REJOINED` 作为完成证据）；重组缓冲不设上限（块数上限 1800，实际受窗口约束），没有对"乱序太久"做丢栈保护。
+- 仍未实现（对照 War3 编辑器）：连续丢块与失败演练；慢启动；状态快照式长局重连；重连后补播中断画面；账号级身份；不可靠通道 + 序号/确认的完整传输层；服务器权威校验与防作弊；回放播放器 UI；跨设备/跨网络的多端验收。

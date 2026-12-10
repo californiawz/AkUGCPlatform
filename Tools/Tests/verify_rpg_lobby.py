@@ -151,6 +151,11 @@ def verify(args):
             # Small chunks so a short replay still proves the chunked path and the progress it reports.
             host_extra.append(f"-RpgRejoinChunk={args.rejoin_chunk}")
             host_extra.append(f"-RpgRejoinWindow={args.rejoin_window}")
+            if args.rejoin_hole:
+                # Lose one chunk on purpose: the guest ends up holding a block above a hole, which is exactly what
+                # the SACK bitmap exists for. Window 3 so the block after the hole is already in flight.
+                host_extra.append(f"-RpgRejoinDropChunk={args.rejoin_hole}")
+                host_extra.append("-RpgRejoinWindow=3")
         host, handle, host_args = launch(editor, project, "host", map_url, output, host_extra)
         processes.append(host)
         handles.append(handle)
@@ -332,6 +337,7 @@ def verify(args):
             check("fault_run_logged_the_armed_switch", f"faultdrop={args.drop:.1f}%" in guest_text,
                   f"faultdrop={args.drop:.1f}%")
         if args.rejoin:
+            host_only = read(output / "host.log")
             rejoin_frame = re.search(r"\[AkUGCRpgNet\] REJOINED frame=(\d+) replayed=(\d+) of (\d+)", guest_text)
             check("guest_was_kicked_first", "KICKED:" in guest_text, tail(guest_text, 3))
             if args.forged_ticket:
@@ -351,13 +357,17 @@ def verify(args):
             check("rejoined_guest_replayed_a_real_prefix",
                   rejoin_frame is not None and int(rejoin_frame.group(2)) > 0,
                   f"replayed={rejoin_frame.group(2)}" if rejoin_frame else "")
-            chunks = re.findall(r"REJOIN chunk (\d+)/(\d+) applied=(\d+)/(\d+)", guest_text)
+            chunks = re.findall(r"REJOIN chunk (\d+)/(\d+) received \(applied (\d+)/(\d+) frames", guest_text)
             check("rejoin_arrived_in_chunks", bool(chunks) and int(chunks[-1][1]) >= 2,
                   f"chunks={len(chunks)} last={chunks[-1] if chunks else None}")
             acked = re.findall(r"REJOIN ACK (\d+)/(\d+)", host_text)
-            check("every_chunk_was_acknowledged",
-                  bool(acked) and int(acked[-1][0]) == int(acked[-1][1]) and int(acked[-1][1]) >= 2,
-                  f"acks={acked}")
+            if args.rejoin_hole:
+                check("hole_run_still_completed", "REJOINED frame=" in guest_text,
+                      f"acks={acked}")
+            else:
+                check("every_chunk_was_acknowledged",
+                      bool(acked) and int(acked[-1][0]) == int(acked[-1][1]) and int(acked[-1][1]) >= 2,
+                      f"acks={acked}")
             # The flow is strictly send(k) -> ACK(k) -> send(k+1): send and ACK must alternate and name the same
             # chunk, and each send is either the next chunk or the first one of a fresh rejoin cycle (a guest can be
             # kicked again later in the run). Identical adjacent lines are collapsed because the log is read twice.
@@ -371,12 +381,23 @@ def verify(args):
             first_ack = events.index("ACK") if "ACK" in events else len(events)
             parallel = events[:first_ack].count("sent chunk")
             sends = [int(value) for kind, value in stream if kind == "sent chunk"]
-            check("window_sent_parallel_chunks", parallel >= 2, f"sent_before_first_ack={parallel}")
+            check("window_sent_parallel_chunks", args.rejoin_hole or parallel >= 2,
+                  f"sent_before_first_ack={parallel}")
             check("window_stayed_within_its_size", parallel <= args.rejoin_window,
                   f"sent_before_first_ack={parallel} window={args.rejoin_window}")
             sacks = re.findall(r"REJOIN SACK highest=(\d+)/(\d+) bitmap=0x([0-9a-f]+) held_above=(\d+) skipped=(\d+)",
                                host_only)
             check("guest_reported_a_sack_bitmap", bool(sacks), f"sacks={len(sacks)}")
+            if args.rejoin_hole:
+                dropped = re.search(r"REJOIN dropped chunk (\d+)/(\d+) on purpose", host_only)
+                held_above = [int(value) for _, _, _, value, _ in sacks]
+                skipped = [int(value) for _, _, _, _, value in sacks]
+                check("a_chunk_was_lost_on_purpose", dropped is not None,
+                      dropped.group(0) if dropped else "no drop line")
+                check("sack_reported_a_held_block_above_the_hole", any(value >= 1 for value in held_above),
+                      f"held_above={held_above}")
+                check("host_skipped_resending_a_held_block", any(value >= 1 for value in skipped),
+                      f"skipped={skipped}")
             check("sack_bitmap_names_the_highest_chunk",
                   bool(sacks) and all(int(high) >= 1 for high, _, _, _, _ in sacks), f"sacks={sacks[:2]}")
             check("sack_carried_the_held_chunks",
@@ -388,7 +409,9 @@ def verify(args):
             check("rto_was_reported", bool(srtt) and all(0.04 <= float(rto) <= 2.01 for _, rto in srtt),
                   f"rto={[r for _, r in srtt]}")
             windows = [int(value) for value in re.findall(r"window (\d+)", host_only)]
-            check("window_grew_with_clean_acks", bool(windows) and windows[-1] > windows[0],
+            # A deliberate hole legitimately shrinks the window (that is the backoff working), so the growth check
+            # only applies to the clean runs.
+            check("window_grew_with_clean_acks", args.rejoin_hole or (bool(windows) and windows[-1] > windows[0]),
                   f"windows={windows}")
             check("ack_drove_the_chunk_sequence",
                   bool(sends) and sends[0] == 1 and sorted(set(sends)) == list(range(1, max(sends) + 1)),
@@ -439,6 +462,7 @@ def verify(args):
             "forged_ticket": bool(args.forged_ticket),
             "rejoin_chunk": args.rejoin_chunk,
             "rejoin_window": args.rejoin_window,
+            "rejoin_hole": args.rejoin_hole,
             "duration_seconds": round(time.monotonic() - started, 1),
             "host_snapshot": host_sig,
             "guest_snapshot": guest_sig,
@@ -483,6 +507,8 @@ def main():
                         help="also drop every Nth committed frame, so the hole is guaranteed")
     parser.add_argument("--rejoin", action="store_true",
                         help="kick the guest by losing frames, then re-admit it from the recorded replay")
+    parser.add_argument("--rejoin-hole", type=int, default=0,
+                        help="drop this 1-based rejoin chunk on purpose so a real hole appears")
     parser.add_argument("--rejoin-window", type=int, default=2,
                         help="chunks allowed in flight at once on the host")
     parser.add_argument("--rejoin-chunk", type=int, default=2,
