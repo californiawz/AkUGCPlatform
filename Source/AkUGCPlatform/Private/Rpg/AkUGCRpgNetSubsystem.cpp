@@ -504,7 +504,11 @@ void UAkUGCRpgNetSubsystem::GuestTick(float DeltaTime)
             PC->ServerRpgHash(Report.Frame, Report.Hash);
         }
     }
-    GuestPumpFrames();
+    if (!Link.IsSpectating())
+    {
+        // A spectator keeps applying frames - the picture stays alive - but it owes the room nothing.
+        GuestPumpFrames();
+    }
     NoteStatus(FString::Printf(TEXT("frame %d (%d buffered)"), Client.GetFrame(), Client.GetBufferedFrames()));
 }
 
@@ -992,6 +996,26 @@ void UAkUGCRpgNetSubsystem::GuestRejoinChunk(int32 Index, int32 ChunkCount, cons
     UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] REJOINED frame=%d replayed=%d of %d applied=%d"), Client.GetFrame(),
         RejoinProgress.GetApplied(), RejoinProgress.GetTotal(), Client.GetAppliedFrames());
     NoteStatus(FString::Printf(TEXT("rejoined at frame %d"), Client.GetFrame()));
+}
+
+bool UAkUGCRpgNetSubsystem::HostSpectate(AAkUGCRpgPlayerController* PC, FString& OutMessage)
+{
+    if (Role != EAkUGCRpgRoomRole::Host || !PC)
+    {
+        OutMessage = TEXT("only the host can put a seat into spectator mode");
+        return false;
+    }
+    const FName Player = PlayerFor(PC);
+    FString Error;
+    if (!Relay.SetSpectator(Player, true, &Error))
+    {
+        OutMessage = Error;
+        UE_LOG(LogTemp, Warning, TEXT("[AkUGCRpgNet] spectate refused: %s"), *Error);
+        return false;
+    }
+    OutMessage = FString::Printf(TEXT("'%s' is now spectating"), *Player.ToString());
+    UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgNet] %s (%d spectator(s))"), *OutMessage, Relay.GetSpectatorCount());
+    return true;
 }
 
 bool UAkUGCRpgNetSubsystem::HostResendFrames(AAkUGCRpgPlayerController* PC, int32 From, int32 To,
@@ -2110,6 +2134,24 @@ void UAkUGCRpgNetSubsystem::LobbyProbeTick(float DeltaTime)
         UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=guest rejoin attempted with a forged ticket"));
         return;
     }
+    // Spectator-only probe mode: skip the retries and degrade immediately, so the degrade path has its own
+    // deterministic acceptance run instead of depending on how a retry happens to race the loss budget.
+    static const bool bSpectateOnly = []
+    {
+        FString Value;
+        return FParse::Value(FCommandLine::Get(), TEXT("RpgLobbyProbeSpectateOnly="), Value)
+            && !Value.IsEmpty() && Value != TEXT("0");
+    }();
+    // The spectate-only probe does not need a kick: it degrades once the room has actually started running, which is
+    // the state the degrade path has to survive (frames keep coming, commands stop, the match keeps advancing).
+    const bool bRoomRunning = Role == EAkUGCRpgRoomRole::Guest && Client.GetFrame() > 5;
+    if (PC && bSpectateOnly && bRoomRunning && !Link.IsSpectating())
+    {
+        Link.NoteDegradedToSpectator(TEXT("观战中：重连未成功，仍接收画面"));
+        PC->ServerRpgSpectate();
+        UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=guest spectating (spectate-only probe)"));
+        return;
+    }
     // Retry watchdog: while this machine is in a dead end it keeps pressing R, once a second, up to a cap. It is
     // deliberately *not* keyed on the failure counter - a stale or dropped failure must not be able to stall a retry,
     // which is exactly what kept the failure drill from ever recovering.
@@ -2135,6 +2177,15 @@ void UAkUGCRpgNetSubsystem::LobbyProbeTick(float DeltaTime)
         PC->RequestRejoin();
         UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=guest rejoin requested as '%s'"),
             *GetLocalLobbyName().ToString());
+    }
+    // Out of retries: degrade to spectating instead of leaving the player staring at a dead screen. The host is told
+    // so its seat stops waiting for commands, and the picture keeps coming down the same frame stream.
+    if (PC && Link.NeedsRejoin() && ProbeRejoinAttempts >= 6 && !Link.IsSpectating())
+    {
+        Link.NoteDegradedToSpectator(TEXT("观战中：重连未成功，仍接收画面"));
+        PC->ServerRpgSpectate();
+        UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=guest spectating after %d failed rejoin attempt(s)"),
+            ProbeRejoinAttempts);
     }
     // The player-facing link verdict, logged on every change so an acceptance run can see Waiting and Kicked.
     if (Role == EAkUGCRpgRoomRole::Guest || Link.GetPhase() != EAkUGCRpgLinkPhase::Idle)

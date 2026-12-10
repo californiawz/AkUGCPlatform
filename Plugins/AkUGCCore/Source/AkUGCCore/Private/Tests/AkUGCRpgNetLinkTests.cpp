@@ -1,6 +1,8 @@
 #include "Misc/AutomationTest.h"
 #include "Rpg/AkUGCRpgNetLink.h"
+#include "Rpg/AkUGCRpgDocument.h"
 #include "Rpg/AkUGCRpgReplay.h"
+#include "Rpg/AkUGCRpgRuntime.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 namespace AkUGCRpgLinkTestsPrivate
@@ -743,6 +745,89 @@ bool FAkUGCRpgRejoinDropPatternTest::RunTest(const FString& Parameters)
     Pattern.Reset();
     TestFalse(TEXT("Reset disables the pattern"), Pattern.IsEnabled());
     TestEqual(TEXT("...and clears the budget bookkeeping"), Pattern.GetDropped(), 0);
+    return true;
+}
+/**
+ * A seat that can no longer play must not hold the match hostage.
+ *
+ * When a rejoin fails the guest still receives frames, but it owes nothing: the host stamps its slot NoOp and the
+ * match keeps running. On the guest side that state is sticky - frames arriving must not promote a spectator back
+ * into a player, because it no longer has a seat to drive.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgSpectatorTest,"AkUGC.Core.Rpg.Spectator",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgSpectatorTest::RunTest(const FString& Parameters)
+{
+    // Link side: the state is entered explicitly and only left by a fresh Begin.
+    FAkUGCRpgClientLink Link;
+    Link.Begin(10.0);
+    Link.NoteFrameApplied(10.5);
+    TestEqual(TEXT("The guest starts live"), (int32)Link.GetPhase(), (int32)EAkUGCRpgLinkPhase::Live);
+    Link.NoteDegradedToSpectator(TEXT("观战中：重连未能完成"));
+    TestEqual(TEXT("A failed rejoin degrades to spectating"), (int32)Link.GetPhase(),
+        (int32)EAkUGCRpgLinkPhase::Spectating);
+    TestTrue(TEXT("Spectating shows a hint"), Link.ShouldShowHint());
+    TestTrue(TEXT("...with the reason"), Link.GetReason().Contains(TEXT("观战")));
+    TestFalse(TEXT("A spectator needs no rejoin"), Link.NeedsRejoin());
+
+    // Frames keep arriving (the picture stays alive) but they do not promote the spectator.
+    Link.NoteFrameApplied(11.0);
+    TestEqual(TEXT("Frames do not turn a spectator back into a player"), (int32)Link.GetPhase(),
+        (int32)EAkUGCRpgLinkPhase::Spectating);
+    Link.Tick(20.0);
+    TestEqual(TEXT("Silence does not demote it further"), (int32)Link.GetPhase(),
+        (int32)EAkUGCRpgLinkPhase::Spectating);
+    Link.Begin(21.0);
+    TestEqual(TEXT("Only a fresh join ends spectating"), (int32)Link.GetPhase(), (int32)EAkUGCRpgLinkPhase::Live);
+
+    // Relay side: a spectator slot never blocks the clock and never drives anything.
+    const FName Host(TEXT("host"));
+    const FName Guest(TEXT("guest"));
+    FAkUGCRpgRuntime Runtime;
+    FString Error;
+    if (!TestTrue(TEXT("A runtime loads"), Runtime.Load(FAkUGCRpgDocumentCodec::CreateExample(), &Error))
+        || !TestTrue(TEXT("...and starts"), Runtime.Start(&Error)))
+    {
+        return false;
+    }
+    FAkUGCRpgRoomRelay Relay;
+    if (!TestTrue(TEXT("The relay configures two slots"), Relay.Configure({ Host, Guest }, 50, 1.0, 3, &Error)))
+    {
+        AddError(Error);
+        return false;
+    }
+    FAkUGCRpgRoomSlot HostSlot, GuestSlot;
+    TestTrue(TEXT("The host takes a seat"), Relay.Join(0, HostSlot, &Error));
+    TestTrue(TEXT("The guest takes a seat"), Relay.Join(1, GuestSlot, &Error));
+    TestFalse(TEXT("An unknown player cannot spectate"), Relay.SetSpectator(FName(TEXT("nobody")), true, &Error));
+
+    TestTrue(TEXT("The guest becomes a spectator"), Relay.SetSpectator(Guest, true, &Error));
+    TestTrue(TEXT("The relay knows"), Relay.IsSpectator(Guest));
+    TestEqual(TEXT("One spectator"), Relay.GetSpectatorCount(), 1);
+    FString CommandError;
+    TestFalse(TEXT("A spectator cannot submit commands"),
+        Relay.Submit(1, TEXT("{\"frame\":0,\"player\":\"guest\"}"), &CommandError));
+
+    // Only the host has to play now: the frame releases without the guest's input.
+    TArray<FAkUGCRpgRoomFrame> Released;
+    if (!TestTrue(TEXT("The host submits"), Relay.SubmitHost(Host, EAkUGCRpgNetCommandType::NoOp, NAME_None,
+            NAME_None, NAME_None, FVector::ZeroVector, 0, &Error)))
+    {
+        AddError(Error);
+        return false;
+    }
+    TestTrue(TEXT("The relay ticks"), Relay.Tick(0.05, Runtime, Released, &Error));
+    if (!TestTrue(TEXT("A frame is released without the spectator"), Released.Num() == 1))
+    {
+        AddError(Error);
+        return false;
+    }
+    TestEqual(TEXT("...carrying one command per slot"), Released[0].Commands.Num(), 2);
+
+    // Taking the seat back makes it block again, which proves the exemption was the spectator flag and nothing else.
+    TestTrue(TEXT("The guest plays again"), Relay.SetSpectator(Guest, false, &Error));
+    TestFalse(TEXT("...and is a player"), Relay.IsSpectator(Guest));
+    TestFalse(TEXT("A player cannot submit a malformed command"), Relay.Submit(1, TEXT("{}"), &CommandError));
     return true;
 }
 #endif

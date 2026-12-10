@@ -431,6 +431,11 @@ bool FAkUGCRpgRoomRelay::Submit(int32 ConnectionId, const FString& CommandJson, 
         Fail(Error, FString::Printf(TEXT("connection %d has not joined"), ConnectionId));
         return false;
     }
+    if (Spectators.Contains(Peer->Player))
+    {
+        Fail(Error, FString::Printf(TEXT("'%s' is spectating and cannot drive anything"), *Peer->Player.ToString()));
+        return false;
+    }
     if (Peer->bDropped)
     {
         Fail(Error, FString::Printf(TEXT("'%s' was dropped and can no longer drive anything"),
@@ -475,6 +480,26 @@ bool FAkUGCRpgRoomRelay::SubmitHost(FName Player, EAkUGCRpgNetCommandType Type, 
     return Session.QueueLocal(Player, Type, Actor, Key, Target, Location, Slot, Error);
 }
 
+bool FAkUGCRpgRoomRelay::SetSpectator(FName Player, bool bSpectator, FString* Error)
+{
+    if (Players.IndexOfByKey(Player) == INDEX_NONE)
+    {
+        Fail(Error, FString::Printf(TEXT("'%s' is not a seat in this room"), *Player.ToString()));
+        return false;
+    }
+    if (bSpectator)
+    {
+        Spectators.Add(Player);
+    }
+    else
+    {
+        Spectators.Remove(Player);
+    }
+    AddEvent(EAkUGCRpgRoomEventType::PeerLeft, FindPeer(Player) ? FindPeer(Player)->ConnectionId : INDEX_NONE, Player,
+        INDEX_NONE, bSpectator ? TEXT("now spectating") : TEXT("playing again"));
+    return true;
+}
+
 bool FAkUGCRpgRoomRelay::Tick(double DeltaSeconds, FAkUGCRpgRuntime& Runtime,
     TArray<FAkUGCRpgRoomFrame>& OutFrames, FString* Error)
 {
@@ -500,6 +525,15 @@ bool FAkUGCRpgRoomRelay::Tick(double DeltaSeconds, FAkUGCRpgRuntime& Runtime,
     // a player slot is left open. Only an occupied slot can hold the clock hostage, and only until its timeout.
     for (const FName& Player : Players)
     {
+        if (Spectators.Contains(Player) && !Session.HasCommand(Frame, Player))
+        {
+            // A spectator never owes a command: the frame is stamped NoOp on its behalf instead of waiting.
+            if (!Session.Idle(Player, Error))
+            {
+                return false;
+            }
+            continue;
+        }
         if (!FindPeer(Player) && !Session.HasCommand(Frame, Player))
         {
             if (!Session.Idle(Player, Error))

@@ -381,6 +381,15 @@ void AAkUGCRpgPlayerController::ServerRpgRejoinAck_Implementation(int32 Highest,
     }
 }
 
+void AAkUGCRpgPlayerController::ServerRpgSpectate_Implementation()
+{
+    if (auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr)
+    {
+        FString Message;
+        Net->HostSpectate(this, Message);
+    }
+}
+
 void AAkUGCRpgPlayerController::ClientRpgRejoinChunk_Implementation(int32 Index, int32 ChunkCount,
     const TArray<FString>& Frames)
 {

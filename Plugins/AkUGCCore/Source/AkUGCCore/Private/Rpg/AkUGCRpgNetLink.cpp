@@ -44,6 +44,11 @@ void FAkUGCRpgClientLink::NoteFrameApplied(double NowSeconds)
     {
         ++Recoveries;
     }
+    // A spectator keeps applying frames, but that must not turn it back into a player: only Begin() does that.
+    if (Phase == EAkUGCRpgLinkPhase::Spectating)
+    {
+        return;
+    }
     // Only a frame can end a wait: "the request was sent" and "the timeout has not expired" are not evidence.
     if (Phase != EAkUGCRpgLinkPhase::Kicked)
     {
@@ -82,6 +87,12 @@ void FAkUGCRpgClientLink::NoteRejoinRequested(double NowSeconds)
     Phase = EAkUGCRpgLinkPhase::Rejoining;
     Reason = FString::Printf(TEXT("正在重新加入…（第 %d 次）"), RejoinAttempts);
     RejoinRequestedSeconds = NowSeconds;
+}
+
+void FAkUGCRpgClientLink::NoteDegradedToSpectator(const FString& InReason)
+{
+    Phase = EAkUGCRpgLinkPhase::Spectating;
+    Reason = InReason.IsEmpty() ? FString(TEXT("观战中：重连未能完成")) : InReason;
 }
 
 void FAkUGCRpgClientLink::NoteRejoinProgress(int32 Applied, int32 Total)

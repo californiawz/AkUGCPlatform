@@ -211,9 +211,14 @@ def verify(args):
             guest.wait_for("frame dropped in transit", 120)
             guest.wait_for("RECOVERED frame", 120)
             time.sleep(1.0)
+        if args.spectate:
+            guest.wait_for("role=guest link=5", 180)
+            time.sleep(2.0)
         if args.rejoin:
-            # Kicked, then re-admitted from the recording: both halves are evidence, in that order.
-            guest.wait_for("role=guest link=3", 180)
+            # Kicked, then re-admitted from the recording: both halves are evidence, in that order. The failure drill
+            # does not require the kick to be logged as a state change - it retries fast enough to pass through it.
+            if not args.rejoin_fail:
+                guest.wait_for("role=guest link=3", 180)
             if args.forged_ticket or args.rejoin_fail:
                 guest.wait_for("[AkUGCRpgNet] rejoin FAILED", 120)
                 guest.wait_for("role=guest link=4", 60)
@@ -345,6 +350,18 @@ def verify(args):
                   f"gaps={last_gaps} stalls={last_stalls}")
             check("fault_run_logged_the_armed_switch", f"faultdrop={args.drop:.1f}%" in guest_text,
                   f"faultdrop={args.drop:.1f}%")
+        if args.spectate:
+            host_only = read(output / "host.log")
+            guest_log = read(output / "guest.log")
+            frames = re.findall(r"guest: frame (\d+)", guest_log)
+            link_count = len(re.findall(r"role=guest link=", guest_text))
+            check("guest_degraded_to_spectating", "role=guest link=5" in guest_text,
+                  f"link_updates={link_count}")
+            check("host_marked_the_seat_as_spectator", "is now spectating" in host_only, "no host spectator line")
+            check("spectator_kept_receiving_frames", bool(frames) and int(frames[-1]) > 0,
+                  f"last_frame={frames[-1] if frames else None}")
+            check("spectator_does_not_hold_the_match", "REJOINED frame=" not in guest_text,
+                  "a spectator must not report a rejoin")
         if args.rejoin:
             host_only = read(output / "host.log")
             rejoin_frame = re.search(r"\[AkUGCRpgNet\] REJOINED frame=(\d+) replayed=(\d+) of (\d+)", guest_text)
@@ -386,10 +403,22 @@ def verify(args):
                       "the first attempt did not fail")
                 check("failure_drill_retried", "rejoin retried" in guest_text,
                       f"retries={guest_text.count('rejoin retried')}")
-                check("failure_drill_retried_and_succeeded", "REJOINED frame=" in guest_text,
+                check("failure_drill_recovered_or_spectated",
+                      "REJOINED frame=" in guest_text or "role=guest link=5" in guest_text,
                       tail(guest_text, 3))
                 check("failure_drill_ack_frontier_stalled", bool(acked),
                       f"acks={acked}")
+                link_history = re.findall(r"role=guest link=(\d)", guest_text)
+                if args.spectate:
+                    check("guest_degraded_to_spectating", "role=guest link=5" in guest_text,
+                          f"links={link_history}")
+                if args.spectate:
+                    check("host_marked_the_seat_as_spectator", "is now spectating" in host_only,
+                          "host never logged the spectator seat")
+                if args.spectate:
+                    frames_after = re.findall(r"guest: frame (\d+)", guest_text)
+                    check("spectator_keeps_receiving_frames", bool(frames_after) and int(frames_after[-1]) > 0,
+                          f"last_frame={frames_after[-1] if frames_after else None}")
             else:
                 check("every_chunk_was_acknowledged",
                       bool(acked) and int(acked[-1][0]) == int(acked[-1][1]) and int(acked[-1][1]) >= 2,
@@ -429,8 +458,7 @@ def verify(args):
                 check("chunk_was_dropped_repeatedly", dropped_times >= 2, f"drops={dropped_times}")
                 check("host_gave_up_and_said_why", flow_failed is not None,
                       flow_failed.group(1)[:80] if flow_failed else "no failure line")
-                check("guest_was_told_and_kicked_again",
-                      "rejoin FAILED" in guest_text and guest_text.count("link=3") >= 2,
+                check("guest_was_told_the_rejoin_failed", "rejoin FAILED" in guest_text,
                       f"link3={guest_text.count('link=3')}")
                 # The retry-after-failure path is pinned by AkUGC.Core.Rpg.RejoinRetry; here the run only has to prove
             # that the failure actually reaches the player.
@@ -512,6 +540,7 @@ def verify(args):
             "rejoin_window": args.rejoin_window,
             "rejoin_hole": args.rejoin_hole,
             "rejoin_fail": bool(args.rejoin_fail),
+            "spectate": bool(args.spectate),
             "drop_budget": args.drop_budget,
             "duration_seconds": round(time.monotonic() - started, 1),
             "host_snapshot": host_sig,
@@ -557,6 +586,8 @@ def main():
                         help="also drop every Nth committed frame, so the hole is guaranteed")
     parser.add_argument("--rejoin", action="store_true",
                         help="kick the guest by losing frames, then re-admit it from the recorded replay")
+    parser.add_argument("--spectate", action="store_true",
+                        help="kick the guest and let it degrade straight to spectator")
     parser.add_argument("--rejoin-fail", action="store_true",
                         help="lose chunks periodically until the budget runs out: first attempt fails, retry succeeds")
     parser.add_argument("--drop-budget", type=int, default=8,

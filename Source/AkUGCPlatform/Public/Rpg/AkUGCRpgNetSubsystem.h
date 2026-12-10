@@ -150,6 +150,9 @@ public:
     void GuestRejoinChunk(int32 Index, int32 ChunkCount, const TArray<FString>& Frames);
     /** Host: the guest applied chunk `Index`; the next one goes out only because of this. */
     void HostRejoinAck(AAkUGCRpgPlayerController* PC, int32 Highest, uint32 Bitmap, FString& OutMessage);
+    /** Host: this connection will never play again in this match; its seat becomes a spectator seat. */
+    bool HostSpectate(AAkUGCRpgPlayerController* PC, FString& OutMessage);
+    int32 GetSpectatorCount() const { return Relay.GetSpectatorCount(); }
     int32 GetRejoinChunkIndex() const { return RejoinChunkIndex; }
     int32 GetRejoinChunkCount() const { return RejoinSender.GetChunks(); }
     /** How many chunks are allowed in flight at once (sliding window). */

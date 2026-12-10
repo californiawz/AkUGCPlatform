@@ -110,6 +110,9 @@ public:
     /** Guest -> host: which chunks it holds, highest first. Bit i of Bitmap means (Highest - i) is held. */
     UFUNCTION(Server, Reliable)
     void ServerRpgRejoinAck(int32 Highest, int32 Bitmap);
+    /** Guest -> host: "I can no longer play this match, don't wait for me" (its seat becomes a spectator seat). */
+    UFUNCTION(Server, Reliable)
+    void ServerRpgSpectate();
     /** Host -> guest: the match has already diverged; stop pretending the two worlds still agree. */
     UFUNCTION(Client, Reliable)
     void ClientRpgDesync(const FString& Detail);

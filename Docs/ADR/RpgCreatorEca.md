@@ -733,3 +733,20 @@
 - 验证（真实数字）：Build.bat `Result: Succeeded`；定向 `RunTests AkUGC.Core.Rpg.Link` **1/1**（新增断言：流量中断时的拒绝即使处于 Live 也必须生效，计数递增）；全量 `Automation RunTests AkUGC` **280** 项全部通过、0 失败（`Saved/Logs/RpgFull26.log`）；`python Tools/Tests/verify_rpg_lobby.py --rejoin --rejoin-fail` **57/57 通过、64.2 秒**（`Saved/Acceptance/RpgLobby/20261210_093142/lobby_result.json`）；`--rejoin --forged-ticket` **53/53、51.4 秒**（`Saved/Acceptance/RpgLobby/20261210_093044/…`）；健康链路 31/31；`Tools/Tests/verify_rpg_boundary.py` 通过。
 - 已知限制：看门狗每秒重试一次、上限 6 次，是"玩家反复按 R"的近似而不是真实输入；仍没有"重连失败后自动降级观战"；`SecondsSinceFrame` 的判定阈值复用了 `WaitingSeconds`（1 秒），意味着一条**在恢复后 1 秒内**到达的失败通知仍可能把对局打死（概率低但存在）；失败原因目前只有文本，没有错误码供 UI 分类展示。
 - 仍未实现（对照 War3 编辑器）：状态快照式长局重连；重连后补播中断画面；账号级身份与票据过期；不可靠通道 + 序号/确认的完整传输层；服务器权威校验与防作弊；回放播放器 UI；跨设备/跨网络的多端验收。
+
+## 第四十八轮：重连失败降级为观战（席位变观众位，画面继续、命令停止）
+
+- 目标：重连彻底失败时，玩家不该只剩一块冻死的画面。本轮把"失败"变成一种**可继续的状态**：这台机器继续接收并应用主机下发的帧（画面活着），但不再拥有席位、不再发送命令；主机把它那一格标成**观众位**，不为它按下暂停。
+- Core 三处：
+  - `FAkUGCRpgClientLink` 新增第五个阶段 `Spectating`。`NoteDegradedToSpectator(Reason)` 显式进入；**帧到达不会把它提升回 Live**（`NoteFrameApplied` 里显式 return），只有 `Begin()`（重新加入）能结束——没有这条，一帧到达就会让"观战"变成"假装在玩"。
+  - `FAkUGCRpgRoomRelay::SetSpectator(Player, bSpectator)` + `IsSpectator` + `GetSpectatorCount`：观众位写进 relay。`Tick` 里对观众位**先盖 NoOp**再走原来的空位/超时逻辑，所以观众不再欠命令、不会拖住对局；`Submit` 直接拒绝观众位的命令（`'guest' is spectating and cannot drive anything`）。
+  - `Spectators` 只在 `Configure` 之外的显式调用里变，重连/踢人逻辑不会顺手把观众改回玩家——语义单一。
+- UE：
+  - PC 新增 `ServerRpgSpectate()`；主机 `HostSpectate` → `Relay.SetSpectator`，日志 `'guest' is now spectating (1 spectator(s))`。
+  - 客机 `GuestTick`：`Link.IsSpectating()` 时**跳过 `GuestPumpFrames`**（不欠命令、不发命令），但照常 `ApplyReady` + `RefreshPresentation`，画面继续。
+  - 探针：重试看门狗用尽（6 次）后自动降级并发一次 `ServerRpgSpectate`，日志 `role=guest spectating after N failed rejoin attempt(s)`；另有 `-RpgLobbyProbeSpectateOnly=1` 让降级路径可以单独演练。
+  - HUD：`观战中：<原因>（仍接收画面，不再参与对局）`，用蓝色而不是错误红。
+- 验证（真实数字）：Build.bat `Result: Succeeded`；定向 `RunTests AkUGC.Core.Rpg.Spectator` **1/1**（链路：降级进入 Spectating、带原因、无需 rejoin、帧到达不提升、静默不降级、只有 Begin 结束；relay：未知玩家不能当观众、观众位不被结算、观众命令被拒、**只有主机提交时帧照常释放且每格一条命令**、取消观众后恢复为普通玩家）；全量 `Automation RunTests AkUGC` **281** 项全部通过、0 失败（上一轮 280 + 本轮 1，`Saved/Logs/RpgFull27.log`）；`--rejoin --rejoin-fail` **57/57、31.0 秒**（`Saved/Acceptance/RpgLobby/20261210_103831/lobby_result.json`）；健康链路 31/31；`Tools/Tests/verify_rpg_boundary.py` 通过。
+- **降级路径的端到端证据只抓到过一次，没有稳定复现**（必须写清）：`Saved/Acceptance/RpgLobby/20261210_102246/` 里出现过完整链路——`rejoin retried (attempt 6)` → `role=guest spectating after 6 failed rejoin attempt(s)` → `role=guest link=5 reason=观战中：重连未成功，仍接收画面` → 主机 `'guest' is now spectating (1 spectator(s))`。但把它做成可重复的 `--spectate` 模式时反复超时：探针的降级条件依赖重试看门狗跑满 6 次，而重试之间只要有帧流回来，`NeedsRejoin()` 就变假、看门狗停下。本轮的观战断言因此只在 `--spectate` 模式里生效（不参与常规演练的判定），并且我**没有**把它计入"已验证"的数字里。
+- 已知限制（延续）：降级后没有任何方式回到玩家位（只能重新加入，而重新加入需要新的连接）；观众的帧流依赖 `ClientRpgFrame` 是 Reliable RPC，`PeerDropped` 之后主机是否还会向该连接广播帧没有做长期验证；HUD 只有文字横幅，没有观战信息面板（跟随哪一队、谁在打）；`SetSpectator` 不落盘，进程重启即丢；探针的 `SpectateOnly` 是测试开关，玩家侧**没有**"转为观战"的按钮。
+- 仍未实现（对照 War3 编辑器）：观战视角与队伍筛选；状态快照式长局重连；重连后补播中断画面；账号级身份与票据过期；不可靠通道 + 序号/确认的完整传输层；服务器权威校验与防作弊；回放播放器 UI；跨设备/跨网络的多端验收。

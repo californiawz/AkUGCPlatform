@@ -416,7 +416,10 @@ void AAkUGCRpgHUD::DrawLinkHint()
     if (!Link.ShouldShowHint()) { return; }
     const bool bRejoining = Link.IsRejoining();
     const bool bKicked = Link.NeedsRejoin();
-    const FString Line = bRejoining
+    const bool bSpectating = Link.IsSpectating();
+    const FString Line = bSpectating
+        ? FString::Printf(TEXT("观战中：%s　（仍接收画面，不再参与对局）"), *Link.GetReason())
+        : bRejoining
         ? FString::Printf(TEXT("正在重新加入…　已重放 %d/%d 帧"), Net->GetRejoinAppliedFrames(),
             Net->GetRejoinTotalFrames())
         : bKicked
@@ -429,8 +432,10 @@ void AAkUGCRpgHUD::DrawLinkHint()
     const float BoxWidth = FMath::Min(W - 40.0f, TextWidth + 36.0f);
     const float X = (W - BoxWidth) * 0.5f;
     const float Y = 96.0f;
-    const FLinearColor Back = bKicked ? FLinearColor(0.32f, 0.03f, 0.03f, 0.85f) : FLinearColor(0.10f, 0.08f, 0.02f, 0.85f);
-    const FLinearColor Tint = bKicked ? FLinearColor(1.0f, 0.78f, 0.72f) : FLinearColor(1.0f, 0.86f, 0.45f);
+    const FLinearColor Back = bKicked ? FLinearColor(0.32f, 0.03f, 0.03f, 0.85f)
+        : (bSpectating ? FLinearColor(0.05f, 0.12f, 0.20f, 0.85f) : FLinearColor(0.10f, 0.08f, 0.02f, 0.85f));
+    const FLinearColor Tint = bKicked ? FLinearColor(1.0f, 0.78f, 0.72f)
+        : (bSpectating ? FLinearColor(0.72f, 0.86f, 1.0f) : FLinearColor(1.0f, 0.86f, 0.45f));
     DrawRect(Back, X, Y, BoxWidth, TextHeight + 16.0f);
     DrawText(Line, Tint, X + 18.0f, Y + 8.0f, Font, 1.15f);
 }

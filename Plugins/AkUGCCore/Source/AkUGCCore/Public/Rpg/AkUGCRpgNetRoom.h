@@ -152,6 +152,15 @@ public:
     bool Tick(double DeltaSeconds, FAkUGCRpgRuntime& Runtime, TArray<FAkUGCRpgRoomFrame>& OutFrames,
         FString* Error = nullptr);
 
+    /**
+     * A seat that watches instead of playing: it still receives every frame, but it never owes a command and any it
+     * sends are refused. This is what a guest becomes when a rejoin cannot be completed - the match must not be held
+     * hostage by somebody who can no longer play it.
+     */
+    bool SetSpectator(FName Player, bool bSpectator, FString* Error = nullptr);
+    bool IsSpectator(FName Player) const { return Spectators.Contains(Player); }
+    int32 GetSpectatorCount() const { return Spectators.Num(); }
+
     /** Compares a peer's checksum with the host's. First mismatch latches the desync and closes the room. */
     bool ReportHash(FName Player, int32 Frame, const FString& Hash, FString* Error = nullptr);
     bool FindHostHash(int32 Frame, FString& OutHash) const;
@@ -182,6 +191,7 @@ private:
     void Fail(FString* Error, const FString& Message) const;
 
     TArray<FName> Players;
+    TSet<FName> Spectators;
     TArray<FPeer> Peers;
     FAkUGCRpgLockstepSession Session;
     /** Host checksums, pruned to the newest HostHashHistory entries. */

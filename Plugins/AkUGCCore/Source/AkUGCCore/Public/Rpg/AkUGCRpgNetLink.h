@@ -40,7 +40,9 @@ enum class EAkUGCRpgLinkPhase : uint8
     /** The host ended this connection; only a fresh join can help. */
     Kicked,
     /** The player asked to come back and the host has not answered yet. */
-    Rejoining
+    Rejoining,
+    /** The rejoin could not be completed: this machine watches the match but no longer drives anything. */
+    Spectating
 };
 
 /**
@@ -82,9 +84,16 @@ public:
     bool ShouldShowHint() const
     {
         return Phase == EAkUGCRpgLinkPhase::Waiting || Phase == EAkUGCRpgLinkPhase::Kicked
-            || Phase == EAkUGCRpgLinkPhase::Rejoining;
+            || Phase == EAkUGCRpgLinkPhase::Rejoining || Phase == EAkUGCRpgLinkPhase::Spectating;
     }
     bool IsRejoining() const { return Phase == EAkUGCRpgLinkPhase::Rejoining; }
+    /**
+     * The rejoin could not be completed, so this machine becomes a spectator: it keeps applying the host's frames
+     * (the picture stays alive) but it owns no seat and sends nothing. Sticky until a fresh `Begin` - frames
+     * arriving must not quietly promote a spectator back into a player.
+     */
+    void NoteDegradedToSpectator(const FString& Reason);
+    bool IsSpectating() const { return Phase == EAkUGCRpgLinkPhase::Spectating; }
     /** Shows how far a rejoin has got; only meaningful while Rejoining. */
     void NoteRejoinProgress(int32 Applied, int32 Total);
     int32 GetRejoinAttempts() const { return RejoinAttempts; }
