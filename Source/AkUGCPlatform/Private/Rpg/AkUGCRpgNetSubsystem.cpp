@@ -536,7 +536,8 @@ void UAkUGCRpgNetSubsystem::GuestTick(float DeltaTime)
         {
             // A spectator's world is a reconstruction (a replay from frame 0), not a peer that took every decision
             // itself: reporting its hash would flag a desync for a divergence nobody can act on, and it would close
-            // the room for the players who are still playing correctly.
+            // the room for the players who are still playing correctly. The replay/live hash equivalence is still an
+            // open problem (see the ADR) - until it is solved this boundary is the honest one.
             ++SuppressedSpectatorHashes;
         }
         else
@@ -790,6 +791,14 @@ void UAkUGCRpgNetSubsystem::GuestReceiveFrame(const FString& FrameJson)
     {
         return;
     }
+    if (bApplyingReplay)
+    {
+        // A live frame that arrives mid-replay is ahead of the replay we are applying. Buffering it means it will be
+        // applied before the frames that logically precede it, which is exactly how a rebuilt world ends up hashing
+        // differently from the host's. The replay will catch up to the frontier on its own.
+        ++FramesDroppedDuringReplay;
+        return;
+    }
     if (!bTransportDropConfigured)
     {
         bTransportDropConfigured = true;
@@ -997,6 +1006,7 @@ void UAkUGCRpgNetSubsystem::GuestRejoin(int32 Slot, FName PlayerId, const TArray
         return;
     }
     // The replay arrives in chunks (see GuestRejoinChunk): the header only says how much is coming.
+    bApplyingReplay = true;
     RejoinProgress.Begin(TotalFrames);
     RejoinReceived.Reset();
     PendingRejoinFrameChunks.Reset();
@@ -1068,6 +1078,7 @@ void UAkUGCRpgNetSubsystem::GuestRejoinChunk(int32 Index, int32 ChunkCount, cons
         return;
     }
     // Every chunk applied, in order: the replay is history and this guest is back on the host's frontier.
+    bApplyingReplay = false;
     LastSentFrame = Client.GetFrame() - 1;
     if (bResyncAsSpectator)
     {
