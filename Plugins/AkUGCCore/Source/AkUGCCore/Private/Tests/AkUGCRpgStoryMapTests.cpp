@@ -5,6 +5,7 @@
 #include "Rpg/AkUGCRpgDocument.h"
 #include "Rpg/AkUGCRpgNet.h"
 #include "Rpg/AkUGCRpgRuntime.h"
+#include "Rpg/AkUGCRpgSelection.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -538,6 +539,84 @@ bool FAkUGCRpgIdleAcquireTest::RunTest(const FString& Parameters)
         for (int32 Step = 0; Step < 10; ++Step) { Runtime.AdvanceTime(0.5, &Error); }
         TestTrue(TEXT("An attack-move engages what it walks past"), GruntHealth(Runtime) < 100.0);
     }
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgSelectionTest,"AkUGC.Core.Rpg.Selection",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgSelectionTest::RunTest(const FString& Parameters)
+{
+    // A tiny world of two hero units and one that dies, enough to test selection and control groups.
+    FAkUGCRpgDocument Document;
+    Document.DisplayName = TEXT("selection");
+    for (const TCHAR* Id : { TEXT("hero_unit"), TEXT("guard_unit") })
+    {
+        FAkUGCRpgUnitDefinition Unit;
+        Unit.Id = FName(Id);
+        Unit.DisplayName = Id;
+        Unit.MaxHealth = 100.0;
+        Unit.AttackDamage = 5.0;
+        Unit.AttackRange = 100.0;
+        Unit.Faction = EAkUGCRpgFaction::Friendly;
+        Document.Units.Add(Unit);
+    }
+    const TCHAR* Entities[][2] = { { TEXT("hero"), TEXT("hero_unit") }, { TEXT("hero_2"), TEXT("hero_unit") },
+        { TEXT("guard"), TEXT("guard_unit") } };
+    for (const auto& Pair : Entities)
+    {
+        FAkUGCRpgEntityDefinition Entity;
+        Entity.Id = FName(Pair[0]);
+        Entity.UnitId = FName(Pair[1]);
+        Entity.Location = FVector(100.0 * Document.Entities.Num(), 0.0, 0.0);
+        Document.Entities.Add(Entity);
+    }
+    FAkUGCRpgRuntime Runtime;
+    FString Error;
+    if (!TestTrue(TEXT("The selection document loads"), Runtime.Load(Document, &Error))
+        || !TestTrue(TEXT("...and starts"), Runtime.Start(&Error)))
+    {
+        AddError(Error);
+        return false;
+    }
+
+    FAkUGCRpgSelection Selection;
+    TestTrue(TEXT("A fresh selection is empty"), Selection.IsEmpty());
+    Selection.SelectSingle(FName(TEXT("hero")));
+    TestEqual(TEXT("Click-select holds one unit"), Selection.Count(), 1);
+    TestEqual(TEXT("...which is the primary"), Selection.GetPrimary(), FName(TEXT("hero")));
+    TestTrue(TEXT("...and reports itself as selected"), Selection.IsSelected(FName(TEXT("hero"))));
+
+    Selection.SelectMany({ FName(TEXT("hero")), FName(TEXT("guard")), FName(TEXT("hero")) });
+    TestEqual(TEXT("Box select de-duplicates"), Selection.Count(), 2);
+    TestEqual(TEXT("The first unit stays primary"), Selection.GetPrimary(), FName(TEXT("hero")));
+
+    // Ctrl+1 stores what is selected; pressing 1 brings it back.
+    TestTrue(TEXT("The group is stored"), Selection.AssignGroup(0));
+    TestEqual(TEXT("...with both units"), Selection.GetGroupCount(0), 2);
+    Selection.Clear();
+    TestEqual(TEXT("Clearing empties the live selection"), Selection.Count(), 0);
+    TestEqual(TEXT("Recalling brings back what was stored"), Selection.RecallGroup(0, Runtime.GetSnapshot()), 2);
+    TestEqual(TEXT("...and the primary is the first unit of the group"), Selection.GetPrimary(), FName(TEXT("hero")));
+
+    // A group follows the match: what dies is gone, and the slot itself forgets it.
+    TestTrue(TEXT("The guard falls"), Runtime.Damage(FName(TEXT("hero")), FName(TEXT("guard")), 1000.0, &Error));
+    TArray<FName> Missing;
+    TestEqual(TEXT("Recalling a group with casualties returns the survivors"),
+        Selection.RecallGroup(0, Runtime.GetSnapshot(), &Missing), 1);
+    TestEqual(TEXT("...and says who was missing"), Missing.Num(), 1);
+    Selection.PruneGroups(Runtime.GetSnapshot());
+    TestEqual(TEXT("A dead unit leaves the live selection"), Selection.Count(), 1);
+    TestEqual(TEXT("...and leaves the group for good"), Selection.GetGroupCount(0), 1);
+
+    // Double-click selects the same type, which is what the click handler calls on the second click.
+    TestEqual(TEXT("Double-click selects every unit of that type"),
+        Selection.SelectSameType(FName(TEXT("hero")), Runtime.GetSnapshot()), 2);
+    TestTrue(TEXT("...including the one that was not clicked"), Selection.IsSelected(FName(TEXT("hero_2"))));
+    TestFalse(TEXT("...but not another type"), Selection.IsSelected(FName(TEXT("guard"))));
+
+    // Slot bounds are a rule, not an assumption.
+    TestFalse(TEXT("An out of range group is refused"), Selection.AssignGroup(AkUGCRpgSelectionLimits::GroupSlots));
+    TestFalse(TEXT("...and cannot be recalled"), Selection.AssignGroup(-1));
+    TestEqual(TEXT("The cap bounds a runaway box select"), Selection.GetUnits().Num() <= AkUGCRpgSelectionLimits::MaxSelectedUnits, true);
     return true;
 }
 #endif

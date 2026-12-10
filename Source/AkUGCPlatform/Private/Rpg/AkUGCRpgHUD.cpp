@@ -312,11 +312,40 @@ void AAkUGCRpgHUD::DrawHUD()
             DrawLine(Box.Max.X, Box.Max.Y, Box.Min.X, Box.Max.Y, Select, 1.0f);
             DrawLine(Box.Min.X, Box.Max.Y, Box.Min.X, Box.Min.Y, Select, 1.0f);
         }
+        // 选中与编队：War3 玩家不看这两行就不知道自己在下令给谁。
+        const FAkUGCRpgSelection& Selection = RpgController->GetSelection();
+        const FName PrimaryId = Selection.GetPrimary();
+        const FAkUGCRpgUnitState* Primary = S.Units.FindByPredicate([PrimaryId](const FAkUGCRpgUnitState& U)
+        {
+            return U.Id == PrimaryId;
+        });
+        const FAkUGCRpgUnitDefinition* PrimaryDef = Primary
+            ? Doc.Units.FindByPredicate([Primary](const FAkUGCRpgUnitDefinition& D)
+            {
+                return D.Id == Primary->UnitId;
+            })
+            : nullptr;
+        FString SelectionText = PrimaryDef
+            ? (Selection.Count() > 1
+                ? FString::Printf(TEXT("选中 %d：%s 等"), Selection.Count(), *PrimaryDef->DisplayName)
+                : FString::Printf(TEXT("选中：%s"), *PrimaryDef->DisplayName))
+            : FString(TEXT("选中：无"));
+        FString GroupsText = TEXT("编队");
+        for (int32 Slot = 0; Slot < AkUGCRpgSelectionLimits::GroupSlots; ++Slot)
+        {
+            const int32 Count = Selection.GetGroupCount(Slot);
+            if (Count > 0)
+            {
+                GroupsText += FString::Printf(TEXT("  %d=%d"), Slot + 1, Count);
+            }
+        }
+        DrawText(SelectionText, FLinearColor(0.86f, 0.9f, 0.98f), 18.0f, H - 64.0f, Font, 1.05f);
+        DrawText(GroupsText, FLinearColor(0.62f, 0.68f, 0.78f), 18.0f, H - 44.0f, Font, 1.0f);
         const bool bArmed = RpgController->IsAttackingMove();
         // 英雄不再自动索敌：这行提示就是玩家唯一会被告知这件事的地方，所以写在最显眼的位置。
         const FString Hint = FString::Printf(
-            TEXT("右键 移动/攻击（英雄不会自动开打，必须下令）   ·   左键 选择/框选   ·   A 攻击移动%s   ·   "
-                 "空格 回英雄   ·   滚轮 缩放   ·   中键 拖拽平移"),
+            TEXT("右键 移动/攻击（英雄不会自动开打）   ·   左键 选择/框选，双击选同类   ·   Ctrl+数字 存编队，数字 呼出   ·   "
+                 "A 攻击移动%s   ·   空格 回英雄   ·   滚轮 缩放   ·   中键 平移"),
             bArmed ? TEXT("（已就绪，点向区域）") : TEXT(""));
         DrawText(Hint, bArmed ? FLinearColor(0.98f, 0.86f, 0.36f) : FLinearColor(0.72f, 0.76f, 0.84f), 18.0f,
             H - 24.0f, Font, 1.0f);

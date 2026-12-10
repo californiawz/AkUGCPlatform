@@ -31,16 +31,27 @@ void AAkUGCRpgPlayerController::SetupInputComponent()
     // F 是"打最近"，因为空格在 War3 里是"镜头回英雄"。
     InputComponent->BindKey(EKeys::F, IE_Pressed, this, &AAkUGCRpgPlayerController::AttackNearest);
     InputComponent->BindKey(EKeys::Enter, IE_Pressed, this, &AAkUGCRpgPlayerController::RpgRestart);
-    InputComponent->BindKey(EKeys::One, IE_Pressed, this, &AAkUGCRpgPlayerController::CastSlot1);
-    InputComponent->BindKey(EKeys::Two, IE_Pressed, this, &AAkUGCRpgPlayerController::CastSlot2);
-    InputComponent->BindKey(EKeys::Three, IE_Pressed, this, &AAkUGCRpgPlayerController::CastSlot3);
-    InputComponent->BindKey(EKeys::Four, IE_Pressed, this, &AAkUGCRpgPlayerController::CastSlot4);
-    InputComponent->BindKey(EKeys::Five, IE_Pressed, this, &AAkUGCRpgPlayerController::UseSlot1);
-    InputComponent->BindKey(EKeys::Six, IE_Pressed, this, &AAkUGCRpgPlayerController::UseSlot2);
-    InputComponent->BindKey(EKeys::Seven, IE_Pressed, this, &AAkUGCRpgPlayerController::UseSlot3);
-    InputComponent->BindKey(EKeys::Eight, IE_Pressed, this, &AAkUGCRpgPlayerController::UseSlot4);
-    InputComponent->BindKey(EKeys::Nine, IE_Pressed, this, &AAkUGCRpgPlayerController::UseSlot5);
-    InputComponent->BindKey(EKeys::Zero, IE_Pressed, this, &AAkUGCRpgPlayerController::UseSlot6);
+    // 指令卡用字母，数字留给编队（War3 的排布）：QWER 技能，ZXCVBN 物品。
+    InputComponent->BindKey(EKeys::Q, IE_Pressed, this, &AAkUGCRpgPlayerController::CastSlot1);
+    InputComponent->BindKey(EKeys::W, IE_Pressed, this, &AAkUGCRpgPlayerController::CastSlot2);
+    InputComponent->BindKey(EKeys::E, IE_Pressed, this, &AAkUGCRpgPlayerController::CastSlot3);
+    InputComponent->BindKey(EKeys::Z, IE_Pressed, this, &AAkUGCRpgPlayerController::UseSlot1);
+    InputComponent->BindKey(EKeys::X, IE_Pressed, this, &AAkUGCRpgPlayerController::UseSlot2);
+    InputComponent->BindKey(EKeys::C, IE_Pressed, this, &AAkUGCRpgPlayerController::UseSlot3);
+    InputComponent->BindKey(EKeys::V, IE_Pressed, this, &AAkUGCRpgPlayerController::UseSlot4);
+    InputComponent->BindKey(EKeys::B, IE_Pressed, this, &AAkUGCRpgPlayerController::UseSlot5);
+    InputComponent->BindKey(EKeys::N, IE_Pressed, this, &AAkUGCRpgPlayerController::UseSlot6);
+    // 数字：Ctrl+数字存编队，数字呼出（War3 的两条快捷键）。
+    InputComponent->BindKey(EKeys::One, IE_Pressed, this, &AAkUGCRpgPlayerController::Group1);
+    InputComponent->BindKey(EKeys::Two, IE_Pressed, this, &AAkUGCRpgPlayerController::Group2);
+    InputComponent->BindKey(EKeys::Three, IE_Pressed, this, &AAkUGCRpgPlayerController::Group3);
+    InputComponent->BindKey(EKeys::Four, IE_Pressed, this, &AAkUGCRpgPlayerController::Group4);
+    InputComponent->BindKey(EKeys::Five, IE_Pressed, this, &AAkUGCRpgPlayerController::Group5);
+    InputComponent->BindKey(EKeys::Six, IE_Pressed, this, &AAkUGCRpgPlayerController::Group6);
+    InputComponent->BindKey(EKeys::Seven, IE_Pressed, this, &AAkUGCRpgPlayerController::Group7);
+    InputComponent->BindKey(EKeys::Eight, IE_Pressed, this, &AAkUGCRpgPlayerController::Group8);
+    InputComponent->BindKey(EKeys::Nine, IE_Pressed, this, &AAkUGCRpgPlayerController::Group9);
+    InputComponent->BindKey(EKeys::Zero, IE_Pressed, this, &AAkUGCRpgPlayerController::Group10);
     InputComponent->BindKey(EKeys::F9, IE_Pressed, this, &AAkUGCRpgPlayerController::ToggleQuestLog);
     InputComponent->BindKey(EKeys::F10, IE_Pressed, this, &AAkUGCRpgPlayerController::ToggleDebugView);
     // F8 is the room key: war3 opened its lobby with a hotkey, not with a console command.
@@ -171,6 +182,16 @@ void AAkUGCRpgPlayerController::ShowLobbyPanel(bool bShow)
 void AAkUGCRpgPlayerController::Tick(float DeltaSeconds)
 {
     Super::Tick(DeltaSeconds);
+    // 编队与选中跟着对局走：死掉的单位不能还挂在编队计数里。半秒一次，足够 HUD 用。
+    SelectionPruneCooldown -= DeltaSeconds;
+    if (SelectionPruneCooldown <= 0.0)
+    {
+        SelectionPruneCooldown = 0.5;
+        if (auto* Rpg = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgWorldSubsystem>() : nullptr)
+        {
+            Selection.PruneGroups(Rpg->GetSnapshot());
+        }
+    }
     // 中键拖拽 = 抓住地面平移（War3 的手感）：焦点跟着鼠标反方向走，方向取相机的水平朝向。
     if (bPanning)
     {
@@ -737,7 +758,8 @@ void AAkUGCRpgPlayerController::FocusHero()
     {
         return;
     }
-    SelectedEntity = Hero;
+    Selection.SelectSingle(Hero);
+    ReportSelection(TEXT("镜头回到"));
     FocusOverviewOn(Unit->Location);
 }
 
@@ -781,19 +803,31 @@ void AAkUGCRpgPlayerController::EndSelect()
     }
     const bool bDragged = FVector2D::Distance(SelectionStart, SelectionEnd) > 6.0f;
     const FName Hero = Rpg->GetPlayerEntityId();
+    const FAkUGCRpgSnapshot Snapshot = Rpg->GetSnapshot();
     if (!bDragged)
     {
         // 点选：光标下的单位；点到空地就等于选回英雄，War3 里也是这样退回去的。
         const FName UnderCursor = UnitUnderCursor();
-        SelectedEntity = UnderCursor.IsNone() ? Hero : UnderCursor;
+        const FName Clicked = UnderCursor.IsNone() ? Hero : UnderCursor;
+        const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+        const bool bDoubleClick = Clicked == LastClickedEntity && LastClickSeconds >= 0.0
+            && Now - LastClickSeconds <= 0.35;
+        LastClickedEntity = Clicked;
+        LastClickSeconds = Now;
+        if (bDoubleClick && !UnderCursor.IsNone())
+        {
+            // 双击：同类型的全部存活单位（War3 的"选同类"）。
+            SelectSameType(Clicked);
+            return;
+        }
+        Selection.SelectSingle(Clicked);
     }
     else
     {
-        // 框选：矩形内的己方单位。目前地图只有一个英雄，规则按多单位写好，以后加单位不用改这里。
+        // 框选：矩形内的己方单位，按屏幕位置收集，第一个进去的当主选择。
         const FBox2D Box(SelectionStart, SelectionEnd);
-        const FAkUGCRpgSnapshot Snapshot = Rpg->GetSnapshot();
         const FAkUGCRpgDocument& Document = Rpg->GetDocument();
-        FName Picked = NAME_None;
+        TArray<FName> Picked;
         for (const FAkUGCRpgUnitState& Unit : Snapshot.Units)
         {
             if (!Unit.bAlive) { continue; }
@@ -805,26 +839,87 @@ void AAkUGCRpgPlayerController::EndSelect()
             FVector2D Screen;
             if (ProjectWorldLocationToScreen(Unit.Location, Screen, false) && Box.IsInside(Screen))
             {
-                Picked = Unit.Id;
-                break;
+                Picked.Add(Unit.Id);
             }
         }
-        SelectedEntity = Picked.IsNone() ? Hero : Picked;
+        if (Picked.Num() == 0)
+        {
+            Selection.SelectSingle(Hero);
+        }
+        else
+        {
+            Selection.SelectMany(Picked);
+        }
+    }
+    ReportSelection(TEXT("已选择"));
+}
+
+void AAkUGCRpgPlayerController::SelectSameType(FName UnitId)
+{
+    auto* Rpg = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgWorldSubsystem>() : nullptr;
+    if (!Rpg)
+    {
+        return;
+    }
+    Selection.SelectSameType(UnitId, Rpg->GetSnapshot());
+}
+
+void AAkUGCRpgPlayerController::ReportSelection(const FString& Prefix)
+{
+    auto* Rpg = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgWorldSubsystem>() : nullptr;
+    if (!Rpg)
+    {
+        return;
     }
     const FAkUGCRpgSnapshot Snapshot = Rpg->GetSnapshot();
-    const FAkUGCRpgUnitState* Unit = Snapshot.Units.FindByPredicate([this](const FAkUGCRpgUnitState& U)
+    const FAkUGCRpgDocument& Document = Rpg->GetDocument();
+    Selection.PruneGroups(Snapshot);
+    const FName Primary = Selection.GetPrimary();
+    const FAkUGCRpgUnitState* Unit = Snapshot.Units.FindByPredicate([Primary](const FAkUGCRpgUnitState& U)
     {
-        return U.Id == SelectedEntity;
+        return U.Id == Primary;
     });
     const FAkUGCRpgUnitDefinition* Def = Unit
-        ? Rpg->GetDocument().Units.FindByPredicate([Unit](const FAkUGCRpgUnitDefinition& D)
-        {
-            return D.Id == Unit->UnitId;
-        })
+        ? Document.Units.FindByPredicate([Unit](const FAkUGCRpgUnitDefinition& D) { return D.Id == Unit->UnitId; })
         : nullptr;
-    HintMessage(Def
-        ? FString::Printf(TEXT("已选择：%s（%.0f/%.0f）"), *Def->DisplayName, Unit->CurrentHealth, Unit->MaximumHealth)
-        : FString(TEXT("已选择：无")));
+    if (!Def)
+    {
+        HintMessage(FString::Printf(TEXT("%s：无"), *Prefix));
+        return;
+    }
+    HintMessage(Selection.Count() > 1
+        ? FString::Printf(TEXT("%s：%s 等 %d 个单位（%.0f/%.0f）"), *Prefix, *Def->DisplayName, Selection.Count(),
+            Unit->CurrentHealth, Unit->MaximumHealth)
+        : FString::Printf(TEXT("%s：%s（%.0f/%.0f）"), *Prefix, *Def->DisplayName, Unit->CurrentHealth,
+            Unit->MaximumHealth));
+}
+
+void AAkUGCRpgPlayerController::GroupSlot(int32 Slot)
+{
+    auto* Rpg = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgWorldSubsystem>() : nullptr;
+    if (!Rpg)
+    {
+        return;
+    }
+    const bool bAssign = IsInputKeyDown(EKeys::LeftControl) || IsInputKeyDown(EKeys::RightControl);
+    if (bAssign)
+    {
+        if (Selection.AssignGroup(Slot))
+        {
+            HintMessage(FString::Printf(TEXT("编队 %d 已保存（%d 个单位）"), Slot + 1, Selection.GetGroupCount(Slot)));
+        }
+        return;
+    }
+    TArray<FName> Missing;
+    const int32 Recalled = Selection.RecallGroup(Slot, Rpg->GetSnapshot(), &Missing);
+    if (Recalled == 0)
+    {
+        HintMessage(Missing.Num() > 0
+            ? FString::Printf(TEXT("编队 %d 已全部阵亡"), Slot + 1)
+            : FString::Printf(TEXT("编队 %d 是空的"), Slot + 1));
+        return;
+    }
+    ReportSelection(FString::Printf(TEXT("编队 %d"), Slot + 1));
 }
 
 void AAkUGCRpgPlayerController::OrderAtCursor()
@@ -844,7 +939,9 @@ void AAkUGCRpgPlayerController::OrderAtCursor()
     {
         return;
     }
-    const FName Hero = Rpg->GetPlayerEntityId();
+    // 下令的是当前选中的单位（War3 也是这样），没有选中才退回英雄。
+    const FName Selected = Selection.GetPrimary();
+    const FName Hero = Selected.IsNone() ? Rpg->GetPlayerEntityId() : Selected;
     const FName Target = Rpg->GetEntityForActor(Hit.GetActor());
     const FAkUGCRpgSnapshot Snapshot = Rpg->GetSnapshot();
     const FAkUGCRpgUnitState* Unit = Snapshot.Units.FindByPredicate([Target](const FAkUGCRpgUnitState& U)

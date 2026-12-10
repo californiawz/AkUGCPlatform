@@ -1,6 +1,7 @@
 #pragma once
 #include "Game/AkUGCPlayerController.h"
 #include "Rpg/AkUGCRpgNet.h"
+#include "Rpg/AkUGCRpgSelection.h"
 #include "Rpg/AkUGCRpgSpectator.h"
 #include "AkUGCRpgPlayerController.generated.h"
 
@@ -60,7 +61,8 @@ public:
     /** Asks the host for a state pack instead of a replay (see ServerRpgStateRequest). */
     void RequestStateResync();
     /** 当前选择（单位 id）、拖拽中的选框、以及"攻击移动已就绪"——都只是输入层状态，不参与模拟。 */
-    FName GetSelectedEntity() const { return SelectedEntity; }
+    FName GetSelectedEntity() const { return Selection.GetPrimary(); }
+    const FAkUGCRpgSelection& GetSelection() const { return Selection; }
     FBox2D GetSelectionBox() const { return bSelecting ? FBox2D(SelectionStart, SelectionEnd) : FBox2D(ForceInit); }
     bool IsAttackingMove() const { return bAttackMoveArmed; }
     /** T: cycle the side a spectator follows. */
@@ -224,4 +226,26 @@ private:
     bool bPanning = false;
     FVector2D LastPanMouse = FVector2D::ZeroVector;
     void HintMessage(const FString& Text);
+    /** Ctrl+数字存编队、数字呼出编队——War3 的两条快捷键。 */
+    void GroupSlot(int32 Slot);
+    void Group1() { GroupSlot(0); }
+    void Group2() { GroupSlot(1); }
+    void Group3() { GroupSlot(2); }
+    void Group4() { GroupSlot(3); }
+    void Group5() { GroupSlot(4); }
+    void Group6() { GroupSlot(5); }
+    void Group7() { GroupSlot(6); }
+    void Group8() { GroupSlot(7); }
+    void Group9() { GroupSlot(8); }
+    void Group10() { GroupSlot(9); }
+    /** 双击同一单位：选中同类型的全部存活单位。 */
+    void SelectSameType(FName UnitId);
+    /** 选择/编队变化后给玩家一句提示。 */
+    void ReportSelection(const FString& Prefix);
+    FAkUGCRpgSelection Selection;
+    /** 编队/选中的清理节流：每半秒把死掉的单位剔出去。 */
+    double SelectionPruneCooldown = 0.0;
+    /** 上一次点选与它的时间，用来认双击（War3 的"选同类"入口）。 */
+    FName LastClickedEntity;
+    double LastClickSeconds = -1.0;
 };
