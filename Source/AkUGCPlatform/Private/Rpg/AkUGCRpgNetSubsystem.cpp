@@ -532,15 +532,33 @@ void UAkUGCRpgNetSubsystem::GuestTick(float DeltaTime)
     }
     if (AAkUGCRpgPlayerController* PC = LocalController())
     {
-        for (const FAkUGCRpgRoomApplyReport& Report : Reports)
+        if (Link.IsSpectating())
         {
-            PC->ServerRpgHash(Report.Frame, Report.Hash);
+            // A spectator's world is a reconstruction (a replay from frame 0), not a peer that took every decision
+            // itself: reporting its hash would flag a desync for a divergence nobody can act on, and it would close
+            // the room for the players who are still playing correctly.
+            ++SuppressedSpectatorHashes;
+        }
+        else
+        {
+            for (const FAkUGCRpgRoomApplyReport& Report : Reports)
+            {
+                PC->ServerRpgHash(Report.Frame, Report.Hash);
+            }
         }
     }
     // A spectator still sends its (idle) commands: the relay ignores them, but staying in the slot keeps this
     // machine caught up with the frame stream - which is the only way it can keep watching.
     GuestPumpFrames();
-    NoteStatus(FString::Printf(TEXT("frame %d (%d buffered)"), Client.GetFrame(), Client.GetBufferedFrames()));
+    if (Link.IsSpectating())
+    {
+        NoteStatus(FString::Printf(TEXT("spectating at frame %d (%d buffered, %d hashes withheld)"), Client.GetFrame(),
+            Client.GetBufferedFrames(), SuppressedSpectatorHashes));
+    }
+    else
+    {
+        NoteStatus(FString::Printf(TEXT("frame %d (%d buffered)"), Client.GetFrame(), Client.GetBufferedFrames()));
+    }
 }
 
 void UAkUGCRpgNetSubsystem::BroadcastFrame(const FAkUGCRpgRoomFrame& Frame)
