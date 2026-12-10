@@ -836,3 +836,16 @@
 - 验证（真实数字）：Build.bat `Result: Succeeded`；定向 `RunTests AkUGC.Core.Rpg.Spectator` **6/6**（新增 `SpectatorBoost`：无提权时强者胜出且乘子为 1、事件把弱者抬成焦点、约 12 秒后衰减回 1 且 map 清空、强者重新成为焦点、健康单位不触发濒死提权、越过 25% 触发一次且继续濒死不再重复提权）；全量 `Automation RunTests AkUGC` **286** 项全部通过、0 失败（上一轮 285 + 本轮 1，`Saved/Logs/RpgFull33.log`）；`python Tools/Tests/verify_rpg_lobby.py --spectate` **46/46 通过、49.7 秒**（`Saved/Acceptance/RpgLobby/20261210_124650/lobby_result.json`），证据 `SPECTATE boost=6.00 unit=hero`；健康链路 31/31；`Tools/Tests/verify_rpg_boundary.py` 通过。
 - 已知限制：事件源目前只有"濒死跨越"是自动的，技能释放/击杀还没有接（模拟层没有把这两类事件暴露给表现层，需要先在快照里加事件流）；提权不区分阵营，一个敌对单位濒死也会抢镜头（对观战来说未必错，但没有开关）；衰减率与触发量都是常数，没有按镜头节奏调过；提权只存在本地，不进快照/回放。
 - 仍未实现（对照 War3 编辑器）：技能/击杀事件流接入；按事件类型区分权重（大招 > 击杀 > 濒死）；电影化运镜（推拉、环绕）；状态快照式长局重连；重连后补播中断画面；账号级身份与票据过期；不可靠通道 + 序号/确认的完整传输层；服务器权威校验与防作弊；回放播放器 UI；跨设备/跨网络的多端验收。
+
+## 第五十五轮：技能/击杀进入快照事件流，观战按类型分级提权
+
+- 目标：上一轮的提权只有两种来源——显式 `NoteEvent` 和"濒死跨越"。本轮让**模拟自己**把"刚发生了什么事"发布出来：技能释放与击杀进快照事件流，观战按事件类型分级提权（击杀 > 技能）。
+- Core（`FAkUGCRpgSnapshot`）：新增 `FAkUGCRpgCombatEvent{Type(AbilityCast|Kill), Source, Target, Ability, Sequence, TimeSeconds}` 与 `CombatEvents`（`MaxCombatEvents = 64` 环形）+ `CombatEventSequence`。**`Sequence` 单调递增**是这套设计的关键：消费方只要比较"我读到哪了"，不必 diff 快照；环形上限也不会让旧事件被当成新事件（旧事件的序列号一定小于已读游标）。
+  - `AbilityCast`：在 `TryCast` 里技能真正生效处（扣蓝、进冷却、`bCast = true`）之后追加，`Source` = 施法者。
+  - `Kill`：在 `Kill()` 里单位真正死亡处追加，`Source` 暂时留空（`Kill()` 不知道凶手）；真正带凶手的击杀需要 `Damage(Source, Target, ...)` 路径回传，这一点**本轮没做**，见限制。
+- Core（`FAkUGCRpgSpectatorCamera`）：每帧扫描 `Snapshot.CombatEvents` 中 `Sequence > LastCombatSequence` 的部分，按类型提权——`AbilityCastBoost = 2.0`、`KillBoost = 3.0`，并继续走上一轮的指数衰减。`GetEventsIngested()` 供面板与探针显示"这场戏里我看进去几个事件"。
+- UE：`SPECTATE` 探针行追加 `events=… boosted=…`；验收断言该字段存在。
+- 验证（真实数字）：Build.bat `Result: Succeeded`；定向 `RunTests AkUGC.Core.Rpg.Spectator` **7/7**（新增 `SpectatorEvents`：任何事件之前无提权、一次施法让施法者成为焦点、同一快照重复读取不会重复提权、击杀比施法提权更强、无 `Source` 的事件不会崩且不提权任何人）；全量 `Automation RunTests AkUGC` **287** 项全部通过、0 失败（上一轮 286 + 本轮 1，`Saved/Logs/RpgFull34.log`）；`python Tools/Tests/verify_rpg_lobby.py --spectate` **47/47 通过、41.7 秒**（`Saved/Acceptance/RpgLobby/20261210_131026/lobby_result.json`）；健康链路 31/31；`Tools/Tests/verify_rpg_boundary.py` 通过。
+- **必须说清的缺口**：这次双进程跑出来的 `events=0`——演示场景里没有单位在观战窗口内施法或阵亡，所以端到端只证明了"计数器被正确报告"，**没有证明真实事件把镜头拉过去**。事件到提权这条链路由 Core 的 `SpectatorEvents` 逐条钉住（施法 → 焦点转移、击杀 → 更强提权、重复读取不提权）。要让端到端也看到，需要在验收里真的驱动一次施法/击杀（例如主机探针周期性 Attack 最近敌人）。
+- 已知限制：击杀事件没有凶手（`Kill()` 不知道来源），所以击杀目前**不提权任何人**——只有施法事件真正起作用；事件不进回放文件（回放只存命令），重放时看不到提权；事件不区分"大招/普通技能"，`AbilityCast` 一律 +2；`MaxCombatEvents = 64` 在高强度战斗中可能几秒就滚完，观战端若卡顿会漏事件（序列号能发现漏了，但不会补）。
+- 仍未实现（对照 War3 编辑器）：带凶手的击杀事件（`Damage` 路径回传）；按技能强度/冷却分级；事件进回放；电影化运镜；状态快照式长局重连；重连后补播中断画面；账号级身份与票据过期；不可靠通道 + 序号/确认的完整传输层；服务器权威校验与防作弊；回放播放器 UI；跨设备/跨网络的多端验收。

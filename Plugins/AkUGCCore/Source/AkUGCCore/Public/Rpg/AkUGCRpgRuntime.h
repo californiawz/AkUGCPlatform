@@ -272,6 +272,39 @@ struct AKUGCCORE_API FAkUGCRpgSoundEvent
     bool b3D = false;
 };
 
+/** Things that happened in the simulation and are worth knowing about afterwards (spectating, replays, logs). */
+UENUM(BlueprintType)
+enum class EAkUGCRpgCombatEventType : uint8
+{
+    /** A unit started an ability. */
+    AbilityCast,
+    /** A unit died; `Source` is whoever dealt the blow. */
+    Kill
+};
+
+/**
+ * One thing that happened. Ordered by `Sequence`, which only ever grows, so a consumer can ask "what is new since I
+ * last looked" without diffing snapshots.
+ */
+USTRUCT(BlueprintType)
+struct AKUGCCORE_API FAkUGCRpgCombatEvent
+{
+    GENERATED_BODY()
+
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    EAkUGCRpgCombatEventType Type = EAkUGCRpgCombatEventType::AbilityCast;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    FName Source;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    FName Target;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    FName Ability;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    int32 Sequence = 0;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    double TimeSeconds = 0.0;
+};
+
 USTRUCT(BlueprintType)
 struct AKUGCCORE_API FAkUGCRpgSnapshot
 {
@@ -302,6 +335,12 @@ struct AKUGCCORE_API FAkUGCRpgSnapshot
     /** Oldest to newest, retaining the last MaxSoundEvents cues; the audio layer drains what it has not played. */
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
     TArray<FAkUGCRpgSoundEvent> SoundEvents;
+    /** Recent ability casts and kills, oldest first, bounded; consumers track `Sequence` to read only what is new. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    TArray<FAkUGCRpgCombatEvent> CombatEvents;
+    /** Only ever grows; the newest event's sequence, 0 before the first event. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    int32 CombatEventSequence = 0;
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
     int32 ExecutedActions = 0;
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
@@ -467,6 +506,9 @@ private:
     bool RunAction(FAkUGCRpgSnapshot& State, const FAkUGCRpgAction& Action, FName Triggering,
         int32& Budget, int32 Depth, FString* Error) const;
     bool Kill(FAkUGCRpgSnapshot& State, FName EntityId, int32& Budget, int32 EventDepth, FString* Error) const;
+    /** Appends one observed event, trimming the oldest; `Sequence` is what consumers use to read only what is new. */
+    void NoteCombatEvent(FAkUGCRpgSnapshot& State, EAkUGCRpgCombatEventType Type, FName Source, FName Target,
+        FName Ability) const;
     /** Shared by Move and simulation: relocates a live unit and raises Friendly RegionEnter edges. */
     bool Relocate(FAkUGCRpgSnapshot& State, FName EntityId, FVector Location, int32& Budget, FString* Error) const;
     bool Simulate(FAkUGCRpgSnapshot& State, double DeltaSeconds, int32& Budget, FString* Error) const;

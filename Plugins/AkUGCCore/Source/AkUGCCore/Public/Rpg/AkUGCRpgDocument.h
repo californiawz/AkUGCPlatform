@@ -72,6 +72,8 @@ namespace AkUGCRpgLimits
     inline constexpr double MaxSoundPitch = 4.0;
     inline constexpr int32 MaxAssetPathLength = 256;
     inline constexpr int32 MaxSoundEvents = 32;
+    /** Ability casts and kills retained for observers; enough for a spectator to read a fight, not a whole match. */
+    inline constexpr int32 MaxCombatEvents = 64;
     /** Authored HUD layout elements (war3 custom UI), the pixel offset band and the rect budget. */
     inline constexpr int32 MaxUiElements = 48;
     inline constexpr double MaxUiOffset = 4000.0;

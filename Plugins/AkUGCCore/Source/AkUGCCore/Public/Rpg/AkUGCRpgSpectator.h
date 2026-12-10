@@ -111,6 +111,9 @@ public:
     /** Current boost multiplier on top of the static weight; 1.0 means no boost. */
     double GetBoost(FName UnitId) const;
     int32 GetBoostedUnits() const { return Boosts.Num(); }
+    /** Boosts applied per event type: a kill is a bigger moment than a cast. */
+    static constexpr double AbilityCastBoost = 2.0;
+    static constexpr double KillBoost = 3.0;
     /** How fast a boost fades, in e-folds per second. */
     static constexpr double BoostDecayPerSecond = 0.5;
     /** Boosts below this are dropped so the map does not grow without bound. */
@@ -131,6 +134,8 @@ public:
     const FVector& GetFocus() const { return Focus; }
     double GetBlend() const { return Blend; }
     int32 GetRetargets() const { return Retargets; }
+    /** How many simulation events have been turned into boosts so far. */
+    int32 GetEventsIngested() const { return EventsIngested; }
     /** Living units of the followed side, i.e. how many things the camera is averaging over. */
     int32 GetTargetUnits() const { return TargetUnits; }
 
@@ -148,6 +153,9 @@ private:
     FVector Anchor = FVector::ZeroVector;
     /** Unit id -> extra weight, decaying every tick. */
     TMap<FName, double> Boosts;
+    /** Highest combat-event sequence already turned into a boost. */
+    int32 LastCombatSequence = 0;
+    int32 EventsIngested = 0;
     /** Health share per unit last tick, so a unit crossing into "near death" can be noticed exactly once. */
     TMap<FName, double> LastHealthShare;
 };

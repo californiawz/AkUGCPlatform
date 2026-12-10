@@ -198,12 +198,13 @@ void AAkUGCRpgPlayerController::Tick(float DeltaSeconds)
         SpectatorLogCooldown = 1.0;
         const FVector Focus = SpectatorCamera.GetFocus();
         UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=guest SPECTATE camera=(%.1f,%.1f,%.1f) "
-            "target=(%.1f,%.1f,%.1f) units=%d follow=%s blend=%.2f mode=%s unit=%s score=%.1f"),
+            "target=(%.1f,%.1f,%.1f) units=%d follow=%s blend=%.2f mode=%s unit=%s score=%.1f events=%d boosted=%d"),
             Focus.X, Focus.Y, Focus.Z, SpectatorCamera.GetTarget().X, SpectatorCamera.GetTarget().Y,
             SpectatorCamera.GetTarget().Z, SpectatorCamera.GetTargetUnits(),
             FAkUGCRpgSpectatorPanel::FollowName(SpectatorCamera.GetFollow()), SpectatorCamera.GetBlend(),
             FAkUGCRpgSpectatorCamera::ModeName(SpectatorCamera.GetMode()),
-            *SpectatorCamera.GetFocusUnit().ToString(), SpectatorCamera.GetFocusScore());
+            *SpectatorCamera.GetFocusUnit().ToString(), SpectatorCamera.GetFocusScore(),
+            SpectatorCamera.GetEventsIngested(), SpectatorCamera.GetBoostedUnits());
     }
 }
 

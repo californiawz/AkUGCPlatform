@@ -605,6 +605,7 @@ bool FAkUGCRpgRuntime::TryCast(FAkUGCRpgSnapshot& State, FName CasterId, FName A
     Paying->Mana -= ManaCost;
     Paying->AbilityCooldowns.Add(AbilityId, Ability->Cooldown);
     bCast = true;
+    NoteCombatEvent(State, EAkUGCRpgCombatEventType::AbilityCast, CasterId, TargetId, AbilityId);
     for (const FName Id : Affected)
     {
         if (Ability->Heal > 0.0)
@@ -846,6 +847,23 @@ bool FAkUGCRpgRuntime::RecordKillForQuests(FAkUGCRpgSnapshot& State, FName UnitD
     return true;
 }
 
+void FAkUGCRpgRuntime::NoteCombatEvent(FAkUGCRpgSnapshot& State, EAkUGCRpgCombatEventType Type, FName Source,
+    FName Target, FName Ability) const
+{
+    if (State.CombatEvents.Num() >= AkUGCRpgLimits::MaxCombatEvents)
+    {
+        State.CombatEvents.RemoveAt(0);
+    }
+    FAkUGCRpgCombatEvent Event;
+    Event.Type = Type;
+    Event.Source = Source;
+    Event.Target = Target;
+    Event.Ability = Ability;
+    Event.Sequence = ++State.CombatEventSequence;
+    Event.TimeSeconds = State.ElapsedGameSeconds;
+    State.CombatEvents.Add(Event);
+}
+
 bool FAkUGCRpgRuntime::Kill(FAkUGCRpgSnapshot& State, FName EntityId, int32& Budget, int32 EventDepth, FString* Error) const
 {
     using namespace AkUGCRpgRuntimePrivate;
@@ -854,6 +872,7 @@ bool FAkUGCRpgRuntime::Kill(FAkUGCRpgSnapshot& State, FName EntityId, int32& Bud
     if (EventDepth > AkUGCRpgLimits::MaxEventDepth) { return Fail(Error, TEXT("RPG nested event depth exceeded; command rolled back.")); }
     Target->CurrentHealth = 0.0;
     Target->bAlive = false;
+    NoteCombatEvent(State, EAkUGCRpgCombatEventType::Kill, NAME_None, EntityId, NAME_None);
     Target->DeathTime = State.ElapsedGameSeconds;
     Target->Order = EAkUGCRpgUnitOrder::None;
     Target->bAutoOrder = false;

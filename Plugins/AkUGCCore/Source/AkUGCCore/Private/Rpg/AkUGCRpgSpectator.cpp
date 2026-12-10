@@ -184,6 +184,8 @@ void FAkUGCRpgSpectatorCamera::Reset()
     FocusScore = 0.0;
     Boosts.Reset();
     LastHealthShare.Reset();
+    LastCombatSequence = 0;
+    EventsIngested = 0;
 }
 
 void FAkUGCRpgSpectatorCamera::SetFollow(EAkUGCRpgSpectatorFollow InFollow)
@@ -228,6 +230,20 @@ FVector FAkUGCRpgSpectatorCamera::Tick(double DeltaSeconds, const FAkUGCRpgSnaps
             NoteEvent(Unit.Id, 3.0);
         }
         LastHealthShare.Add(Unit.Id, Share);
+    }
+
+    // Caster and killer boosts: the simulation publishes ordered events, so "what is new" is a sequence compare. The
+    // sequence is monotonic, which means a bounded event ring cannot make this replay an old event as a new one.
+    for (const FAkUGCRpgCombatEvent& Event : Snapshot.CombatEvents)
+    {
+        if (Event.Sequence <= LastCombatSequence)
+        {
+            continue;
+        }
+        LastCombatSequence = Event.Sequence;
+        ++EventsIngested;
+        const double Amount = Event.Type == EAkUGCRpgCombatEventType::Kill ? KillBoost : AbilityCastBoost;
+        NoteEvent(Event.Source, Amount);
     }
 
     FVector Sum = FVector::ZeroVector;

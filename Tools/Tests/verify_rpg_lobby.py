@@ -392,6 +392,10 @@ def verify(args):
                   bool(focus_modes) and focus_modes[-1][1] not in ("", "None"),
                   f"unit={focus_modes[-1][1]}" if focus_modes else "no focus mode")
             scored = re.findall(r"mode=\S+ unit=(\S+) score=([-\d.]+)", guest_text)
+            events = re.findall(r"mode=\S+ unit=\S+ score=[-\d.]+ events=(\d+) boosted=(\d+)", guest_text)
+            check("spectator_reports_ingested_events", bool(events),
+                  f"lines={len(events)} ingested={[e[0] for e in events][:4]}")
+
             boosts = re.findall(r"SPECTATE boost=([\d.]+) unit=(\S+)", guest_text)
             check("spectator_boost_was_demonstrated",
                   bool(boosts) and any(float(value) > 2.0 for value, _ in boosts),

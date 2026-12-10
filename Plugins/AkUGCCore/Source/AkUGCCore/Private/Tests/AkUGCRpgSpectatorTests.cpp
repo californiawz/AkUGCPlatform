@@ -439,4 +439,70 @@ bool FAkUGCRpgSpectatorBoostTest::RunTest(const FString& Parameters)
         Dying.GetBoost(TEXT("hero")) < AfterCrossing);
     return true;
 }
+
+/**
+ * The simulation publishes what happened; the spectator decides what it is worth.
+ *
+ * Events carry a monotonic `Sequence`, so a consumer can ask "what is new since I last looked" instead of diffing
+ * snapshots - which is the only way a bounded event ring can be read without replaying old news as new.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgSpectatorEventsTest,"AkUGC.Core.Rpg.SpectatorEvents",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgSpectatorEventsTest::RunTest(const FString& Parameters)
+{
+    using namespace AkUGCRpgSpectatorTestsPrivate;
+    const FName Hero(TEXT("hero"));
+    const FAkUGCRpgDocument Document = DocumentWith({ { Hero, EAkUGCRpgFaction::Friendly } });
+    FAkUGCRpgSnapshot Snapshot = SnapshotWith({ { Hero, true }, { Hero, true } });
+    Snapshot.Units[0].Id = TEXT("caster");
+    Snapshot.Units[0].Location = FVector(0.0, 0.0, 0.0);
+    Snapshot.Units[1].Id = TEXT("other");
+    Snapshot.Units[1].Location = FVector(1000.0, 0.0, 0.0);
+
+    FAkUGCRpgSpectatorCamera Camera;
+    Camera.SetFollow(EAkUGCRpgSpectatorFollow::Friendly);
+    Camera.SetMode(EAkUGCRpgSpectatorMode::FocusUnit);
+    Camera.Tick(0.1, Snapshot, Document);
+    TestTrue(TEXT("Nothing is boosted before any event"), FMath::IsNearlyEqual(Camera.GetBoost(TEXT("caster")), 1.0));
+
+    // A cast is worth watching: the caster gets the cast boost and becomes the focus.
+    FAkUGCRpgCombatEvent Cast;
+    Cast.Type = EAkUGCRpgCombatEventType::AbilityCast;
+    Cast.Source = TEXT("caster");
+    Cast.Ability = TEXT("bolt");
+    Cast.Sequence = 1;
+    Snapshot.CombatEvents.Add(Cast);
+    Snapshot.CombatEventSequence = 1;
+    Camera.Tick(0.1, Snapshot, Document);
+    TestTrue(TEXT("A cast boosts the caster"), Camera.GetBoost(TEXT("caster")) > 2.0);
+    TestEqual(TEXT("...and makes it the focus"), Camera.GetFocusUnit(), FName(TEXT("caster")));
+
+    // Reading the same snapshot again must not re-apply the event.
+    const double AfterCast = Camera.GetBoost(TEXT("caster"));
+    Camera.Tick(0.1, Snapshot, Document);
+    TestTrue(TEXT("The same event is not applied twice"), Camera.GetBoost(TEXT("caster")) < AfterCast);
+
+    // A kill is the bigger moment, and it boosts whoever dealt it.
+    FAkUGCRpgCombatEvent Kill;
+    Kill.Type = EAkUGCRpgCombatEventType::Kill;
+    Kill.Source = TEXT("caster");
+    Kill.Target = TEXT("other");
+    Kill.Sequence = 2;
+    Snapshot.CombatEvents.Add(Kill);
+    Snapshot.CombatEventSequence = 2;
+    Camera.Tick(0.1, Snapshot, Document);
+    TestTrue(TEXT("A kill boosts the killer harder than a cast"),
+        Camera.GetBoost(TEXT("caster")) > AfterCast + 2.0);
+
+    // A kill with no source (an environment death) boosts nobody, and must not crash the observer.
+    FAkUGCRpgCombatEvent OrphanKill;
+    OrphanKill.Type = EAkUGCRpgCombatEventType::Kill;
+    OrphanKill.Target = TEXT("other");
+    OrphanKill.Sequence = 3;
+    Snapshot.CombatEvents.Add(OrphanKill);
+    Snapshot.CombatEventSequence = 3;
+    Camera.Tick(0.1, Snapshot, Document);
+    TestTrue(TEXT("A source-less event still ticks"), Camera.GetBoost(TEXT("other")) < 1.01);
+    return true;
+}
 #endif
