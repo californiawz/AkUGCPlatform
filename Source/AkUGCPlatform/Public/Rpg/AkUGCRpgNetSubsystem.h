@@ -259,6 +259,8 @@ private:
     bool bLobbyProbeRejoinSent = false;
     bool bLobbyProbeBadTicketSent = false;
     bool bLobbyProbePanelLogged = false;
+    /** Probe: cursor into the link's transition history, so every phase the player went through is logged once. */
+    int32 LastProbeLinkSequence = -1;
     /** Probe: whether the state-resync request has already gone out, so it is not repeated every tick. */
     bool bLobbyProbeStateResyncSent = false;
     /** Probe: the host attacks the nearest enemy periodically, so a spectator sees real kills and casts. */

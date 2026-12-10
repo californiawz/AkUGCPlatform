@@ -9,13 +9,13 @@
 
 namespace
 {
-    const TCHAR* const FormatKey = TEXT("format");
-    const TCHAR* const VersionKey = TEXT("version");
-    const TCHAR* const FrameKey = TEXT("frame");
-    const TCHAR* const HashKey = TEXT("state");
-    const TCHAR* const PayloadKey = TEXT("bytes");
+    const TCHAR* const StatePackFormatKey = TEXT("format");
+    const TCHAR* const StatePackVersionKey = TEXT("version");
+    const TCHAR* const StatePackFrameKey = TEXT("frame");
+    const TCHAR* const StatePackHashKey = TEXT("state");
+    const TCHAR* const StatePackPayloadKey = TEXT("bytes");
 
-    bool Fail(FString* Error, const FString& Message)
+    bool FailPack(FString* Error, const FString& Message)
     {
         if (Error)
         {
@@ -25,17 +25,17 @@ namespace
     }
 
     /** A hostile or truncated pack must not be able to ask for a huge allocation; the cap is per container. */
-    constexpr int32 MaxPackElements = 200000;
+    constexpr int32 MaxStatePackElements = 200000;
 
     /** One element writer/reader per struct, so an array of them crosses the wire field by field. */
     template <typename T>
-    void StreamStructArray(FArchive& Ar, TArray<T>& Array, void (*Element)(FArchive&, T&))
+    void StreamPackStructArray(FArchive& Ar, TArray<T>& Array, void (*Element)(FArchive&, T&))
     {
         int32 Count = Array.Num();
         Ar << Count;
         if (Ar.IsLoading())
         {
-            if (Count < 0 || Count > MaxPackElements)
+            if (Count < 0 || Count > MaxStatePackElements)
             {
                 Count = 0;
             }
@@ -48,27 +48,27 @@ namespace
     }
 
     /** Enums cross the wire as their numeric value; the wire is between two builds of the same enum. */
-    void StreamEnum(FArchive& Ar, uint8& Value)
+    void StreamPackEnum(FArchive& Ar, uint8& Value)
     {
         Ar << Value;
     }
 
-    void StreamVariableValues(FArchive& Ar, FAkUGCRpgVariableValues& Value);
+    void StreamPackVariableValues(FArchive& Ar, FAkUGCRpgVariableValues& Value);
 
-    void StreamBuff(FArchive& Ar, FAkUGCRpgBuffState& Value)
+    void StreamPackBuff(FArchive& Ar, FAkUGCRpgBuffState& Value)
     {
         Ar << Value.BuffId;
         Ar << Value.Remaining;
     }
 
-    void StreamGroundItem(FArchive& Ar, FAkUGCRpgGroundItem& Value)
+    void StreamPackGroundItem(FArchive& Ar, FAkUGCRpgGroundItem& Value)
     {
         Ar << Value.Id;
         Ar << Value.ItemId;
         Ar << Value.Location;
     }
 
-    void StreamPlayer(FArchive& Ar, FAkUGCRpgPlayerState& Value)
+    void StreamPackPlayer(FArchive& Ar, FAkUGCRpgPlayerState& Value)
     {
         Ar << Value.Id;
         Ar << Value.Team;
@@ -76,7 +76,7 @@ namespace
         Ar << Value.Handicap;
     }
 
-    void StreamUnit(FArchive& Ar, FAkUGCRpgUnitState& Value)
+    void StreamPackUnit(FArchive& Ar, FAkUGCRpgUnitState& Value)
     {
         Ar << Value.Id;
         Ar << Value.UnitId;
@@ -88,7 +88,7 @@ namespace
         Ar << Value.HomeLocation;
         Ar << Value.bSpawned;
         uint8 Order = static_cast<uint8>(Value.Order);
-        StreamEnum(Ar, Order);
+        StreamPackEnum(Ar, Order);
         Value.Order = static_cast<EAkUGCRpgUnitOrder>(Order);
         Ar << Value.OrderTarget;
         Ar << Value.OrderLocation;
@@ -100,56 +100,56 @@ namespace
         Ar << Value.Mana;
         Ar << Value.MaximumMana;
         Ar << Value.AbilityCooldowns;
-        StreamStructArray(Ar, Value.Buffs, StreamBuff);
+        StreamPackStructArray(Ar, Value.Buffs, StreamPackBuff);
         Ar << Value.Items;
         Ar << Value.Path;
         Ar << Value.PathGoal;
         Ar << Value.bPathPlanned;
     }
 
-    void StreamDoodad(FArchive& Ar, FAkUGCRpgDoodadState& Value)
+    void StreamPackDoodad(FArchive& Ar, FAkUGCRpgDoodadState& Value)
     {
         Ar << Value.Id;
         Ar << Value.Health;
         Ar << Value.bDestroyed;
     }
 
-    void StreamVariableValues(FArchive& Ar, FAkUGCRpgVariableValues& Value)
+    void StreamPackVariableValues(FArchive& Ar, FAkUGCRpgVariableValues& Value)
     {
         Ar << Value.Id;
         Ar << Value.Values;
     }
 
-    void StreamScope(FArchive& Ar, FAkUGCRpgScope& Value)
+    void StreamPackScope(FArchive& Ar, FAkUGCRpgScope& Value)
     {
         Ar << Value.TriggerId;
-        StreamStructArray(Ar, Value.Locals, StreamVariableValues);
+        StreamPackStructArray(Ar, Value.Locals, StreamPackVariableValues);
     }
 
-    void StreamQuest(FArchive& Ar, FAkUGCRpgQuestProgress& Value)
+    void StreamPackQuest(FArchive& Ar, FAkUGCRpgQuestProgress& Value)
     {
         Ar << Value.QuestId;
         uint8 State = static_cast<uint8>(Value.State);
-        StreamEnum(Ar, State);
+        StreamPackEnum(Ar, State);
         Value.State = static_cast<EAkUGCRpgQuestState>(State);
         Ar << Value.Objectives;
     }
 
-    void StreamDialogButton(FArchive& Ar, FAkUGCRpgDialogButtonState& Value)
+    void StreamPackDialogButton(FArchive& Ar, FAkUGCRpgDialogButtonState& Value)
     {
         Ar << Value.ButtonId;
         Ar << Value.bEnabled;
         Ar << Value.Clicks;
     }
 
-    void StreamDialog(FArchive& Ar, FAkUGCRpgDialogState& Value)
+    void StreamPackDialog(FArchive& Ar, FAkUGCRpgDialogState& Value)
     {
         Ar << Value.DialogId;
         Ar << Value.bVisible;
-        StreamStructArray(Ar, Value.Buttons, StreamDialogButton);
+        StreamPackStructArray(Ar, Value.Buttons, StreamPackDialogButton);
     }
 
-    void StreamSoundEvent(FArchive& Ar, FAkUGCRpgSoundEvent& Value)
+    void StreamPackSoundEvent(FArchive& Ar, FAkUGCRpgSoundEvent& Value)
     {
         Ar << Value.Id;
         Ar << Value.Source;
@@ -160,10 +160,10 @@ namespace
         Ar << Value.b3D;
     }
 
-    void StreamCombatEvent(FArchive& Ar, FAkUGCRpgCombatEvent& Value)
+    void StreamPackCombatEvent(FArchive& Ar, FAkUGCRpgCombatEvent& Value)
     {
         uint8 Type = static_cast<uint8>(Value.Type);
-        StreamEnum(Ar, Type);
+        StreamPackEnum(Ar, Type);
         Value.Type = static_cast<EAkUGCRpgCombatEventType>(Type);
         Ar << Value.Source;
         Ar << Value.Target;
@@ -191,7 +191,7 @@ bool FAkUGCRpgStateCodec::RestoreRandom(FRandomStream& Stream, int32 InitialSeed
             return true;
         }
     }
-    return Fail(Error, FString::Printf(
+    return FailPack(Error, FString::Printf(
         TEXT("state pack random stream is unreachable from seed %d within %d draws"), InitialSeed,
         AkUGCRpgStateLimits::MaxRandomRestoreDraws));
 }
@@ -199,15 +199,15 @@ bool FAkUGCRpgStateCodec::RestoreRandom(FRandomStream& Stream, int32 InitialSeed
 void FAkUGCRpgStateCodec::Stream(FArchive& Ar, FAkUGCRpgSnapshot& State)
 {
     Ar << State.Variables;
-    StreamStructArray(Ar, State.Arrays, StreamVariableValues);
-    StreamStructArray(Ar, State.Scopes, StreamScope);
+    StreamPackStructArray(Ar, State.Arrays, StreamPackVariableValues);
+    StreamPackStructArray(Ar, State.Scopes, StreamPackScope);
     Ar << State.Inventory;
-    StreamStructArray(Ar, State.Units, StreamUnit);
-    StreamStructArray(Ar, State.Players, StreamPlayer);
+    StreamPackStructArray(Ar, State.Units, StreamPackUnit);
+    StreamPackStructArray(Ar, State.Players, StreamPackPlayer);
     Ar << State.LocalPlayer;
     Ar << State.Messages;
-    StreamStructArray(Ar, State.SoundEvents, StreamSoundEvent);
-    StreamStructArray(Ar, State.CombatEvents, StreamCombatEvent);
+    StreamPackStructArray(Ar, State.SoundEvents, StreamPackSoundEvent);
+    StreamPackStructArray(Ar, State.CombatEvents, StreamPackCombatEvent);
     Ar << State.CombatEventSequence;
     Ar << State.ExecutedActions;
     Ar << State.KillCount;
@@ -217,11 +217,11 @@ void FAkUGCRpgStateCodec::Stream(FArchive& Ar, FAkUGCRpgSnapshot& State)
     Ar << State.DisabledTriggers;
     Ar << State.TimerDueTimes;
     Ar << State.SpawnSerial;
-    StreamStructArray(Ar, State.GroundItems, StreamGroundItem);
+    StreamPackStructArray(Ar, State.GroundItems, StreamPackGroundItem);
     Ar << State.GroundSerial;
-    StreamStructArray(Ar, State.Quests, StreamQuest);
-    StreamStructArray(Ar, State.Doodads, StreamDoodad);
-    StreamStructArray(Ar, State.Dialogs, StreamDialog);
+    StreamPackStructArray(Ar, State.Quests, StreamPackQuest);
+    StreamPackStructArray(Ar, State.Doodads, StreamPackDoodad);
+    StreamPackStructArray(Ar, State.Dialogs, StreamPackDialog);
     // DebugTrace is a debugger artefact, never part of the simulation: it is deliberately not streamed.
 
     // The random stream is streamed as its two seeds and rebuilt by walking, because FRandomStream has no seed setter.
@@ -251,7 +251,7 @@ bool FAkUGCRpgStateCodec::Encode(const FAkUGCRpgSnapshot& Snapshot, TArray<uint8
     Stream(Writer, Copy);
     if (OutBytes.Num() <= 0)
     {
-        return Fail(Error, TEXT("state pack encoded to nothing"));
+        return FailPack(Error, TEXT("state pack encoded to nothing"));
     }
     return true;
 }
@@ -260,19 +260,19 @@ bool FAkUGCRpgStateCodec::Decode(const TArray<uint8>& Bytes, FAkUGCRpgSnapshot& 
 {
     if (Bytes.Num() <= 0)
     {
-        return Fail(Error, TEXT("state pack is empty"));
+        return FailPack(Error, TEXT("state pack is empty"));
     }
     FMemoryReader Reader(Bytes, /*bIsPersistent*/ true);
     FAkUGCRpgSnapshot Loaded;
     Stream(Reader, Loaded);
     if (Reader.Tell() != Bytes.Num())
     {
-        return Fail(Error, FString::Printf(TEXT("state pack has %d trailing byte(s)"),
+        return FailPack(Error, FString::Printf(TEXT("state pack has %d trailing byte(s)"),
             Bytes.Num() - static_cast<int32>(Reader.Tell())));
     }
     if (!Loaded.bStarted || !FMath::IsFinite(Loaded.ElapsedGameSeconds) || Loaded.ElapsedGameSeconds < 0.0)
     {
-        return Fail(Error, TEXT("state pack is not a running world"));
+        return FailPack(Error, TEXT("state pack is not a running world"));
     }
     Out = MoveTemp(Loaded);
     return true;
@@ -282,22 +282,22 @@ bool FAkUGCRpgStatePack::IsValid(FString* Error) const
 {
     if (Frame < 0)
     {
-        return Fail(Error, TEXT("state pack has a negative frame"));
+        return FailPack(Error, TEXT("state pack has a negative frame"));
     }
     if (Hash.Len() != 64)
     {
-        return Fail(Error, TEXT("state pack hash is not a sha-256 hex digest"));
+        return FailPack(Error, TEXT("state pack hash is not a sha-256 hex digest"));
     }
     for (const TCHAR Character : Hash)
     {
         if (!FChar::IsHexDigit(Character) || FChar::IsUpper(Character))
         {
-            return Fail(Error, TEXT("state pack hash is not lowercase hex"));
+            return FailPack(Error, TEXT("state pack hash is not lowercase hex"));
         }
     }
     if (State.Num() <= 0)
     {
-        return Fail(Error, TEXT("state pack carries no state"));
+        return FailPack(Error, TEXT("state pack carries no state"));
     }
     return true;
 }
@@ -311,20 +311,20 @@ bool FAkUGCRpgStatePack::Serialize(const FAkUGCRpgStatePack& In, FString& OutJso
     const FString Payload = FBase64::Encode(In.State);
     if (Payload.Len() > AkUGCRpgStateLimits::MaxStateCharacters)
     {
-        return Fail(Error, FString::Printf(TEXT("state pack is %d characters, over the %d budget"),
+        return FailPack(Error, FString::Printf(TEXT("state pack is %d characters, over the %d budget"),
             Payload.Len(), static_cast<int32>(AkUGCRpgStateLimits::MaxStateCharacters)));
     }
     const TSharedRef<FJsonObject> Root = MakeShared<FJsonObject>();
-    Root->SetStringField(FormatKey, AkUGCRpgStateLimits::Format);
-    Root->SetNumberField(VersionKey, AkUGCRpgStateLimits::FormatVersion);
-    Root->SetNumberField(FrameKey, In.Frame);
-    Root->SetStringField(HashKey, In.Hash);
-    Root->SetStringField(PayloadKey, Payload);
+    Root->SetStringField(StatePackFormatKey, AkUGCRpgStateLimits::Format);
+    Root->SetNumberField(StatePackVersionKey, AkUGCRpgStateLimits::FormatVersion);
+    Root->SetNumberField(StatePackFrameKey, In.Frame);
+    Root->SetStringField(StatePackHashKey, In.Hash);
+    Root->SetStringField(StatePackPayloadKey, Payload);
     OutJson.Reset();
     const TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&OutJson);
     if (!FJsonSerializer::Serialize(Root, Writer))
     {
-        return Fail(Error, TEXT("state pack could not be serialised"));
+        return FailPack(Error, TEXT("state pack could not be serialised"));
     }
     return true;
 }
@@ -335,40 +335,40 @@ bool FAkUGCRpgStatePack::Deserialize(const FString& Json, FAkUGCRpgStatePack& Ou
     const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Json);
     if (!FJsonSerializer::Deserialize(Reader, Root) || !Root.IsValid())
     {
-        return Fail(Error, TEXT("state pack is not valid JSON"));
+        return FailPack(Error, TEXT("state pack is not valid JSON"));
     }
     FString Format;
-    if (!Root->TryGetStringField(FormatKey, Format) || Format != AkUGCRpgStateLimits::Format)
+    if (!Root->TryGetStringField(StatePackFormatKey, Format) || Format != AkUGCRpgStateLimits::Format)
     {
-        return Fail(Error, TEXT("state pack format marker is missing"));
+        return FailPack(Error, TEXT("state pack format marker is missing"));
     }
     int32 Version = 0;
-    if (!Root->TryGetNumberField(VersionKey, Version) || Version != AkUGCRpgStateLimits::FormatVersion)
+    if (!Root->TryGetNumberField(StatePackVersionKey, Version) || Version != AkUGCRpgStateLimits::FormatVersion)
     {
-        return Fail(Error, FString::Printf(TEXT("state pack version %d is not supported"), Version));
+        return FailPack(Error, FString::Printf(TEXT("state pack version %d is not supported"), Version));
     }
     FAkUGCRpgStatePack Loaded;
-    if (!Root->TryGetNumberField(FrameKey, Loaded.Frame))
+    if (!Root->TryGetNumberField(StatePackFrameKey, Loaded.Frame))
     {
-        return Fail(Error, TEXT("state pack has no frame"));
+        return FailPack(Error, TEXT("state pack has no frame"));
     }
-    if (!Root->TryGetStringField(HashKey, Loaded.Hash))
+    if (!Root->TryGetStringField(StatePackHashKey, Loaded.Hash))
     {
-        return Fail(Error, TEXT("state pack has no hash"));
+        return FailPack(Error, TEXT("state pack has no hash"));
     }
     FString Payload;
-    if (!Root->TryGetStringField(PayloadKey, Payload))
+    if (!Root->TryGetStringField(StatePackPayloadKey, Payload))
     {
-        return Fail(Error, TEXT("state pack has no payload"));
+        return FailPack(Error, TEXT("state pack has no payload"));
     }
     if (Payload.Len() > AkUGCRpgStateLimits::MaxStateCharacters)
     {
-        return Fail(Error, FString::Printf(TEXT("state pack payload is %d characters, over the %d budget"),
+        return FailPack(Error, FString::Printf(TEXT("state pack payload is %d characters, over the %d budget"),
             Payload.Len(), static_cast<int32>(AkUGCRpgStateLimits::MaxStateCharacters)));
     }
     if (!FBase64::Decode(Payload, Loaded.State))
     {
-        return Fail(Error, TEXT("state pack payload is not base64"));
+        return FailPack(Error, TEXT("state pack payload is not base64"));
     }
     if (!Loaded.IsValid(Error))
     {

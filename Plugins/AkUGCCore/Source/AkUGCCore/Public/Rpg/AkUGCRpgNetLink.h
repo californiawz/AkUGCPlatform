@@ -20,6 +20,11 @@ namespace AkUGCRpgLinkLimits
     inline constexpr int32 MaxChunkResends = 5;
     /** Chunks allowed in flight at once. A stop-and-wait rejoin costs one round trip per chunk. */
     inline constexpr int32 ChunkWindow = 4;
+    /**
+     * How many link transitions are kept. A reader (HUD, probe, test) samples on its own schedule, so a phase that
+     * begins and ends between two samples must still be visible: the history is the evidence, not the sample.
+     */
+    inline constexpr int32 MaxTransitions = 32;
     /** Adaptive window bounds: grow one per clean ACK, halve on a timeout, never outside this range. */
     inline constexpr int32 ChunkWindowMin = 1;
     inline constexpr int32 ChunkWindowMax = 16;
@@ -43,6 +48,17 @@ enum class EAkUGCRpgLinkPhase : uint8
     Rejoining,
     /** The rejoin could not be completed: this machine watches the match but no longer drives anything. */
     Spectating
+};
+
+/** One phase change of the link, kept in order so a slow reader never misses one. */
+struct AKUGCCORE_API FAkUGCRpgLinkTransition
+{
+    EAkUGCRpgLinkPhase Phase = EAkUGCRpgLinkPhase::Idle;
+    FString Reason;
+    /** Strictly increasing across the whole run; the consumer's cursor into the history. */
+    int32 Sequence = 0;
+    /** Clock at the time of the change (seconds since the match started, as the caller measured it). */
+    double TimeSeconds = 0.0;
 };
 
 /**
@@ -100,12 +116,28 @@ public:
     int32 GetRejoinFailures() const { return RejoinFailures; }
     /** A kicked guest can only get back in by joining again; a waiting one is still connected. */
     bool NeedsRejoin() const { return Phase == EAkUGCRpgLinkPhase::Kicked; }
+    /**
+     * Every transition newer than `AfterSequence`, oldest first, and how many were appended.
+     *
+     * This exists because phases are transitions, not samples: a guest that is kicked and retries within one tick used
+     * to look like it went straight from Live to Rejoining, and the kick - the thing the player actually needs to see -
+     * was invisible to anything that only read GetPhase() once per tick.
+     */
+    int32 CollectTransitions(int32 AfterSequence, TArray<FAkUGCRpgLinkTransition>& Out) const;
+    /** Sequence of the newest transition, or -1 when nothing has happened yet. */
+    int32 GetTransitionSequence() const { return NextTransitionSequence - 1; }
+    /** The full retained history, oldest first. */
+    const TArray<FAkUGCRpgLinkTransition>& GetTransitions() const { return Transitions; }
+
     int32 GetAbandonedGaps() const { return AbandonedGaps; }
     int32 GetKicks() const { return Kicks; }
     int32 GetRecoveries() const { return Recoveries; }
     double GetWaitingSince() const { return WaitingSince; }
 
 private:
+    /** The only place Phase changes: records the transition before the new value is visible to readers. */
+    void SetPhase(EAkUGCRpgLinkPhase InPhase, const FString& InReason);
+
     EAkUGCRpgLinkPhase Phase = EAkUGCRpgLinkPhase::Idle;
     FString Reason;
     double SecondsSinceFrame = 0.0;
@@ -118,6 +150,10 @@ private:
     int32 RejoinAttempts = 0;
     int32 RejoinFailures = 0;
     double RejoinRequestedSeconds = 0.0;
+    /** Retained transition history (bounded ring) and the clock the last call reported. */
+    TArray<FAkUGCRpgLinkTransition> Transitions;
+    int32 NextTransitionSequence = 0;
+    double ClockSeconds = 0.0;
     int32 RejoinFramesApplied = 0;
     int32 RejoinFramesTotal = 0;
 };

@@ -228,10 +228,11 @@ def verify(args):
             # something so the spectator's event counter has something in it.
             time.sleep(12.0 if args.spectate else 6.0)
         if args.rejoin:
-            # Kicked, then re-admitted from the recording: both halves are evidence, in that order. The failure drill
-            # does not require the kick to be logged as a state change - it retries fast enough to pass through it.
+            # Kicked, then re-admitted from the recording: both halves are evidence, in that order. The wait is on the
+            # link's *transition history* rather than on a sampled phase: the retry watchdog can leave Kicked within
+            # one tick, and a sampled read used to miss the kick entirely.
             if not args.rejoin_fail:
-                guest.wait_for("role=guest link=3", 180)
+                guest.wait_for("role=guest linkphase=3", 180)
             if args.forged_ticket or args.rejoin_fail:
                 guest.wait_for("[AkUGCRpgNet] rejoin FAILED", 120)
                 guest.wait_for("role=guest link=4", 60)
@@ -240,8 +241,8 @@ def verify(args):
             time.sleep(1.0)
         if args.waiting:
             # Waiting is a state, not an event: wait for the guest to admit it, then for the host to close it.
-            guest.wait_for("role=guest link=2", 120)
-            guest.wait_for("role=guest link=3", 180)
+            guest.wait_for("role=guest linkphase=2", 120)
+            guest.wait_for("role=guest linkphase=3", 180)
             time.sleep(0.5)
         if args.fault:
             # The fault window is armed at frame 20 and lasts 0.75 s: the run has to wait for it to happen and to
@@ -559,13 +560,15 @@ def verify(args):
             check("rejoined_guest_is_live_again", "role=guest link=2" in guest_text,
                   tail(guest_text, 3))
         if args.waiting:
-            links = [int(value) for value in re.findall(r"role=guest link=(\d)", guest_text)]
-            waiting_reason = re.search(r"role=guest link=2 reason=(.*?) waiting=", guest_text)
-            check("guest_admitted_it_was_waiting", 2 in links, f"links={links}")
+            # Evidence comes from the link's transition history, not from sampled phases: in this mode the guest is
+            # retried hard enough that Kicked can be over within a tick, and a sample used to miss it.
+            phases = [int(value) for value in re.findall(r"role=guest linkphase=(\d+)", guest_text)]
+            waiting_reason = re.search(r"role=guest linkphase=2 .*?reason=(.*)$", guest_text, re.MULTILINE)
+            check("guest_admitted_it_was_waiting", 2 in phases, f"phases={phases}")
             check("waiting_reason_reaches_the_hud",
                   waiting_reason is not None and waiting_reason.group(1).strip() != "",
                   waiting_reason.group(1) if waiting_reason else "no reason")
-            check("host_timed_the_guest_out", 3 in links and "KICKED:" in guest_text, f"links={links}")
+            check("host_timed_the_guest_out", 3 in phases and "KICKED:" in guest_text, f"phases={phases}")
             check("kicked_reason_names_the_timeout", "KICKED:" in guest_text and "超时" in guest_text,
                   tail(guest_text, 3))
         if args.state_resync:

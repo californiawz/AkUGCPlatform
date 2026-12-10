@@ -1,5 +1,42 @@
 #include "Rpg/AkUGCRpgNetLink.h"
 
+void FAkUGCRpgClientLink::SetPhase(EAkUGCRpgLinkPhase InPhase, const FString& InReason)
+{
+    const bool bChanged = Phase != InPhase || Reason != InReason;
+    Phase = InPhase;
+    Reason = InReason;
+    if (!bChanged)
+    {
+        // Re-stating the same phase with the same reason is not a transition; recording it would let a slow reader
+        // drown in duplicates instead of seeing the one kick that mattered.
+        return;
+    }
+    FAkUGCRpgLinkTransition Transition;
+    Transition.Phase = InPhase;
+    Transition.Reason = InReason;
+    Transition.Sequence = NextTransitionSequence++;
+    Transition.TimeSeconds = ClockSeconds;
+    Transitions.Add(MoveTemp(Transition));
+    if (Transitions.Num() > AkUGCRpgLinkLimits::MaxTransitions)
+    {
+        Transitions.RemoveAt(0, Transitions.Num() - AkUGCRpgLinkLimits::MaxTransitions, EAllowShrinking::No);
+    }
+}
+
+int32 FAkUGCRpgClientLink::CollectTransitions(int32 AfterSequence,
+    TArray<FAkUGCRpgLinkTransition>& Out) const
+{
+    Out.Reset();
+    for (const FAkUGCRpgLinkTransition& Transition : Transitions)
+    {
+        if (Transition.Sequence > AfterSequence)
+        {
+            Out.Add(Transition);
+        }
+    }
+    return Out.Num();
+}
+
 void FAkUGCRpgClientLink::Reset()
 {
     Phase = EAkUGCRpgLinkPhase::Idle;
@@ -16,12 +53,16 @@ void FAkUGCRpgClientLink::Reset()
     RejoinRequestedSeconds = 0.0;
     RejoinFramesApplied = 0;
     RejoinFramesTotal = 0;
+    Transitions.Reset();
+    NextTransitionSequence = 0;
+    ClockSeconds = 0.0;
 }
 
 void FAkUGCRpgClientLink::Begin(double NowSeconds)
 {
     Reset();
-    Phase = EAkUGCRpgLinkPhase::Live;
+    ClockSeconds = NowSeconds;
+    SetPhase(EAkUGCRpgLinkPhase::Live, FString());
     LastFrameSeconds = NowSeconds;
     SecondsSinceFrame = 0.0;
     bHaveFrame = true;
@@ -30,13 +71,14 @@ void FAkUGCRpgClientLink::Begin(double NowSeconds)
 void FAkUGCRpgClientLink::NoteFrameApplied(double NowSeconds)
 {
     LastFrameSeconds = NowSeconds;
+    ClockSeconds = NowSeconds;
     SecondsSinceFrame = 0.0;
     if (!bHaveFrame)
     {
         bHaveFrame = true;
         if (Phase == EAkUGCRpgLinkPhase::Idle)
         {
-            Phase = EAkUGCRpgLinkPhase::Live;
+            SetPhase(EAkUGCRpgLinkPhase::Live, FString());
         }
         return;
     }
@@ -52,8 +94,7 @@ void FAkUGCRpgClientLink::NoteFrameApplied(double NowSeconds)
     // Only a frame can end a wait: "the request was sent" and "the timeout has not expired" are not evidence.
     if (Phase != EAkUGCRpgLinkPhase::Kicked)
     {
-        Phase = EAkUGCRpgLinkPhase::Live;
-        Reason.Reset();
+        SetPhase(EAkUGCRpgLinkPhase::Live, FString());
     }
 }
 
@@ -64,16 +105,16 @@ void FAkUGCRpgClientLink::NoteGapAbandoned(const FString& InReason, double NowSe
         return;
     }
     ++AbandonedGaps;
-    Phase = EAkUGCRpgLinkPhase::Waiting;
-    Reason = InReason.IsEmpty() ? FString(TEXT("waiting for the host")) : InReason;
+    ClockSeconds = NowSeconds;
+    SetPhase(EAkUGCRpgLinkPhase::Waiting, InReason.IsEmpty() ? FString(TEXT("waiting for the host")) : InReason);
     WaitingSince = NowSeconds;
 }
 
 void FAkUGCRpgClientLink::NoteKicked(const FString& InReason)
 {
     ++Kicks;
-    Phase = EAkUGCRpgLinkPhase::Kicked;
-    Reason = InReason.IsEmpty() ? FString(TEXT("the host closed this connection")) : InReason;
+    SetPhase(EAkUGCRpgLinkPhase::Kicked,
+        InReason.IsEmpty() ? FString(TEXT("the host closed this connection")) : InReason);
 }
 
 void FAkUGCRpgClientLink::NoteRejoinRequested(double NowSeconds)
@@ -84,15 +125,15 @@ void FAkUGCRpgClientLink::NoteRejoinRequested(double NowSeconds)
         return;
     }
     ++RejoinAttempts;
-    Phase = EAkUGCRpgLinkPhase::Rejoining;
-    Reason = FString::Printf(TEXT("正在重新加入…（第 %d 次）"), RejoinAttempts);
+    ClockSeconds = NowSeconds;
+    SetPhase(EAkUGCRpgLinkPhase::Rejoining, FString::Printf(TEXT("正在重新加入…（第 %d 次）"), RejoinAttempts));
     RejoinRequestedSeconds = NowSeconds;
 }
 
 void FAkUGCRpgClientLink::NoteDegradedToSpectator(const FString& InReason)
 {
-    Phase = EAkUGCRpgLinkPhase::Spectating;
-    Reason = InReason.IsEmpty() ? FString(TEXT("观战中：重连未能完成")) : InReason;
+    SetPhase(EAkUGCRpgLinkPhase::Spectating,
+        InReason.IsEmpty() ? FString(TEXT("观战中：重连未能完成")) : InReason);
 }
 
 void FAkUGCRpgClientLink::NoteRejoinProgress(int32 Applied, int32 Total)
@@ -116,12 +157,12 @@ void FAkUGCRpgClientLink::NoteRejoinFailed(const FString& InReason)
         return;
     }
     ++RejoinFailures;
-    Phase = EAkUGCRpgLinkPhase::Kicked;
-    Reason = InReason.IsEmpty() ? FString(TEXT("重连被拒绝")) : InReason;
+    SetPhase(EAkUGCRpgLinkPhase::Kicked, InReason.IsEmpty() ? FString(TEXT("重连被拒绝")) : InReason);
 }
 
 void FAkUGCRpgClientLink::Tick(double NowSeconds)
 {
+    ClockSeconds = NowSeconds;
     if (Phase == EAkUGCRpgLinkPhase::Rejoining)
     {
         // A request nobody answers is not progress: after the timeout the player is told it failed and can try again.
@@ -140,8 +181,7 @@ void FAkUGCRpgClientLink::Tick(double NowSeconds)
     if (Phase == EAkUGCRpgLinkPhase::Live && SecondsSinceFrame >= AkUGCRpgLinkLimits::WaitingSeconds)
     {
         // Silence alone is enough to stop claiming the link is healthy: the picture is frozen either way.
-        Phase = EAkUGCRpgLinkPhase::Waiting;
-        Reason = FString::Printf(TEXT("no frame for %.1fs"), SecondsSinceFrame);
+        SetPhase(EAkUGCRpgLinkPhase::Waiting, FString::Printf(TEXT("no frame for %.1fs"), SecondsSinceFrame));
         WaitingSince = NowSeconds;
     }
 }

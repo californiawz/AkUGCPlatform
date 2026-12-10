@@ -1069,3 +1069,42 @@
 - 状态包目前只在「观战者主动请求」时下发；掉队后的自动重同步（缺帧超过历史窗口 → 自动请求状态包）还没接进客机的主循环。
 - `DebugTrace` 故意不进包（本地诊断产物），`SoundEvents`/`Messages` 会随包过去（属于表现层环形缓冲，接管后由主机的历史覆盖）。
 - 状态包跨版本不兼容由 `format/version` 拒绝；同版本但模拟代码不同则会哈希不一致 → 整包拒绝（这正是想要的）。
+
+## 第六十七轮：链路相位改成"历史"，被看门狗盖住的 Kicked 重新可见（`--rejoin` 重新全绿）
+
+**问题**：`verify_rpg_lobby.py --rejoin` 从第 47 轮之后一直红，卡在等待 `role=guest link=3`。真日志里客机被踢了 8 次、每次 `REJOINED frame=N` 都成功——**Kicked 真实发生过，只是没被看见**。原因是相位被当成"采样值"：探针每 tick 读一次 `GetPhase()`，而第 47 轮加的重试看门狗在 1 秒内就按下 R，`Kicked` 在同一 tick 内被 `Rejoining` 覆盖，采样永远采不到。第 66 轮已用 `git stash` 证明这不是当时引入的（基线同样卡在这个标记）。
+
+**修法（Core，真正的修）**：把相位从"值"改成"转移历史"。
+
+- 新增 `FAkUGCRpgLinkTransition {Phase, Reason, Sequence, TimeSeconds}`，`FAkUGCRpgClientLink` 里所有 `Phase = …; Reason = …;` 收敛到唯一入口 `SetPhase()`，每次真正变化就追加一条到有界环（`AkUGCRpgLinkLimits::MaxTransitions = 32`，满了丢最旧）。
+- "同一相位 + 同一原因"不算转移（否则读者会被重复淹没）；**同一相位但原因变了算转移**，因为玩家看到的 HUD 文案变了。
+- 新 API：`CollectTransitions(AfterSequence, Out)`（游标式排水，HUD/探针/测试各取各的）、`GetTransitionSequence()`、`GetTransitions()`。`Reset()` 同时清空历史与序号。
+- 探针每 tick 排水并逐条打 `[AkUGCRpgLobbyProbe] role=guest linkphase=<n> seq=<n> at=<x>s reason=<…>`，所以任何相位都不会因为 tick 太慢而消失。
+
+**验收侧**：等待与断言从「采样 `link=N`」换成「转移 `linkphase=N`」——`--rejoin` 等 `linkphase=3`、`--waiting` 等 `linkphase=2/3` 并改用历史判定 `guest_admitted_it_was_waiting` / `host_timed_the_guest_out`。
+
+**顺带修掉的一个潜伏地雷**：`AkUGCRpgStatePack.cpp`（第 66 轮新增）在与 `AkUGCRpgNet.cpp` 拼进同一个 unity 编译单元时，匿名命名空间里的 `FormatKey/VersionKey/FrameKey/HashKey/PayloadKey/Fail` 与对方重名 → 编译失败。已把该文件所有文件内符号改成 `StatePack*` / `FailPack` / `StreamPack*` 前缀。这类冲突只在 unity 分块恰好把两个文件放一起时才炸，属于随时会回来的坑。
+
+**新增测试**：`AkUGC.Core.Rpg.LinkTransitions`（13 条断言）——`Begin` 记为 Live；Kick→Rejoin→Refusal 三次转移都在历史里且原因保留；游标只返回未读部分且顺序正确；同相位同原因不重复记录但踢人计数照增；同相位新原因记为新转移；40 轮后历史被截到 32 条且保留最新序号；`Reset` 清空。
+
+**验证（真实数字）**
+
+- 编译：`Result: Succeeded`。
+- 全量回归：`Automation RunTests AkUGC` **294/294**，0 失败（上一轮 293 + 本轮 1）。
+- 方向测试：`RunTests AkUGC.Core.Rpg.Link` **2/2**。
+- 职责门禁：`verify_rpg_boundary.py` 通过。
+- **目标项**：`--rejoin` **52/52，rc=0**（上一轮在基线二进制上也红）。真跑证据（同一 tick 内三段转移，正是采样看不见的那一段）：
+  ```
+  linkphase=1 seq=0 at=0.07s reason=
+  linkphase=2 seq=1 at=1.07s reason=no frame for 1.0s
+  linkphase=3 seq=2 at=3.29s reason=主机判定你超时（'guest' dropped after 3 timeouts）
+  linkphase=4 seq=3 at=3.29s reason=正在重新加入…（第 1 次）
+  …REJOINED frame=6 replayed=6 of 6 applied=6
+  ```
+- 其余模式全绿：`--waiting` **36/36**（改前红，同样是被采样的 `link=3` 卡住）、`--rejoin --forged-ticket` **54/54**、`--rejoin --rejoin-fail` **58/58**、`--spectate` **49/49**、`--state-resync --spectate-at 60` **55/55**、健康房间 **32/32**。
+
+**边界与仍未做的**
+
+- 历史环只有 32 条：一场长时间反复掉线的对局里，读者若落后 32 次以上转移就会丢早期记录（游标只保证"不重不漏地读到仍保留的部分"）。要更强就得给历史加序号缺口标记，暂不急。
+- `--waiting` 模式下探针仍会主动按 R 去重连（本模式根本不可能成功），只是不再影响判定；要更干净应让看门狗按模式关闭。
+- 观战端的自动状态重同步（第 66 轮的遗留）仍未接进客机主循环。

@@ -1035,4 +1035,66 @@ bool FAkUGCRpgCommandPrecisionTest::RunTest(const FString& Parameters)
         FAkUGCRpgNetCommandCodec::Serialize(Decoded, Reserialised, &Error) && Reserialised == Json);
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgLinkTransitionsTest,"AkUGC.Core.Rpg.LinkTransitions",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgLinkTransitionsTest::RunTest(const FString& Parameters)
+{
+    FAkUGCRpgClientLink Link;
+    TestEqual(TEXT("A fresh link has no history"), Link.GetTransitions().Num(), 0);
+    TestEqual(TEXT("...and no sequence yet"), Link.GetTransitionSequence(), -1);
+
+    Link.Begin(0.0);
+    TestEqual(TEXT("Joining a room is a transition"), Link.GetTransitions().Num(), 1);
+    TestEqual(TEXT("...to Live"), Link.GetTransitions()[0].Phase, EAkUGCRpgLinkPhase::Live);
+
+    // The bug this history exists for: a phase the player really went through must stay visible even if whoever reads
+    // the link only samples it later, after the phase is over.
+    Link.NoteKicked(TEXT("host timed out"));
+    Link.NoteRejoinRequested(1.0);
+    Link.NoteRejoinFailed(TEXT("rejoin refused"));
+    TestEqual(TEXT("Kick, retry and refusal are three transitions"), Link.GetTransitions().Num(), 4);
+    TestEqual(TEXT("The kick is in the history"), Link.GetTransitions()[1].Phase, EAkUGCRpgLinkPhase::Kicked);
+    TestEqual(TEXT("...with the reason the player was given"), Link.GetTransitions()[1].Reason,
+        FString(TEXT("host timed out")));
+    TestEqual(TEXT("The retry is in the history"), Link.GetTransitions()[2].Phase, EAkUGCRpgLinkPhase::Rejoining);
+    TestEqual(TEXT("The refusal is back to Kicked"), Link.GetTransitions()[3].Phase, EAkUGCRpgLinkPhase::Kicked);
+    TestEqual(TEXT("The current phase agrees with the last transition"), Link.GetPhase(),
+        EAkUGCRpgLinkPhase::Kicked);
+    TestEqual(TEXT("The sequence counts every transition"), Link.GetTransitionSequence(), 3);
+
+    // A cursor sees only what it has not seen: that is how a HUD or a probe logs every phase once.
+    TArray<FAkUGCRpgLinkTransition> Fresh;
+    TestEqual(TEXT("A cursor at the head sees nothing"), Link.CollectTransitions(3, Fresh), 0);
+    TestEqual(TEXT("A cursor behind sees the rest"), Link.CollectTransitions(1, Fresh), 2);
+    TestEqual(TEXT("...oldest first"), Fresh[0].Sequence, 2);
+    TestEqual(TEXT("...through the newest"), Fresh[1].Sequence, 3);
+
+    // Re-stating the same phase *for the same reason* is not news; a link that kept appending would drown a reader in
+    // duplicates. A new reason for the same phase is news, because the HUD text changes with it.
+    const int32 BeforeRepeat = Link.GetTransitions().Num();
+    Link.NoteKicked(TEXT("rejoin refused"));
+    TestEqual(TEXT("A repeated phase and reason records nothing"), Link.GetTransitions().Num(), BeforeRepeat);
+    TestTrue(TEXT("...but the kick is still counted"), Link.GetKicks() >= 2);
+    Link.NoteKicked(TEXT("host timed out again"));
+    TestEqual(TEXT("A new reason is recorded"), Link.GetTransitions().Num(), BeforeRepeat + 1);
+    TestEqual(TEXT("...as the newest entry"), Link.GetTransitions().Last().Reason,
+        FString(TEXT("host timed out again")));
+
+    // Bounded history: a long, ugly match must not grow this without limit.
+    for (int32 Cycle = 0; Cycle < 40; ++Cycle)
+    {
+        Link.NoteFrameApplied(static_cast<double>(Cycle));
+        Link.NoteKicked(FString::Printf(TEXT("kick %d"), Cycle));
+    }
+    TestEqual(TEXT("The history is capped"), Link.GetTransitions().Num(), AkUGCRpgLinkLimits::MaxTransitions);
+    TestEqual(TEXT("...keeping the newest entry"), Link.GetTransitions().Last().Phase, EAkUGCRpgLinkPhase::Kicked);
+    TestEqual(TEXT("...whose sequence is the current one"), Link.GetTransitions().Last().Sequence,
+        Link.GetTransitionSequence());
+
+    // Reset is a new run, not a new phase: history starts empty again.
+    Link.Reset();
+    TestEqual(TEXT("Reset clears the history"), Link.GetTransitions().Num(), 0);
+    TestEqual(TEXT("...and the sequence"), Link.GetTransitionSequence(), -1);
+    return true;
+}
 #endif

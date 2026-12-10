@@ -2492,6 +2492,19 @@ void UAkUGCRpgNetSubsystem::LobbyProbeTick(float DeltaTime)
                 *FAkUGCRpgSpectatorPanel::Describe(Summary));
         }
     }
+    // The player-facing link verdict, drained from the link's own history: a phase that begins and ends between two
+    // ticks is still an event the player lived through, and an acceptance run has to be able to see it.
+    {
+        TArray<FAkUGCRpgLinkTransition> Transitions;
+        Link.CollectTransitions(LastProbeLinkSequence, Transitions);
+        for (const FAkUGCRpgLinkTransition& Transition : Transitions)
+        {
+            LastProbeLinkSequence = Transition.Sequence;
+            UE_LOG(LogTemp, Log, TEXT("[AkUGCRpgLobbyProbe] role=guest linkphase=%d seq=%d at=%.2fs reason=%s"),
+                static_cast<int32>(Transition.Phase), Transition.Sequence, Transition.TimeSeconds,
+                *Transition.Reason);
+        }
+    }
     // The player-facing link verdict, logged on every change so an acceptance run can see Waiting and Kicked.
     if (Role == EAkUGCRpgRoomRole::Guest || Link.GetPhase() != EAkUGCRpgLinkPhase::Idle)
     {
