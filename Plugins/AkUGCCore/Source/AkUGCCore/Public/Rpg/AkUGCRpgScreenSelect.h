@@ -34,6 +34,22 @@ struct AKUGCCORE_API FAkUGCRpgScreenSelect
         return Screen.X >= MinX && Screen.X <= MaxX && Screen.Y >= MinY && Screen.Y <= MaxY;
     }
 
+    /**
+     * Rotates a screen point around a pivot by the camera's roll.
+     *
+     * The HUD draws in screen axes while the pick ellipse rotates with the camera; using this for the elements that
+     * belong to a unit keeps both on the same axes, so what looks inside the box is what gets selected.
+     */
+    static FVector2D RotateAround(const FVector2D& Point, const FVector2D& Pivot, double RollDegrees)
+    {
+        const double Radians = FMath::DegreesToRadians(FMath::Fmod(RollDegrees, 360.0));
+        const double Cos = FMath::Cos(Radians);
+        const double Sin = FMath::Sin(Radians);
+        const double Dx = Point.X - Pivot.X;
+        const double Dy = Point.Y - Pivot.Y;
+        return FVector2D(Pivot.X + Dx * Cos - Dy * Sin, Pivot.Y + Dx * Sin + Dy * Cos);
+    }
+
     /** The drag is only a box select past this many pixels; below it, it is a plain click. */
     static bool IsDrag(const FVector2D& BoxStart, const FVector2D& BoxEnd, double Threshold = 6.0)
     {

@@ -58,6 +58,11 @@ void AAkUGCRpgHUD::DrawHUD()
     DrawSpectatorPanel();
     UFont* Font = GEngine ? GEngine->GetSmallFont() : nullptr;
     const float W = Canvas->ClipX, H = Canvas->ClipY;
+    // 相机 roll：血条与选框要跟着转，才能和"随相机旋转的拾取椭圆"保持一致。文字保持水平（可读性优先，
+    // War3 里名字标签也不随镜头滚转），这是刻意的取舍。
+    const double CameraRoll = GetOwningPlayerController() && GetOwningPlayerController()->PlayerCameraManager
+        ? GetOwningPlayerController()->PlayerCameraManager->GetCameraRotation().Roll : 0.0;
+    const bool bRolledView = FMath::Abs(CameraRoll) > 0.5;
     const float LineHeight = 20.0f;
     const auto TextWidth = [&](const FString& Text, float Scale)
     {
@@ -203,8 +208,34 @@ void AAkUGCRpgHUD::DrawHUD()
             const auto* Def = Doc.Units.FindByPredicate([&U](const auto& D) { return D.Id == U.UnitId; });
             const FLinearColor Color = FactionColor(Def ? Def->Faction : EAkUGCRpgFaction::Neutral);
             Centered(Def ? Def->DisplayName : U.Id.ToString(), Screen.X, Screen.Y - 18, Color, 1.1f);
-            Bar(Screen.X - 36, Screen.Y + 2, 72, 7, U.MaximumHealth > 0 ? U.CurrentHealth / U.MaximumHealth : 0.0, Color);
-            if (U.MaximumMana > 0) { Bar(Screen.X - 36, Screen.Y + 10, 72, 5, U.Mana / U.MaximumMana, FLinearColor(0.35f, 0.55f, 1.0f)); }
+            const auto RolledBar = [&](float OffsetY, float Width, float Thickness, double Ratio, const FLinearColor& Fill)
+            {
+                // A rolled camera needs the bar rotated with it; the fill is drawn as a shorter line on the same axis.
+                const FVector2D Pivot(Screen.X, Screen.Y);
+                const FVector2D Left = FAkUGCRpgScreenSelect::RotateAround(
+                    FVector2D(Screen.X - Width * 0.5f, Screen.Y + OffsetY), Pivot, CameraRoll);
+                const FVector2D Right = FAkUGCRpgScreenSelect::RotateAround(
+                    FVector2D(Screen.X + Width * 0.5f, Screen.Y + OffsetY), Pivot, CameraRoll);
+                DrawLine(Left.X, Left.Y, Right.X, Right.Y, FLinearColor(0.0f, 0.0f, 0.0f, 0.65f), Thickness);
+                const double Clamped = FMath::Clamp(Ratio, 0.0, 1.0);
+                if (Clamped <= 0.0) { return; }
+                const FVector2D FillEnd = FAkUGCRpgScreenSelect::RotateAround(
+                    FVector2D(Screen.X - Width * 0.5f + Width * Clamped, Screen.Y + OffsetY), Pivot, CameraRoll);
+                DrawLine(Left.X, Left.Y, FillEnd.X, FillEnd.Y, Fill, Thickness * 0.8f);
+            };
+            if (bRolledView)
+            {
+                RolledBar(6.0f, 72.0f, 7.0f, U.MaximumHealth > 0 ? U.CurrentHealth / U.MaximumHealth : 0.0, Color);
+                if (U.MaximumMana > 0)
+                {
+                    RolledBar(12.0f, 72.0f, 5.0f, U.Mana / U.MaximumMana, FLinearColor(0.35f, 0.55f, 1.0f));
+                }
+            }
+            else
+            {
+                Bar(Screen.X - 36, Screen.Y + 2, 72, 7, U.MaximumHealth > 0 ? U.CurrentHealth / U.MaximumHealth : 0.0, Color);
+                if (U.MaximumMana > 0) { Bar(Screen.X - 36, Screen.Y + 10, 72, 5, U.Mana / U.MaximumMana, FLinearColor(0.35f, 0.55f, 1.0f)); }
+            }
             FString Buffs;
             for (const auto& B : U.Buffs) { Buffs += TEXT("【") + DisplayName(Doc.Buffs, B.BuffId) + TEXT("】"); }
             if (!Buffs.IsEmpty()) { Centered(Buffs, Screen.X, Screen.Y + 17, FLinearColor(0.75f, 0.85f, 1.0f), 0.95f); }
@@ -308,10 +339,20 @@ void AAkUGCRpgHUD::DrawHUD()
         if (Box.bIsValid)
         {
             const FLinearColor Select(0.45f, 0.95f, 0.5f, 0.9f);
-            DrawLine(Box.Min.X, Box.Min.Y, Box.Max.X, Box.Min.Y, Select, 1.0f);
-            DrawLine(Box.Max.X, Box.Min.Y, Box.Max.X, Box.Max.Y, Select, 1.0f);
-            DrawLine(Box.Max.X, Box.Max.Y, Box.Min.X, Box.Max.Y, Select, 1.0f);
-            DrawLine(Box.Min.X, Box.Max.Y, Box.Min.X, Box.Min.Y, Select, 1.0f);
+            // 框选的矩形和拾取椭圆用同一套旋转：相机滚转时，画出来的框就是真正生效的框。
+            const FVector2D BoxPivot((Box.Min.X + Box.Max.X) * 0.5f, (Box.Min.Y + Box.Max.Y) * 0.5f);
+            const auto Corner = [&](const FVector2D& Point)
+            {
+                return FAkUGCRpgScreenSelect::RotateAround(Point, BoxPivot, CameraRoll);
+            };
+            const FVector2D Corners[4] = { Corner(Box.Min), Corner(FVector2D(Box.Max.X, Box.Min.Y)),
+                Corner(Box.Max), Corner(FVector2D(Box.Min.X, Box.Max.Y)) };
+            for (int32 Index = 0; Index < 4; ++Index)
+            {
+                const FVector2D& From = Corners[Index];
+                const FVector2D& To = Corners[(Index + 1) % 4];
+                DrawLine(From.X, From.Y, To.X, To.Y, Select, 1.0f);
+            }
             // 框里会被选中的单位在拖动时就点亮：Warcraft 的框选是"先看见，再松手"。
             const FVector2D Viewport(W, H);
             const FVector2D Start(Box.Min.X, Box.Min.Y);

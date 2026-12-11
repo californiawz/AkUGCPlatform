@@ -1691,4 +1691,43 @@ bool FAkUGCRpgPickRollTest::RunTest(const FString& Parameters)
         FAkUGCRpgClickSelect::ResolveEllipse({ Make(TEXT("side"), 505.0, 402.0) }, Click, LateralRadius, DepthRadius));
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgHudRollTest,"AkUGC.Core.Rpg.HudRoll",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgHudRollTest::RunTest(const FString& Parameters)
+{
+    const FVector2D Pivot(500.0, 400.0);
+
+    // No roll: the HUD element stays where it was, so the axis-aligned path is untouched.
+    TestTrue(TEXT("Roll 0 leaves a point alone"),
+        FAkUGCRpgScreenSelect::RotateAround(FVector2D(560.0, 400.0), Pivot, 0.0).Equals(FVector2D(560.0, 400.0), 0.001));
+    TestTrue(TEXT("The pivot itself never moves"),
+        FAkUGCRpgScreenSelect::RotateAround(Pivot, Pivot, 37.0).Equals(Pivot, 0.001));
+
+    // A right-hand side point swings down under a positive roll (screen Y grows downwards).
+    const FVector2D Swung = FAkUGCRpgScreenSelect::RotateAround(FVector2D(560.0, 400.0), Pivot, 90.0);
+    TestTrue(TEXT("A 90 degree roll turns the right side down"), Swung.Equals(FVector2D(500.0, 460.0), 0.001));
+
+    // Rotation preserves distance from the pivot: the HUD element stays attached to its unit, it does not drift.
+    const FVector2D Off(560.0, 430.0);
+    for (const double Angle : { 0.0, 17.0, 45.0, 90.0, -120.0, 359.0 })
+    {
+        const FVector2D Turned = FAkUGCRpgScreenSelect::RotateAround(Off, Pivot, Angle);
+        TestTrue(TEXT("The radius is preserved"), FMath::IsNearlyEqual(
+            FVector2D::Distance(Turned, Pivot), FVector2D::Distance(Off, Pivot), 0.001));
+    }
+
+    // The rotated bar and the rotated pick ellipse use the same convention: a point on the camera's depth axis is
+    // accepted by the ellipse and lands on the rotated HUD axis, so the two never disagree.
+    double Lateral = 0.0, Depth = 0.0;
+    FAkUGCRpgClickSelect::ResolveEllipseRadii(AkUGCRpgPickLimits::ReferenceDistance, -20.0, Lateral, Depth);
+    const double Roll = 45.0;
+    const FVector2D DeepPoint(500.0 + Depth * 0.5, 400.0);
+    const FVector2D HudPoint = FAkUGCRpgScreenSelect::RotateAround(DeepPoint, Pivot, -Roll);
+    FAkUGCRpgSelectCandidate Candidate;
+    Candidate.Id = FName(TEXT("unit"));
+    Candidate.Screen = HudPoint;
+    TestEqual(TEXT("A HUD element placed on the rolled axis is inside the rolled pick area"),
+        FAkUGCRpgClickSelect::ResolveEllipseRotated({ Candidate }, Pivot, Lateral, Depth, Roll), FName(TEXT("unit")));
+    return true;
+}
 #endif
