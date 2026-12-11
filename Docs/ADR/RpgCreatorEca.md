@@ -2553,3 +2553,37 @@ MatPath = Friendly ? M_UnitBody : M_StoneWall;
 - **图腾观感不佳**：白色柱体 + 悬浮发光球，远看像一根白杆；下一轮建议换木质材质并降低高度。
 - 木箱/栅栏/石头在 2400 下仍然偏小（0.6–1.4 单位），是否整体放大到 1.5–2 倍，需要一次"道具特写"再定。
 - 控制台到不了 PIE 这件事值得记住：以后给 PIE 用的开关，优先做成**启动参数**，不要指望 exec 能被 `uw.ue.console` 触发。
+
+## 第一百零五轮：把本地 Warcraft III 的资产接进来（MPQ 提取 → MDX 转 OBJ → 导入 UE）
+
+**目标**：不再只用程序生成的低模，改用本地 `C:\Warcraft3\Warcraft3`（1.27 经典版，`war3.mpq` / `War3x.mpq` / `War3Patch.mpq`）里的原始资产来搭场景、怪物、单位与英雄。
+
+**三件工具（新增 `Tools/War3/`）**
+
+| 工具 | 作用 | 关键点 |
+| --- | --- | --- |
+| `extract_war3_assets.py` | 按补丁顺序读 MPQ 并导出 | 依赖 `mpyq`；`--list` 查路径，`--out` 落盘；BLP→PNG 自己解（BLP1 调色板 / BLP2 DXT1/3/5） |
+| `mdx_to_obj.py` | MDX→OBJ（绑定姿势、静态） | MDX 是 **tag+size 分块**；geoset 里的 `VRTX/NRMS/PTYP/PCNT/PVTX/GNDX` 的 size 是**元素个数**，不是字节数；`MTGC`/`MATS`/`UVAS`/`UVBS` 的顺序**因版本而异**，所以锚定 `VRTX`+`NRMS` 成对出现来定位每个 geoset，再在邻域里找 UV 与材质 |
+| `preview_obj.py` | OBJ 联络表预览图 | 用 numpy+Pillow 画 z 排序三角面，先在引擎外看形体，避免把坏模型导进去 |
+
+**踩过的坑（写下来省下一轮）**
+
+1. 顶层的 `GEOS` 里，`PTYP=4` 在本工程的模型里是**三角列表**（每 3 个索引一组），不是三角形扇；按扇解会得到"长针"状的碎面 —— 联络表预览图一眼就能看出来。
+2. 顶点包围盒与索引范围都是正常的（Grunt 8 个 geoset，z 从 0.5 到 161 游戏单位≈1.6m 身高），说明**数据本身没问题**，出问题的是索引解释方式。
+3. **BLP1 的 JPEG 内容解不出来**（`Ashen_Grass` 等 512×256 地形/单位贴图）：文件里 SOI/APP0/COM/DQT/DHT 都在，但把 header+mip+EOI 拼回去后 Pillow/libjpeg 一律报 `cannot identify`。抽样 120 个 BLP：**59 个是 BLP1-JPEG、27 个是 BLP1 调色板、0 个 BLP2** —— 也就是说**多数贴图这条路暂时走不通**，需要专门写一个 BLP-JPEG 修复器（下一轮的 P0）。
+4. WC3 的**树、灌木多为交叉片/公告板**模型：没有贴图时在预览里就是一个"菱形平面"。所以场景植被必须等贴图问题解决，不能只靠几何。
+5. 单位模型是真几何，可以先生效：Grunt 759v/688t、Footman 582v/372t、Hellscream 596v/602t。
+
+**本轮产物（真实数字）**
+
+- 提取 11 个模型：2 棵 AshenTree、2 块 AshenRock、2 段 Village 栅栏、Goldmine、Grunt、Hellscream（格罗姆）、Shaman、Footman。
+- 转换后顶点/三角面：AshenRock0 64v/56t、AshenTree0 88v/68t、FenceLong 49v/50t、Grunt 759v/688t、Hellscream 596v/602t、Shaman 621v/457t、Goldmine 548v/454t。
+- 导入 UE：`uw.agent.asset-import-ops`（`import_materials=false`）→ `/Game/War3/Models` **11 个 StaticMesh，0 失败，全部 saved**。
+- 源文件 `ArtSource/War3` 879KB，导入资产 `Content/War3` 2.9MB。
+
+**下一步（按优先级）**
+
+1. **P0**：BLP-JPEG 解码器 —— 没有它就没有地形/单位贴图，树和建筑只能是灰模。
+2. **P1**：给单位/英雄接上 war3 模型与贴图（`Grunt`→兽人步兵、`Hellscream`→英雄、`Shaman`→斥候替换），保留现有碰撞/寻路参数。
+3. **P2**：骨骼与动画（MDX 的 `BONE`/`SEQS` 已有，但需要做 FBX 导出并接 UE 骨架）—— 这是"用 war3 资产做英雄"的最后一块。
+4. **P3**：把绑定的兵种/建筑/装饰数据化，让地图 JSON 里能直接写 `warcraftModel: War3/Grunt`。
