@@ -362,10 +362,12 @@ void AAkUGCPlayerController::UpdateOverviewCamera(float DeltaSeconds)
 
     // 键盘平移（相对相机朝向），Shift 加速；拉远时移动更快，维持屏幕上的移动速度一致。
     FVector2D PanInput = FVector2D::ZeroVector;
-    if (IsInputKeyDown(EKeys::W) || IsInputKeyDown(EKeys::Up)) { PanInput.Y += 1.0; }
-    if (IsInputKeyDown(EKeys::S) || IsInputKeyDown(EKeys::Down)) { PanInput.Y -= 1.0; }
-    if (IsInputKeyDown(EKeys::D) || IsInputKeyDown(EKeys::Right)) { PanInput.X += 1.0; }
-    if (IsInputKeyDown(EKeys::A) || IsInputKeyDown(EKeys::Left)) { PanInput.X -= 1.0; }
+    // WASD 在 RPG 里属于指令卡（W 是技能、A 是攻击移动），只有塔防把它们当平移键；方向键两边都保留。
+    const bool bWasdPan = AllowsRawCameraInput();
+    if ((bWasdPan && IsInputKeyDown(EKeys::W)) || IsInputKeyDown(EKeys::Up)) { PanInput.Y += 1.0; }
+    if ((bWasdPan && IsInputKeyDown(EKeys::S)) || IsInputKeyDown(EKeys::Down)) { PanInput.Y -= 1.0; }
+    if ((bWasdPan && IsInputKeyDown(EKeys::D)) || IsInputKeyDown(EKeys::Right)) { PanInput.X += 1.0; }
+    if ((bWasdPan && IsInputKeyDown(EKeys::A)) || IsInputKeyDown(EKeys::Left)) { PanInput.X -= 1.0; }
 
     // War3 式边缘滚屏：鼠标接触可见游戏视口边缘即持续平移。
     // 拖拽操作期间暂停边缘滚屏，避免两套相机输入互相叠加。
@@ -395,8 +397,8 @@ void AAkUGCPlayerController::UpdateOverviewCamera(float DeltaSeconds)
     if (!PanInput.IsNearlyZero())
     {
         PanInput.Normalize();
-        const bool bKeyboardPan = IsInputKeyDown(EKeys::W) || IsInputKeyDown(EKeys::A)
-            || IsInputKeyDown(EKeys::S) || IsInputKeyDown(EKeys::D)
+        const bool bKeyboardPan = (bWasdPan && (IsInputKeyDown(EKeys::W) || IsInputKeyDown(EKeys::A)
+            || IsInputKeyDown(EKeys::S) || IsInputKeyDown(EKeys::D)))
             || IsInputKeyDown(EKeys::Up) || IsInputKeyDown(EKeys::Down)
             || IsInputKeyDown(EKeys::Left) || IsInputKeyDown(EKeys::Right);
         float PanSpeed = (bKeyboardPan ? AkOverviewPanSpeed : AkOverviewEdgeScrollSpeed)
@@ -410,7 +412,7 @@ void AAkUGCPlayerController::UpdateOverviewCamera(float DeltaSeconds)
 
     // War3 风格：鼠标保持可见，左键拖拽抓住地图平移。
     // 使用绝对光标位置差，而不是捕获模式下可能丢失的 MouseDelta，保证滑动可靠。
-    if (bRightDragActive || IsInputKeyDown(EKeys::LeftMouseButton))
+    if (AllowsRawCameraInput() && (bRightDragActive || IsInputKeyDown(EKeys::LeftMouseButton)))
     {
         float MouseX = 0.0f;
         float MouseY = 0.0f;
@@ -437,7 +439,7 @@ void AAkUGCPlayerController::UpdateOverviewCamera(float DeltaSeconds)
     }
 
     // 屏幕 Y 向下为正：右键向上拖更俯视，向下拖更接近水平；鼠标保持可见。
-    if (bPitchDragActive || IsInputKeyDown(EKeys::RightMouseButton))
+    if (AllowsRawCameraInput() && (bPitchDragActive || IsInputKeyDown(EKeys::RightMouseButton)))
     {
         float MouseX = 0.0f;
         float MouseY = 0.0f;
@@ -463,8 +465,11 @@ void AAkUGCPlayerController::UpdateOverviewCamera(float DeltaSeconds)
     }
 
     // Q/E 绕焦点旋转；R/F 仍作为离散俯仰备用键。
-    if (IsInputKeyDown(EKeys::Q)) { OverviewYaw -= AkOverviewRotateSpeed * DeltaSeconds; }
-    if (IsInputKeyDown(EKeys::E)) { OverviewYaw += AkOverviewRotateSpeed * DeltaSeconds; }
+    if (AllowsRawCameraInput())
+    {
+        if (IsInputKeyDown(EKeys::Q)) { OverviewYaw -= AkOverviewRotateSpeed * DeltaSeconds; }
+        if (IsInputKeyDown(EKeys::E)) { OverviewYaw += AkOverviewRotateSpeed * DeltaSeconds; }
+    }
     OverviewPitch = FMath::Clamp(OverviewPitch, AkOverviewSteepPitch, AkOverviewFlatPitch);
 
     const bool bCameraInput = !PanInput.IsNearlyZero()

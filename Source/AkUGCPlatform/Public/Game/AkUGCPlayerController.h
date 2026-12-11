@@ -91,6 +91,13 @@ public:
     static FString WorkLibraryDirectory();
     /** A spectator drives the camera through this; nothing else may fight the player's own camera input for it. */
     void SetOverviewFocus(const FVector& InFocus) { OverviewFocus = InFocus; }
+    /**
+     * 相机是否接受"原始按键"输入：左键拖拽平移、右键拖拽俯仰、WASD/QE/R/F 键位。
+     *
+     * 塔防要这一套（它没有选择与下令，鼠标左键空着）；RPG 的 War3 操作层里左键是选择、右键是下令、WASD/QE 是
+     * 指令卡，同一批按键不能同时驱动相机，所以那个控制器把这个开关关掉，只留边缘滚屏、滚轮缩放与中键拖拽。
+     */
+    virtual bool AllowsRawCameraInput() const { return true; }
     FVector GetOverviewFocus() const { return OverviewFocus; }
 
 private:

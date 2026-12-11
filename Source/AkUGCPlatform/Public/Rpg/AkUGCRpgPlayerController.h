@@ -14,6 +14,8 @@ class AKUGCPLATFORM_API AAkUGCRpgPlayerController : public AAkUGCPlayerControlle
     GENERATED_BODY()
 public:
     virtual void SetupInputComponent() override;
+    /** War3 操作层：左键选择、右键下令、WASD/QE 是技能与指令，相机只吃边缘滚屏、滚轮与中键拖拽。 */
+    virtual bool AllowsRawCameraInput() const override { return false; }
     virtual void BeginPlay() override;
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
     virtual void Tick(float DeltaSeconds) override;

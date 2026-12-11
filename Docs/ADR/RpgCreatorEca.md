@@ -1531,3 +1531,41 @@
 - 没有"跟随距离按速度自适应"：慢速单位跟在快速领队后面时队形会被拉长。
 - 本轮无 HUD 改动。
 
+
+## 第七十八轮：RPG 模式下关掉"原始按键相机"（左键拖拽平移等一并去掉）
+
+**问题（用户报告）**：切到 War3 操作层之后，**按住鼠标左键拖拽仍会平移地图**。
+
+**根因**：相机的"拖拽平移"不是靠输入绑定做的，而是 `AAkUGCPlayerController::UpdateOverviewCamera` 里**直接读原始按键状态**：
+
+- `bRightDragActive || IsInputKeyDown(LeftMouseButton)` → 左键按住就抓地图平移；
+- `bPitchDragActive || IsInputKeyDown(RightMouseButton)` → 右键按住就改俯仰；
+- `IsInputKeyDown(W/A/S/D)` → WASD 平移；
+- `IsInputKeyDown(Q/E)` → 绕焦点旋转。
+
+RPG 控制器早就不继承塔防的 `SetupInputComponent`，所以绑定层没有这些键；但相机是逐帧读按键的，**绑定删了也没用**。于是左键（选择/框选）、右键（下令）、W/A/S/D（技能与攻击移动）、Q/E（技能）全都在同时驱动相机。
+
+**修法**：给基类加一个开关，让"相机吃不吃原始按键"变成模式属性：
+
+```cpp
+virtual bool AllowsRawCameraInput() const { return true; }   // 塔防：保持原样
+```
+
+- 基类四处原始按键读取全部加上该守卫：左键拖拽平移、右键拖拽俯仰、WASD 平移、Q/E 旋转；
+- **方向键平移保留**（两边都不冲突，War3 也用方向键）；
+- 边缘滚屏不受影响（它只看光标位置，与按键无关）；
+- `AAkUGCRpgPlayerController` 覆写为 `false`。
+
+于是 RPG 的相机只剩：**边缘滚屏 + 滚轮缩放 + 中键拖拽平移 + PageUp/PageDown 俯仰**；左键回到"选择/框选"，右键回到"下令"，WASD/QE 回到指令卡。塔防那套（左键拖拽、右键俯仰、WASD/QE）一行没改。
+
+**验证（真实数字）**
+
+- 编译：`Result: Succeeded`。
+- 全量回归：`Automation RunTests AkUGC` **306/306**，0 失败（输入层改动不碰模拟，测试数不变）。
+- 职责门禁：通过；房间验收：健康链路 **32/32**、`--spectate` **49/49**、`--state-resync --spectate-at 60` **55/55**，均 rc=0。
+
+**边界与仍未做的**
+
+- 这是**输入层**改动，无法被现有的自动化测试覆盖（Core 测不到 Slate/SlateApp 之外的按键状态）；只能靠真人试玩确认手感，规则本身由代码结构保证（唯一开关在基类，RPG 覆写关闭）。
+- 框选时边缘滚屏仍会移动相机（War3 在框选时会暂停边缘滚屏），本轮未处理。
+- 中键拖拽平移与 PageUp/PageDown 俯仰是上一轮加的替代入口；若玩家觉得不够，可以再补"按住空格 + 拖动"之类的备选。
