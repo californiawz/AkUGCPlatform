@@ -18,11 +18,13 @@ namespace
     /** Terrain material presets, indexed by EAkUGCRpgTerrainKind (Grass, Dirt, Water, Stone). */
     const TCHAR* TerrainMaterialPath(uint8 KindIndex)
     {
+        // One material per authored kind. These are the project's own surface materials, so grass looks like grass and
+        // a road looks like a road instead of every patch sharing the floor's colour.
         static const TCHAR* const Paths[] = {
-            TEXT("/Game/WoWAuthorized/OrcCitadel/M_OrcEarth.M_OrcEarth"),
-            TEXT("/Game/Art/Materials/M_StoneGround.M_StoneGround"),
+            TEXT("/Game/Village/Materials/Inst/MI_Ground_Grass.MI_Ground_Grass"),
+            TEXT("/Game/Village/Materials/Inst/MI_Ground_Dirt.MI_Ground_Dirt"),
             TEXT("/Game/Village/Materials/Inst/MI_River_Water.MI_River_Water"),
-            TEXT("/Game/Art/Materials/M_StoneWall.M_StoneWall") };
+            TEXT("/Game/Village/Materials/Inst/MI_Path_Cobble.MI_Path_Cobble") };
         return Paths[KindIndex < UE_ARRAY_COUNT(Paths) ? KindIndex : 0];
     }
 }
@@ -602,11 +604,13 @@ void UAkUGCRpgWorldSubsystem::RebuildGeometry()
         switch (Doodad.Kind)
         {
         case EAkUGCRpgDoodadKind::Tree:
+            // Proportions matter as much as material: a 0.3-wide trunk under a canopy 260 units up reads as a pole.
             Root->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cylinder.Cylinder")));
-            Root->SetRelativeScale3D(FVector(0.3f * S, 0.3f * S, 2.2f * S)); Root->SetRelativeLocation(FVector(0, 0, 110.0f * S));
-            if (auto* M = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Art/Materials/M_StoneGround.M_StoneGround"))) { Root->SetMaterial(0, M); }
-            AddPart(Actor, TEXT("/Engine/BasicShapes/Cone.Cone"), TEXT("/Game/WoWAuthorized/OrcCitadel/M_OrcEarth.M_OrcEarth"),
-                FVector(0, 0, 260.0f * S), FVector(1.6f * S, 1.6f * S, 2.4f * S), FRotator::ZeroRotator);
+            Root->SetRelativeScale3D(FVector(0.4f * S, 0.4f * S, 1.2f * S)); Root->SetRelativeLocation(FVector(0, 0, 60.0f * S));
+            if (auto* M = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/WoWAuthorized/OrcCitadel/M_OrcWood.M_OrcWood"))) { Root->SetMaterial(0, M); }
+            // Canopy in foliage colour: an earth-coloured cone disappeared into the ground it stood on.
+            AddPart(Actor, TEXT("/Engine/BasicShapes/Cone.Cone"), TEXT("/Game/Village/Materials/Inst/MI_Vine.MI_Vine"),
+                FVector(0, 0, 190.0f * S), FVector(2.4f * S, 2.4f * S, 2.0f * S), FRotator::ZeroRotator);
             break;
         case EAkUGCRpgDoodadKind::Rock:
             Root->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")));
