@@ -1804,6 +1804,34 @@ bool FAkUGCRpgMiddleDragTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("Pan mode ignores even a huge horizontal drag"),
         FAkUGCRpgMiddleDrag::RollDegrees(EAkUGCRpgMiddleDrag::Pan, -4000.0), 0.0);
 
+    // Sensitivity follows the view distance: zoomed out a pixel is worth more, zoomed in it is worth less.
+    TestEqual(TEXT("At the reference distance the sensitivity is 1"),
+        FAkUGCRpgMiddleDrag::SensitivityFor(AkUGCRpgPickLimits::ReferenceDistance), 1.0);
+    TestTrue(TEXT("Zoomed out it is coarser"),
+        FAkUGCRpgMiddleDrag::SensitivityFor(AkUGCRpgPickLimits::ReferenceDistance * 2.0) > 1.0);
+    TestTrue(TEXT("Zoomed in it is finer"),
+        FAkUGCRpgMiddleDrag::SensitivityFor(AkUGCRpgPickLimits::ReferenceDistance * 0.5) < 1.0);
+    TestTrue(TEXT("...and monotonic"),
+        FAkUGCRpgMiddleDrag::SensitivityFor(AkUGCRpgPickLimits::ReferenceDistance * 3.0)
+        > FAkUGCRpgMiddleDrag::SensitivityFor(AkUGCRpgPickLimits::ReferenceDistance * 1.5));
+    TestEqual(TEXT("A far zoom stops at the upper bound"),
+        FAkUGCRpgMiddleDrag::SensitivityFor(AkUGCRpgPickLimits::ReferenceDistance * 100.0),
+        FAkUGCRpgMiddleDrag::MaxSensitivity);
+    TestEqual(TEXT("A degenerate distance stops at the lower bound"), FAkUGCRpgMiddleDrag::SensitivityFor(0.0),
+        FAkUGCRpgMiddleDrag::MinSensitivity);
+
+    // The same gesture covers the same fraction of the view at any zoom, and the coefficients stay in Core.
+    const double Twice = FAkUGCRpgMiddleDrag::SensitivityFor(AkUGCRpgPickLimits::ReferenceDistance * 2.0);
+    TestEqual(TEXT("A zoomed-out drag rolls twice as much"),
+        FAkUGCRpgMiddleDrag::RollDegrees(EAkUGCRpgMiddleDrag::Roll, 100.0, Twice),
+        2.0 * FAkUGCRpgMiddleDrag::RollDegrees(EAkUGCRpgMiddleDrag::Roll, 100.0, 1.0));
+    TestEqual(TEXT("...and pans twice as far"),
+        FAkUGCRpgMiddleDrag::PanUnits(100.0, Twice), 2.0 * FAkUGCRpgMiddleDrag::PanUnits(100.0, 1.0));
+    TestEqual(TEXT("At the reference distance a pixel pans the documented number of units"),
+        FAkUGCRpgMiddleDrag::PanUnits(1.0, 1.0), FAkUGCRpgMiddleDrag::BasePanUnitsPerPixel);
+    TestEqual(TEXT("Pan mode still never rolls, whatever the sensitivity"),
+        FAkUGCRpgMiddleDrag::RollDegrees(EAkUGCRpgMiddleDrag::Pan, 500.0, 3.0), 0.0);
+
     // The two modes together cover what a player expects: roll by default, pan whenever Shift is held.
     bool bRollEnabled = false;
     const double Rolled = FAkUGCRpgCameraRoll::Adjusted(0.0,

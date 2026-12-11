@@ -3,6 +3,26 @@
 #include "CoreMinimal.h"
 #include "Rpg/AkUGCRpgDocument.h"
 
+namespace AkUGCRpgPickLimits
+{
+    /** Where the radii below are defined: a unit of this size on screen at the reference camera distance. */
+    inline constexpr double BasePickRadius = 80.0;
+    inline constexpr double BaseMaxRadius = 220.0;
+    /** Camera distance the base radii are calibrated at (the overview camera's default). */
+    inline constexpr double ReferenceDistance = 5600.0;
+    /** Zooming out must not turn a click into "select whatever is on screen". */
+    inline constexpr double MaxScale = 2.5;
+    /** Zooming in must not make a click miss a unit the player is clearly pointing at. */
+    inline constexpr double MinScale = 0.6;
+    /**
+     * Pitch correction bounds. A flat view foreshortens the ground, so the same world distance covers more pixels;
+     * the factor is 1/sin(pitch) clamped, and a very flat camera is not allowed to turn a click into a sweep.
+     */
+    inline constexpr double MaxPitchScale = 3.0;
+    /** sin() floor, so a camera looking along the ground cannot divide by zero. */
+    inline constexpr double MinPitchSine = 0.25;
+}
+
 /**
  * What a box drawn on screen selects.
  *
@@ -154,39 +174,46 @@ enum class EAkUGCRpgMiddleDrag : uint8
  */
 struct AKUGCCORE_API FAkUGCRpgMiddleDrag
 {
+    /** World units per pixel of vertical drag at the reference distance. */
+    inline static constexpr double BasePanUnitsPerPixel = 6.0;
+    /** Sensitivity bounds: zoomed out the same pixel covers more world, zoomed in it covers less - but not without end. */
+    inline static constexpr double MinSensitivity = 0.35;
+    inline static constexpr double MaxSensitivity = 3.0;
+
     static EAkUGCRpgMiddleDrag ModeFor(bool bShiftDown)
     {
         return bShiftDown ? EAkUGCRpgMiddleDrag::Pan : EAkUGCRpgMiddleDrag::Roll;
     }
 
+    /**
+     * How much a dragged pixel is worth at this camera distance.
+     *
+     * Dragging is a gesture in screen space, so the same hand movement should move the same *fraction of the view*,
+     * not the same number of world units: zoomed out a pixel is worth more, zoomed in it is worth less. The result is
+     * clamped at both ends so a click cannot fling the camera across the map and a close-up still responds.
+     */
+    static double SensitivityFor(double CameraDistance)
+    {
+        const double Reference = FMath::Max(1.0, AkUGCRpgPickLimits::ReferenceDistance);
+        return FMath::Clamp(FMath::Max(0.0, CameraDistance) / Reference, MinSensitivity, MaxSensitivity);
+    }
+
     /** Degrees a horizontal drag contributes in roll mode; pan mode never rolls. */
-    static double RollDegrees(EAkUGCRpgMiddleDrag Mode, double DeltaXPixels)
+    static double RollDegrees(EAkUGCRpgMiddleDrag Mode, double DeltaXPixels, double Sensitivity = 1.0)
     {
         return Mode == EAkUGCRpgMiddleDrag::Roll
-            ? DeltaXPixels * FAkUGCRpgCameraRoll::DegreesPerPixel
+            ? DeltaXPixels * FAkUGCRpgCameraRoll::DegreesPerPixel * FMath::Max(0.0, Sensitivity)
             : 0.0;
+    }
+
+    /** World units a vertical drag pans in pan mode (or in the vertical half of roll mode). */
+    static double PanUnits(double DeltaPixels, double Sensitivity = 1.0)
+    {
+        return DeltaPixels * BasePanUnitsPerPixel * FMath::Max(0.0, Sensitivity);
     }
 };
 
-namespace AkUGCRpgPickLimits
-{
-    /** Where the radii below are defined: a unit of this size on screen at the reference camera distance. */
-    inline constexpr double BasePickRadius = 80.0;
-    inline constexpr double BaseMaxRadius = 220.0;
-    /** Camera distance the base radii are calibrated at (the overview camera's default). */
-    inline constexpr double ReferenceDistance = 5600.0;
-    /** Zooming out must not turn a click into "select whatever is on screen". */
-    inline constexpr double MaxScale = 2.5;
-    /** Zooming in must not make a click miss a unit the player is clearly pointing at. */
-    inline constexpr double MinScale = 0.6;
-    /**
-     * Pitch correction bounds. A flat view foreshortens the ground, so the same world distance covers more pixels;
-     * the factor is 1/sin(pitch) clamped, and a very flat camera is not allowed to turn a click into a sweep.
-     */
-    inline constexpr double MaxPitchScale = 3.0;
-    /** sin() floor, so a camera looking along the ground cannot divide by zero. */
-    inline constexpr double MinPitchSine = 0.25;
-}
+
 
 struct AKUGCCORE_API FAkUGCRpgClickSelect
 {

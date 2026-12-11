@@ -219,10 +219,12 @@ void AAkUGCRpgPlayerController::Tick(float DeltaSeconds)
             // 横向拖拽 = 连续调滚转、纵向 = 平移；按住 Shift 则两轴都平移（把被滚转占掉的横向平移还回来）。
             const EAkUGCRpgMiddleDrag Mode = FAkUGCRpgMiddleDrag::ModeFor(
                 IsInputKeyDown(EKeys::LeftShift) || IsInputKeyDown(EKeys::RightShift));
+            // 灵敏度按视距缩放：拉远时一个像素值更多，拉近时更细腻（不会"点一下就飞出去"）。
+            const double Sensitivity = FAkUGCRpgMiddleDrag::SensitivityFor(GetOverviewDistance());
             const double Roll = GetOverviewRoll();
             // 拖拽给出的是"角度增量"，与键盘步进共用 AdjustCameraRoll 的限幅与开关语义。
             const double Rolled = FAkUGCRpgCameraRoll::Adjusted(Roll,
-                FAkUGCRpgMiddleDrag::RollDegrees(Mode, Delta.X), bCameraRollDragging);
+                FAkUGCRpgMiddleDrag::RollDegrees(Mode, Delta.X, Sensitivity), bCameraRollDragging);
             if (!FMath::IsNearlyEqual(Rolled, Roll))
             {
                 AdjustCameraRoll(static_cast<float>(Rolled - Roll));
@@ -231,10 +233,11 @@ void AAkUGCRpgPlayerController::Tick(float DeltaSeconds)
             const FRotationMatrix YawMatrix(FRotator(0.0f, Yaw, 0.0f));
             const FVector Right = YawMatrix.GetUnitAxis(EAxis::Y);
             const FVector Forward = YawMatrix.GetUnitAxis(EAxis::X);
-            // 6 世界单位/像素：在默认视距下手感和推着画面走差不多，缩放后仍可用。
-            constexpr float PanUnitsPerPixel = 6.0f;
-            const double PanX = Mode == EAkUGCRpgMiddleDrag::Pan ? -Delta.X * PanUnitsPerPixel : 0.0;
-            SetOverviewFocus(GetOverviewFocus() + Right * PanX + Forward * (Delta.Y * PanUnitsPerPixel));
+            // 平移与滚转共用同一个灵敏度：同一段手势在任意视距下都移动同样比例的视野。
+            const double PanX = Mode == EAkUGCRpgMiddleDrag::Pan
+                ? -FAkUGCRpgMiddleDrag::PanUnits(Delta.X, Sensitivity) : 0.0;
+            const double PanY = FAkUGCRpgMiddleDrag::PanUnits(Delta.Y, Sensitivity);
+            SetOverviewFocus(GetOverviewFocus() + Right * PanX + Forward * PanY);
         }
     }
     auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr;
