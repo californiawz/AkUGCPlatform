@@ -2753,3 +2753,51 @@ War3Export --mdl grunt.mdx --mdlout grunt.mdl
 **下一步（P2 正路）**：写 `Tools/War3/mdl_to_gltf.py`——读 MDL 文本，输出 glTF 2.0（`skins` + `inverseBindMatrices` + `JOINTS_0/WEIGHTS_0` + 每个 sequence 一个 animation），然后 `uw.agent.asset-import-ops` 以 `skeletal_mesh` + `animation` 导入 UE。**注意**：UE 的 glTF 导入需要工程启用 `glTF Importer` 插件，导入前先确认。
 
 **已知风险**（下一轮先验）：MDX 的动画是**按矩阵组**（每个顶点可能受 1..4 个骨骼影响，`Groups` 里存的是组号而非骨号）→ 需要先由 `MTGC`/`MTGS` 展开成每顶点的 `JOINTS_0`，这一步最容易出错；另外 UE glTF 导入对 `inverseBindMatrices` 的坐标系（Z-up → Y-up）很敏感，转轴必须在导出时一次性做对。
+
+## 第一百一十轮：MDL → FBX（骨骼 + 蒙皮 + 三段动画），SkeletalMesh 已进引擎，动画曲线还没被识别
+
+**为什么是 FBX 而不是 glTF**：这台引擎装的是 `Enterprise/GLTFExporter`（只能导出），`Engine/Plugins/Importers` 里只有 Alembic / USD——**没有 glTF 导入器**。所以落地格式改成 UE 原生支持的 **FBX ASCII 7.4**，脚本名也如实改成 `Tools/War3/mdl_to_fbx.py`。
+
+**做了什么**
+
+| 环节 | 实现 |
+| --- | --- |
+| MDL 解析 | 通用大括号分块收集（`_collect`）+ 逐块取 `Vertices/TVertices/Triangles/Groups/MaterialID`、`Bone/Helper` 的 `ObjectId/Parent`、`PivotPoints`、`Anim` 的 `Interval`、每个节点的 `Translation/Rotation/Scaling` 关键帧 |
+| 蒙皮 | MDL 只留了 `Matrices {}`，**顶点→组映射被它丢了**；新增 `--mdx` 直接从二进制读 `GNDX`（每顶点组号）+ `MTGC`（组内骨数）+ `MTGS`（骨 id），两边的顶点顺序一致，合并使用 |
+| 坐标 | MDL/顶点是 Z-up，导出时旋转到 Y-up：位置 `(x,z,-y)`、四元数共轭旋转、FBX 曲线再分解成欧拉角（度） |
+| FBX 结构 | LimbNode 骨架（局部平移 = 骨 pivot 差）、Mesh + `LayerElementUV/Material`、Skin + 每个骨一个 Cluster（`Indexes/Weights/Transform/TransformLink`）、每个 clip 一个 `AnimationStack/Layer` + 每骨每轨 `AnimationCurveNode` + 3 条 `AnimationCurve`、`Definitions` 补齐 8 种对象类型、`Takes` 写三条 take |
+
+**跑出来的真实数字（grunt）**
+
+```
+grunt: 759 verts, 688 tris, 38 bones, 3 clips -> ArtSource/War3/fbx/grunt.fbx   (168 KB, 171 条 AnimationCurve, 38 个 Cluster)
+clips: walk(667-1333) / Stand - 1(1833-4833) / Attack - 1(5133-6100)
+```
+顶点与三角数与第 108 轮的 craft3data 参考实现**完全一致**（759/688）。
+
+**UE 侧结果（一半成功）**
+
+- ✅ `/Game/War3/Skeletal/SK_War3Grunt`（SkeletalMesh）+ `SK_War3Grunt_Skeleton`（Skeleton）导入成功并保存；日志 `MeshPayload (FBXSDK) of grunt.fbx, [1 688 759]`。
+- ❌ **动画没有进去**：`Error: Imported assets do not include the requested AnimSequence`。四次尝试都没有改变结果：
+
+| 尝试 | 结果 |
+| --- | --- |
+| 只写 `AnimationStack/Layer/CurveNode/Curve` | 无 AnimSequence |
+| 给 stack 加 `LocalStart/LocalStop/ReferenceStart/ReferenceStop` | 无变化 |
+| stack 连到场景根 `C: "OO", stackId, 0` | 无变化 |
+| `Definitions` 补 `AnimationCurveNode`/`AnimationCurve` 计数 | 无变化 |
+| `Takes` 里写三条 `Take` + `Current` | 无变化 |
+
+Interchange 的 FBX 日志里**完全没有动画相关的翻译输出**（只有 Translation/Imported/MeshPayload），说明它走的是 mesh pipeline，动画曲线这一层没被读。
+
+**下一轮的诊断顺序（已经想好，不用重新摸索）**
+
+1. 用 `uw.script.run` 直接调 `unreal.FbxImportUI`（legacy FBX 路径）+ `AssetImportTask`，看 FBXSDK 自己报什么——Interchange 把错误吞掉了。
+2. 若 FBXSDK 认，问题就在 Interchange 的动画 pipeline；那么把工程 `Interchange` 的 FBX 动画导入开关打开，或改用 legacy importer。
+3. 若 FBXSDK 也不认，说明 ASCII 结构仍有缺失（最可能是 `AnimationCurve` 的 `KeyAttrFlags/KeyAttrDataFloat` 组合），拿一个 Blender 导出的同结构 FBX 做字节级对照最快。
+
+**验证**
+
+- 编译：`Result: Succeeded`。
+- 全量回归：`Automation RunTests AkUGC` **319/319**，0 失败（本轮没有改 C++，回归用于确认资产导入没有连带影响）。
+- PIE 截图**没拍**：动画没进引擎，拍出来只会是绑定姿势的静态单位，不如等动画通了再拍。
