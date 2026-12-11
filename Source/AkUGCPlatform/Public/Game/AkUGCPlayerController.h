@@ -110,6 +110,12 @@ public:
     float GetOverviewDistance() const { return CurrentOverviewDistance; }
     /** 当前俯仰（负值向下看）；点选半径还要按它修正屏幕纵向压缩。 */
     float GetOverviewPitch() const { return CurrentOverviewPitch; }
+    /** 当前滚转（度）；HUD 与拾取椭圆都按它对齐。 */
+    float GetOverviewRoll() const { return CurrentOverviewRoll; }
+    /** 相机滚转：L 切换开关（0 ↔ 默认角度），逗号/句号微调。设计上只给 RPG 用，塔防保持 0。 */
+    virtual void ToggleCameraRoll();
+    void AdjustCameraRoll(float Degrees);
+    bool IsCameraRollEnabled() const { return bCameraRollEnabled; }
 
 private:
     FAkUGCPlayerRegistryState* RegistryState = nullptr;
@@ -133,6 +139,10 @@ private:
     float OverviewDistance = 5600.0f;
     float OverviewYaw = 0.0f;
     float OverviewPitch = -55.0f;
+    /** 滚转目标与实际值；开关关闭时目标恒为 0，插值会把它平滑地带回去。 */
+    float OverviewRoll = 0.0f;
+    float CurrentOverviewRoll = 0.0f;
+    bool bCameraRollEnabled = false;
 
     // 相机实际状态（插值后的当前值）
     FVector CurrentOverviewFocus = FVector(-780.0, 0.0, 0.0);

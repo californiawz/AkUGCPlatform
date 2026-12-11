@@ -25,6 +25,10 @@ void AAkUGCRpgPlayerController::SetupInputComponent()
     InputComponent->BindKey(EKeys::MouseScrollUp, IE_Pressed, this, &AAkUGCRpgPlayerController::ZoomIn);
     InputComponent->BindKey(EKeys::MouseScrollDown, IE_Pressed, this, &AAkUGCRpgPlayerController::ZoomOut);
     InputComponent->BindKey(EKeys::PageUp, IE_Pressed, this, &AAkUGCRpgPlayerController::PitchUp);
+    // 滚转：L 开关，逗号/句号微调。没有任何玩法作用，只是把拾取域与 HUD 的对齐做成看得见的。
+    InputComponent->BindKey(EKeys::L, IE_Pressed, this, &AAkUGCRpgPlayerController::ToggleRoll);
+    InputComponent->BindKey(EKeys::Comma, IE_Pressed, this, &AAkUGCRpgPlayerController::RollLeft);
+    InputComponent->BindKey(EKeys::Period, IE_Pressed, this, &AAkUGCRpgPlayerController::RollRight);
     InputComponent->BindKey(EKeys::PageDown, IE_Pressed, this, &AAkUGCRpgPlayerController::PitchDown);
     InputComponent->BindKey(EKeys::F1, IE_Pressed, this, &AAkUGCRpgPlayerController::FocusHero);
     InputComponent->BindKey(EKeys::SpaceBar, IE_Pressed, this, &AAkUGCRpgPlayerController::FocusHero);

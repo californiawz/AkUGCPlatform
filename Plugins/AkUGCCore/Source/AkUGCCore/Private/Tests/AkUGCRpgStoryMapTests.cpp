@@ -1730,4 +1730,37 @@ bool FAkUGCRpgHudRollTest::RunTest(const FString& Parameters)
         FAkUGCRpgClickSelect::ResolveEllipseRotated({ Candidate }, Pivot, Lateral, Depth, Roll), FName(TEXT("unit")));
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgCameraRollTest,"AkUGC.Core.Rpg.CameraRoll",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgCameraRollTest::RunTest(const FString& Parameters)
+{
+    bool bEnabled = false;
+    double Roll = FAkUGCRpgCameraRoll::Toggled(0.0, bEnabled);
+    TestTrue(TEXT("Toggling once turns the roll on"), bEnabled);
+    TestEqual(TEXT("...at the documented default angle"), Roll, FAkUGCRpgCameraRoll::DefaultDegrees);
+    Roll = FAkUGCRpgCameraRoll::Toggled(Roll, bEnabled);
+    TestFalse(TEXT("Toggling again turns it off"), bEnabled);
+    TestEqual(TEXT("...returning to exactly zero"), Roll, 0.0);
+
+    // Manual adjustment implies "on" and accumulates.
+    Roll = FAkUGCRpgCameraRoll::Adjusted(Roll, 5.0, bEnabled);
+    TestTrue(TEXT("Adjusting turns the roll on"), bEnabled);
+    TestEqual(TEXT("...and adds the step"), Roll, 5.0);
+    Roll = FAkUGCRpgCameraRoll::Adjusted(Roll, -3.0, bEnabled);
+    TestEqual(TEXT("...in both directions"), Roll, 2.0);
+
+    // The band is a rule: a camera rolled past it is unreadable, so nothing may leave it.
+    Roll = FAkUGCRpgCameraRoll::Adjusted(Roll, 500.0, bEnabled);
+    TestEqual(TEXT("A big step is clamped at the limit"), Roll, FAkUGCRpgCameraRoll::LimitDegrees);
+    Roll = FAkUGCRpgCameraRoll::Adjusted(Roll, -500.0, bEnabled);
+    TestEqual(TEXT("...and so is a big negative one"), Roll, -FAkUGCRpgCameraRoll::LimitDegrees);
+    TestEqual(TEXT("Clamping is symmetric"), FAkUGCRpgCameraRoll::Clamp(1000.0),
+        -FAkUGCRpgCameraRoll::Clamp(-1000.0));
+
+    // Toggling off from a manually adjusted angle still lands on zero, not on the default.
+    bEnabled = true;
+    const double Off = FAkUGCRpgCameraRoll::Toggled(37.0, bEnabled);
+    TestEqual(TEXT("Off means zero whatever the angle was"), Off, 0.0);
+    return true;
+}
 #endif

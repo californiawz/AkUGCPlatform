@@ -216,6 +216,10 @@ private:
     /** 滚轮缩放与 PageUp/PageDown 俯仰：都转发给塔防相机，键位归 RPG 自己。 */
     void ZoomIn();
     void ZoomOut();
+    /** L 开关滚转、逗号/句号微调：让第 86/87 轮的滚转对齐在真人试玩里能被看见。 */
+    void ToggleRoll() { ToggleCameraRoll(); }
+    void RollLeft() { AdjustCameraRoll(-5.0f); }
+    void RollRight() { AdjustCameraRoll(5.0f); }
     void PitchUp();
     void PitchDown();
     void ToggleQuestLog();

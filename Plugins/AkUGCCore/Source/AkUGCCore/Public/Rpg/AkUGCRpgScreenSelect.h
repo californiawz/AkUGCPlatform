@@ -77,6 +77,38 @@ struct AKUGCCORE_API FAkUGCRpgSelectCandidate
     bool bOccluded = false;
 };
 
+/**
+ * Camera roll for the debug/feel switch (L in game).
+ *
+ * Roll changes nothing in the simulation; it exists so the pick ellipse and the HUD rotation can be seen at work. The
+ * rule is still worth pinning in one place: off means exactly 0, on means a known angle, and manual adjustment can
+ * never leave the band - a camera rolled past 45 degrees is unreadable, not just unusual.
+ */
+struct AKUGCCORE_API FAkUGCRpgCameraRoll
+{
+    inline static constexpr double DefaultDegrees = 15.0;
+    inline static constexpr double LimitDegrees = 45.0;
+
+    static double Clamp(double RollDegrees)
+    {
+        return FMath::Clamp(RollDegrees, -LimitDegrees, LimitDegrees);
+    }
+
+    /** Toggling off always returns to exactly 0, whatever the manual adjustment had reached. */
+    static double Toggled(double CurrentRoll, bool& bInOutEnabled)
+    {
+        bInOutEnabled = !bInOutEnabled;
+        return bInOutEnabled ? DefaultDegrees : 0.0;
+    }
+
+    /** Manual adjustment implies "on" and stays inside the band. */
+    static double Adjusted(double CurrentRoll, double DeltaDegrees, bool& bInOutEnabled)
+    {
+        bInOutEnabled = true;
+        return Clamp(CurrentRoll + DeltaDegrees);
+    }
+};
+
 namespace AkUGCRpgPickLimits
 {
     /** Where the radii below are defined: a unit of this size on screen at the reference camera distance. */

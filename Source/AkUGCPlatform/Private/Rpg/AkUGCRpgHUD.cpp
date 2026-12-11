@@ -419,10 +419,19 @@ void AAkUGCRpgHUD::DrawHUD()
         DrawText(GroupsText, FLinearColor(0.62f, 0.68f, 0.78f), 18.0f, H - 44.0f, Font, 1.0f);
         const bool bArmed = RpgController->IsAttackingMove();
         // 英雄不再自动索敌：这行提示就是玩家唯一会被告知这件事的地方，所以写在最显眼的位置。
+        // 滚转开着的时候必须说明，否则玩家会以为画面歪了是 bug。
+        FString RollNote;
+        if (const auto* BaseCamera = Cast<AAkUGCPlayerController>(RpgController))
+        {
+            if (BaseCamera->IsCameraRollEnabled() || FMath::Abs(CameraRoll) > 0.5)
+            {
+                RollNote = FString::Printf(TEXT("   ·   滚转 %.0f°（L 关闭，, . 微调）"), CameraRoll);
+            }
+        }
         const FString Hint = FString::Printf(
             TEXT("右键 移动/攻击（英雄不会自动开打）   ·   左键 选择/框选，双击选同类   ·   Ctrl+数字 存编队，数字 呼出   ·   "
-                 "A 攻击移动%s   ·   空格 回英雄   ·   滚轮 缩放   ·   中键 平移"),
-            bArmed ? TEXT("（已就绪，点向区域）") : TEXT(""));
+                 "A 攻击移动%s   ·   空格 回英雄   ·   滚轮 缩放   ·   中键 平移%s"),
+            bArmed ? TEXT("（已就绪，点向区域）") : TEXT(""), *RollNote);
         DrawText(Hint, bArmed ? FLinearColor(0.98f, 0.86f, 0.36f) : FLinearColor(0.72f, 0.76f, 0.84f), 18.0f,
             H - 24.0f, Font, 1.0f);
     }

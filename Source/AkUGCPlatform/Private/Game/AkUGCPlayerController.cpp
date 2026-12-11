@@ -1,4 +1,5 @@
 #include "Game/AkUGCPlayerController.h"
+#include "Rpg/AkUGCRpgScreenSelect.h"
 
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
@@ -34,6 +35,9 @@ namespace
     constexpr float AkOverviewPanBoost = 2.4f;
     constexpr float AkOverviewRotateSpeed = 95.0f;
     constexpr float AkOverviewPitchSpeed = 48.0f;
+    /** 开关打开时的默认滚转角度，以及允许微调的上下限。 */
+    constexpr float AkOverviewDefaultRoll = 15.0f;
+    constexpr float AkOverviewMaxRoll = 45.0f;
     constexpr float AkOverviewFocusSmoothing = 9.0f;
     constexpr float AkOverviewZoomSmoothing = 8.0f;
     constexpr float AkOverviewYawSmoothing = 11.0f;
@@ -277,7 +281,9 @@ void AAkUGCPlayerController::SnapOverviewCamera()
     {
         return;
     }
-    const FRotator Rotation(CurrentOverviewPitch, CurrentOverviewYaw, 0.0f);
+    // 吸附就是"立刻到位"：滚转也跟着目标值直接落位，不做插值。
+    CurrentOverviewRoll = OverviewRoll;
+    const FRotator Rotation(CurrentOverviewPitch, CurrentOverviewYaw, CurrentOverviewRoll);
     OverviewCamera->SetActorLocationAndRotation(
         CurrentOverviewFocus - Rotation.Vector() * CurrentOverviewDistance, Rotation);
 }
@@ -490,7 +496,9 @@ void AAkUGCPlayerController::UpdateOverviewCamera(float DeltaSeconds)
     CurrentOverviewYaw = FMath::FInterpTo(CurrentOverviewYaw, OverviewYaw, DeltaSeconds, AkOverviewYawSmoothing);
     CurrentOverviewPitch = FMath::FInterpTo(CurrentOverviewPitch, OverviewPitch, DeltaSeconds, AkOverviewYawSmoothing);
 
-    const FRotator Rotation(CurrentOverviewPitch, CurrentOverviewYaw, 0.0f);
+    // 滚转是插值出来的：开关一拨，画面是转过去的，不是跳过去的。
+    CurrentOverviewRoll = FMath::FInterpTo(CurrentOverviewRoll, OverviewRoll, DeltaSeconds, AkOverviewYawSmoothing);
+    const FRotator Rotation(CurrentOverviewPitch, CurrentOverviewYaw, CurrentOverviewRoll);
     OverviewCamera->SetActorLocationAndRotation(
         CurrentOverviewFocus - Rotation.Vector() * CurrentOverviewDistance, Rotation);
     if (bCameraInput)
@@ -500,6 +508,20 @@ void AAkUGCPlayerController::UpdateOverviewCamera(float DeltaSeconds)
             *CurrentOverviewFocus.ToString(), CurrentOverviewDistance, CurrentOverviewPitch, CurrentOverviewYaw,
             *OverviewCamera->GetActorLocation().ToString());
     }
+}
+
+void AAkUGCPlayerController::ToggleCameraRoll()
+{
+    // 滚转没有任何玩法作用，只是一个"让你看得见拾取域与 HUD 对齐"的开关，所以默认关、可以随时归零。
+    OverviewRoll = static_cast<float>(FAkUGCRpgCameraRoll::Toggled(OverviewRoll, bCameraRollEnabled));
+    UE_LOG(LogTemp, Log, TEXT("[AkUGCamera] Roll %s (%.1f)"), bCameraRollEnabled ? TEXT("on") : TEXT("off"),
+        OverviewRoll);
+}
+
+void AAkUGCPlayerController::AdjustCameraRoll(float Degrees)
+{
+    OverviewRoll = static_cast<float>(FAkUGCRpgCameraRoll::Adjusted(OverviewRoll, Degrees, bCameraRollEnabled));
+    UE_LOG(LogTemp, Log, TEXT("[AkUGCamera] Roll target=%.1f"), OverviewRoll);
 }
 
 void AAkUGCPlayerController::BuildTower(int32 SlotNumber)
