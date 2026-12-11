@@ -2044,3 +2044,48 @@ PanUnits      = ΔY × 6.0 × Sensitivity
 - 参考视距 5600 与上下限是常量，未按设备/DPI 区分。
 - 仍然是纯手感参数：自动化能证明比例关系与限幅，证明不了"拖着顺不顺手"。
 - 滚转不影响任何模拟逻辑，默认关闭；塔防相机不参与这套系数。
+
+## 第九十二轮：追编辑器崩溃——漏点抓取工具与「交互式才复现」的结论
+
+**背景**：试玩截图跑不动，因为编辑器在两条路径上必崩：
+
+```
+Fatal error: [EditorServer.cpp:1951] World Memory Leaks: 2 leaks objects and packages
+```
+
+- **PIE 停止**时触发（06:17 实测）；
+- **编辑器内换图**时触发（06:22 实测）；
+- 直接以 `RPG_CreatorDemo` 启动编辑器**不崩**（日志确认 `world 'RPG_CreatorDemo'` 正常加载）。
+
+**做了什么**
+
+1. 写了诊断用例 `AkUGC.Diagnostic.WorldLeakProbe`（`Plugins/AkUGCEditor/.../Tests/AkUGCWorldLeakProbeTests.cpp`）：
+   `FEditorFileUtils::LoadMap` 载入可玩地图 → 用 latent 命令 `RequestPlaySession` 起 PIE → `RequestEndPlayMap` 停 PIE，
+   正好复现编辑器做泄漏检查的时机，配合 `-LogCmds="LogEditorServer Verbose"` 就能把泄漏对象名字打出来。
+   默认**跳过**，只有带 `-RpgLeakProbe` 才执行（不能在常规回归里随手起 PIE）。
+2. 结论性实验（真实结果）：
+   - `UnrealEditor-Cmd -nullrhi` + 该探针：**PIE 正常起停，没有触发泄漏检查** → 泄漏**只在交互式编辑器里复现**，与 RHI/视口/Slate 有关，不是纯世界生命周期的问题；
+   - 交互式编辑器 + `-ExecCmds` 自动化：编辑器在我拉起后 ~1 分钟内被**静默结束**（无 fatal、无 dump），自动化没来得及跑。
+3. 排除了几条常见成因：代码里没有 `TStrongObjectPtr` / `AddToRoot` / 静态 UObject 缓存；所有 `SpawnActor`/`NewObject` 都挂在世界或世界内的 Actor 上；`EndPlay` 已经回收大厅面板（`RemoveViewportWidgetContent`）。
+
+**为什么还没修完**
+
+抓泄漏对象名需要**一个能活过 1 分钟的交互式编辑器 + Verbose 日志**。我自己拉起的编辑器会被外部结束（日志总是停在 `Registered websocket connection id=101 name=SparkStudioDrag-v1` 之后，无 fatal），所以拿不到那份对象清单。
+
+**下一步（两条路，任选）**
+
+1. **你跑一次**（最快）：在你能正常使用的编辑器里打开 `RPG_CreatorDemo`，控制台先敲
+   `log LogEditorServer Verbose`，然后 PIE 一次并停止——崩溃前的 `Saved/Logs/AkUGCPlatform.log` 里会有 `Leaked` 开头的对象名，发我即可；
+   或者直接带参数跑探针：`UnrealEditor.exe <project> -RpgLeakProbe -ExecCmds="Automation RunTests AkUGC.Diagnostic.WorldLeakProbe;Quit" -LogCmds="LogEditorServer Verbose"`。
+2. **我继续按嫌疑排序修**：交互式独有的路径只有三处——视口相机（`ACameraActor`）、大厅面板（Slate）、HUD 每帧创建的绘制数据；下一轮我会给这三处加显式清理并逐项验证。
+
+**验证（本轮真实数字）**
+
+- 编译：`Result: Succeeded`。
+- 全量回归：`Automation RunTests AkUGC` **317/317**，0 失败（新增的探针用例默认跳过，计入成功项）。
+- 仓库干净：`Content/Rpg/Examples/VillageRpg.json` 已从"快进版"恢复原样（波次 40/60、英雄 40 伤害、酋长 2600 血）。
+
+**边界**
+
+- 探针测试是**临时诊断工具**，修好后应删除（已在注释里注明）。
+- 本轮没有改任何玩法/网络代码，只加了诊断与证据。
