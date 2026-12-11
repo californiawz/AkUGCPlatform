@@ -194,6 +194,22 @@ enum class EAkUGCRpgFaction : uint8
     Neutral
 };
 
+/**
+ * Silhouette a unit is drawn with.
+ *
+ * Presentation only: the simulation never reads it, so a map can make a scout and a chieftain tell apart at a glance
+ * without touching a single rule. `Auto` keeps the built-in creature mesh for hostiles and the plain body otherwise.
+ */
+UENUM(BlueprintType)
+enum class EAkUGCRpgUnitShape : uint8
+{
+    Auto,
+    Cylinder,
+    Cube,
+    Sphere,
+    Cone
+};
+
 /** Lobby colour of a player slot; matches war3's twelve colours. Presentation only, never gameplay. */
 UENUM(BlueprintType)
 enum class EAkUGCRpgPlayerColor : uint8
@@ -531,6 +547,12 @@ struct AKUGCCORE_API FAkUGCRpgUnitDefinition
     /** How wide the unit stands. Formations read it so a big body claims room instead of overlapping its neighbours. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
     double BodyRadius = AkUGCRpgLimits::DefaultBodyRadius;
+    /** Silhouette used when the unit is drawn; see EAkUGCRpgUnitShape. Presentation only. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    EAkUGCRpgUnitShape Shape = EAkUGCRpgUnitShape::Auto;
+    /** Drawn size multiplier on top of the body radius: a chieftain reads as a boss before it is clicked. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    double VisualScale = 1.0;
     /** Levels this unit can reach; 1 means "no progression". */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
     int32 MaxLevel = 1;

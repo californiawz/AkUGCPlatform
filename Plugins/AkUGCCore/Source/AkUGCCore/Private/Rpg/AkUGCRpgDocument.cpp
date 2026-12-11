@@ -61,6 +61,8 @@ namespace AkUGCRpgDocumentPrivate
     }
 
     const TCHAR* const Factions[] = { TEXT("Friendly"), TEXT("Hostile"), TEXT("Neutral") };
+    /** Silhouettes a unit can be drawn with; `Auto` keeps the built-in look. */
+    const TCHAR* const UnitShapes[] = { TEXT("Auto"), TEXT("Cylinder"), TEXT("Cube"), TEXT("Sphere"), TEXT("Cone") };
     const TCHAR* const Events[] = { TEXT("GameStart"), TEXT("Interact"), TEXT("UnitKilled"), TEXT("RegionEnter"), TEXT("Timer"), TEXT("Function"), TEXT("AbilityCast"), TEXT("ItemPickedUp"),
         TEXT("QuestAccepted"), TEXT("QuestCompleted"), TEXT("DoodadDestroyed"), TEXT("DialogButtonClicked") };
     const TCHAR* const ItemKinds[] = { TEXT("Stash"), TEXT("Equipment"), TEXT("Consumable") };
@@ -579,7 +581,8 @@ namespace AkUGCRpgDocumentPrivate
                 return Fields(U, { TEXT("id"), TEXT("displayName"), TEXT("maxHealth"), TEXT("attackDamage"), TEXT("attackRange"), TEXT("faction") }, E,
                         { TEXT("moveSpeed"), TEXT("attackCooldown"), TEXT("acquireRange"), TEXT("maxMana"), TEXT("manaRegen"), TEXT("abilities"),
                           TEXT("inventorySlots"), TEXT("drops"), TEXT("threatWeight"), TEXT("experienceBounty"),
-                          TEXT("levelExperience"), TEXT("levelHealthGrowth"), TEXT("levelDamageGrowth"), TEXT("maxLevel"), TEXT("autoAcquire"), TEXT("bodyRadius") })
+                          TEXT("levelExperience"), TEXT("levelHealthGrowth"), TEXT("levelDamageGrowth"), TEXT("maxLevel"), TEXT("autoAcquire"), TEXT("bodyRadius"),
+                          TEXT("shape"), TEXT("visualScale") })
                     && Name(U, TEXT("id"), V.Id, E)
                     && String(U, TEXT("displayName"), V.DisplayName, AkUGCRpgLimits::MaxDisplayNameLength, E)
                     && Number(U, TEXT("maxHealth"), V.MaxHealth, E)
@@ -599,6 +602,8 @@ namespace AkUGCRpgDocumentPrivate
                     && OptionalNumber(U, TEXT("levelDamageGrowth"), 0.0, V.LevelDamageGrowth, E)
                     && (!Has(U, TEXT("maxLevel")) || Integer(U, TEXT("maxLevel"), V.MaxLevel, E))
                     && (!Has(U, TEXT("autoAcquire")) || Bool(U, TEXT("autoAcquire"), V.bAutoAcquireIdle, E))
+                    && (!Has(U, TEXT("shape")) || Enum(U, TEXT("shape"), V.Shape, UnitShapes, E))
+                    && OptionalNumber(U, TEXT("visualScale"), 1.0, V.VisualScale, E)
                     && OptionalNames(U, TEXT("abilities"), V.Abilities, AkUGCRpgLimits::MaxAbilitiesPerUnit, E)
                     && (!Has(U, TEXT("inventorySlots")) || (Integer(U, TEXT("inventorySlots"), V.InventorySlots, E)
                         && (V.InventorySlots != 0 || Fail(E, TEXT("inventorySlots must be omitted when it equals its default.")))))
@@ -964,6 +969,8 @@ namespace AkUGCRpgDocumentPrivate
             if (V.LevelDamageGrowth != 0.0) { I->SetNumberField(TEXT("levelDamageGrowth"), V.LevelDamageGrowth); }
             if (V.MaxLevel != 1) { I->SetNumberField(TEXT("maxLevel"), V.MaxLevel); }
             if (V.bAutoAcquireIdle) { I->SetBoolField(TEXT("autoAcquire"), true); }
+            if (V.Shape != EAkUGCRpgUnitShape::Auto) { I->SetStringField(TEXT("shape"), UnitShapes[static_cast<uint8>(V.Shape)]); }
+            if (V.VisualScale != 1.0) { I->SetNumberField(TEXT("visualScale"), V.VisualScale); }
             if (!V.Abilities.IsEmpty())
             {
                 TArray<FValue> Names;
@@ -1289,6 +1296,8 @@ bool FAkUGCRpgDocumentCodec::Validate(const FAkUGCRpgDocument& D, FString* Error
             || !FMath::IsFinite(U.AcquireRange) || U.AcquireRange < 0.0 || U.AcquireRange > AkUGCRpgLimits::MaxAcquireRange
             || !FMath::IsFinite(U.ThreatWeight) || U.ThreatWeight < 0.0 || U.ThreatWeight > 100.0
             || !FMath::IsFinite(U.BodyRadius) || U.BodyRadius < 5.0 || U.BodyRadius > AkUGCRpgLimits::MaxBodyRadius
+            || !FMath::IsFinite(U.VisualScale) || U.VisualScale < 0.2 || U.VisualScale > 4.0
+            || static_cast<uint8>(U.Shape) > static_cast<uint8>(EAkUGCRpgUnitShape::Cone)
             || !FMath::IsFinite(U.ExperienceBounty) || U.ExperienceBounty < 0.0 || U.ExperienceBounty > AkUGCRpgLimits::MaxDamage
             || !FMath::IsFinite(U.LevelExperience) || U.LevelExperience < 0.0 || U.LevelExperience > AkUGCRpgLimits::MaxDamage
             || !FMath::IsFinite(U.LevelHealthGrowth) || U.LevelHealthGrowth < 0.0 || U.LevelHealthGrowth > AkUGCRpgLimits::MaxDamage

@@ -1845,4 +1845,51 @@ bool FAkUGCRpgMiddleDragTest::RunTest(const FString& Parameters)
     TestFalse(TEXT("...and does not switch it on either"), bPanMode);
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgUnitShapeTest,"AkUGC.Core.Rpg.UnitShape",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgUnitShapeTest::RunTest(const FString& Parameters)
+{
+    // The silhouette is presentation data, but it travels in the document: it has to round-trip and be validated like
+    // every other field, otherwise a map's look would be whatever the last save happened to leave behind.
+    FAkUGCRpgDocument Document = FAkUGCRpgDocumentCodec::CreateExample();
+    Document.Units[0].Shape = EAkUGCRpgUnitShape::Cone;
+    Document.Units[0].VisualScale = 1.9;
+    Document.Units[1].Shape = EAkUGCRpgUnitShape::Cube;
+    Document.Units[1].VisualScale = 0.8;
+
+    FString Json, Error;
+    if (!TestTrue(TEXT("The shaped document serialises"), FAkUGCRpgDocumentCodec::ToJson(Document, Json, &Error)))
+    {
+        AddError(Error);
+        return false;
+    }
+    TestTrue(TEXT("...and names the shape it uses"), Json.Contains(TEXT("Cone")));
+    FAkUGCRpgDocument Restored;
+    if (!TestTrue(TEXT("...and parses back"), FAkUGCRpgDocumentCodec::FromJson(Json, Restored, &Error)))
+    {
+        AddError(Error);
+        return false;
+    }
+    TestEqual(TEXT("The cone survives"), Restored.Units[0].Shape, EAkUGCRpgUnitShape::Cone);
+    TestEqual(TEXT("...with its drawn size"), Restored.Units[0].VisualScale, 1.9);
+    TestEqual(TEXT("The cube survives"), Restored.Units[1].Shape, EAkUGCRpgUnitShape::Cube);
+    TestEqual(TEXT("...and so does its scale"), Restored.Units[1].VisualScale, 0.8);
+
+    // Defaults stay out of the file: an untouched unit must not grow two new keys just because the feature exists.
+    FAkUGCRpgDocument Plain = FAkUGCRpgDocumentCodec::CreateExample();
+    TestTrue(TEXT("A plain document still serialises"), FAkUGCRpgDocumentCodec::ToJson(Plain, Json, &Error));
+    TestFalse(TEXT("...without a shape key"), Json.Contains(TEXT("shape")));
+    TestFalse(TEXT("...and without a visual scale key"), Json.Contains(TEXT("visualScale")));
+
+    // Validation is a rule, not a hope: a wild size or an unknown shape is refused where it enters.
+    FAkUGCRpgDocument TooBig = FAkUGCRpgDocumentCodec::CreateExample();
+    TooBig.Units[0].VisualScale = 9.0;
+    TestFalse(TEXT("An absurd drawn size is refused"), FAkUGCRpgDocumentCodec::Validate(TooBig, &Error));
+    FAkUGCRpgDocument TooSmall = FAkUGCRpgDocumentCodec::CreateExample();
+    TooSmall.Units[0].VisualScale = 0.05;
+    TestFalse(TEXT("...and so is a vanishing one"), FAkUGCRpgDocumentCodec::Validate(TooSmall, &Error));
+    TestTrue(TEXT("The shape enum covers what the renderer can draw"),
+        static_cast<uint8>(EAkUGCRpgUnitShape::Cone) == static_cast<uint8>(EAkUGCRpgUnitShape::Auto) + 4);
+    return true;
+}
 #endif

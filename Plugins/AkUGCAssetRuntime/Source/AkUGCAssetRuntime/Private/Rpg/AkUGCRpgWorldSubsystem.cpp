@@ -644,17 +644,31 @@ AActor* UAkUGCRpgWorldSubsystem::SpawnVisual(const FAkUGCRpgUnitState& Unit)
 {
     const auto* Def = Runtime.GetDocument().Units.FindByPredicate([&](const auto& U) { return U.Id == Unit.UnitId; });
     if (!Def || !GetWorld()) { return nullptr; }
-    UStaticMesh* Cylinder = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
+    // Silhouette first: a scout, a brute and a chieftain have to be tellable apart before anything is clicked. The
+    // document owns the choice (`shape` / `visualScale`), so a map can restyle its units without a code change.
+    const TCHAR* ShapePath = TEXT("/Engine/BasicShapes/Cylinder.Cylinder");
+    switch (Def->Shape)
+    {
+    case EAkUGCRpgUnitShape::Cube: ShapePath = TEXT("/Engine/BasicShapes/Cube.Cube"); break;
+    case EAkUGCRpgUnitShape::Sphere: ShapePath = TEXT("/Engine/BasicShapes/Sphere.Sphere"); break;
+    case EAkUGCRpgUnitShape::Cone: ShapePath = TEXT("/Engine/BasicShapes/Cone.Cone"); break;
+    case EAkUGCRpgUnitShape::Cylinder:
+    case EAkUGCRpgUnitShape::Auto:
+    default: break;
+    }
+    UStaticMesh* Cylinder = LoadObject<UStaticMesh>(nullptr, ShapePath);
+    const float VisualScale = static_cast<float>(FMath::Clamp(Def->VisualScale, 0.2, 4.0));
     {
         auto* Actor = GetWorld()->SpawnActor<AStaticMeshActor>(Unit.Location + FVector(0,0,90), FRotator::ZeroRotator);
         if (!Actor) { return nullptr; }
         auto* C = Actor->GetStaticMeshComponent(); C->SetMobility(EComponentMobility::Movable); C->SetStaticMesh(Cylinder);
-        C->SetWorldScale3D(FVector(0.75,0.75,1.8)); C->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+        C->SetWorldScale3D(FVector(0.75, 0.75, 1.8) * VisualScale);
+        C->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
         C->SetCollisionResponseToAllChannels(ECR_Ignore); C->SetCollisionResponseToChannel(ECC_Visibility,ECR_Block);
         const TCHAR* MatPath = Def->Faction == EAkUGCRpgFaction::Friendly ? TEXT("/Game/Art/Materials/M_UnitBody.M_UnitBody")
             : TEXT("/Game/Art/Materials/M_StoneWall.M_StoneWall");
         if (auto* M = LoadObject<UMaterialInterface>(nullptr, MatPath)) { C->SetMaterial(0,M); }
-        if (Def->Faction == EAkUGCRpgFaction::Hostile)
+        if (Def->Faction == EAkUGCRpgFaction::Hostile && Def->Shape == EAkUGCRpgUnitShape::Auto)
         {
             auto* Mesh = LoadObject<USkeletalMesh>(nullptr,TEXT("/Game/WoWAuthorized/Creatures/Gnoll/SK_WoW_Gnoll.SK_WoW_Gnoll"));
             if (Mesh)
