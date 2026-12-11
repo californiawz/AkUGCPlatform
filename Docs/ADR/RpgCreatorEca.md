@@ -2207,3 +2207,52 @@ Fatal error: [EditorServer.cpp:1951] World Memory Leaks: 2 leaks objects and pac
 
 - 颜色仍由共享材质决定（`M_UnitBody` / `M_StoneWall`），所以"配色"这一档目前是**间接**的：不同形状用了不同材质，观感有差别，但不是每单位独立颜色。真正按单位上色需要给材质加参数或做 MID，留到下一轮。
 - `VisualScale` 只改绘制，不改碰撞与寻路；大体型单位在视觉上会比它的碰撞体略大/略小，这一点需要试玩确认是否能接受。
+
+## 第九十六轮：`World Memory Leaks` 的真因（不是游戏代码）与四档轮廓实测
+
+**真因（引用链为证）**
+
+开启 `LogEditorServer Verbose` 后在切图崩溃前打出的引用链：
+
+```
+Old World /Game/Maps/Phase0.Phase0 not cleaned up by GC!
+  (root) GCObjectReferencer /Engine/Transient.GCObjectReferencer_0
+   -> SparkPuerts_UserObjectRetainer::AddReferencedObjects( World /Game/Maps/Phase0.Phase0)
+      ^ This reference is preventing the old World from being GC'd
+Old Package /Game/Maps/Phase0 not cleaned up by GC!  (同一条链)
+```
+
+结论：**是 SparkPuerts 的"脚本持有对象保留器"钉住了旧世界**，GC 收不掉 → 编辑器报 `World Memory Leaks: 2`（正好是 `World Phase0` 与 `Package /Game/Maps/Phase0`）→ 崩。
+触发条件是**我用 Puerts 脚本访问过 `EditorLevelLibrary.getEditorWorld()`**（为了确认关卡名），此后一切切图都会撞上。用户手动操作（不跑脚本）不会触发——这与"你验证时不崩"一致。
+
+顺带纠正前两轮的判断：第九十三轮那批"盲修"（相机 EndPlay、面板解引用、HUD 清缓存、装饰物 Destroy）**并不是**这次崩溃的原因；其中"装饰物可视体从不 Destroy"是实打实的独立 bug，保留有效。
+
+**修正后的拍摄流程（全程不跑脚本）**
+
+- 只用 `uw.ue.console` 与 `uw.agent.ue-pie-control` / `uw.agent.capture-viewport`，不经过 Puerts 脚本 → 不再钉住世界；
+- 关卡由用户手动打开在 `RPG_CreatorDemo`（`pie_world_name` 返回值即可确认，无需脚本探测）。
+
+**实测结果**
+
+- **连续三轮 PIE 起停，编辑器全程存活**（此前每次都崩），确认崩溃与游戏代码无关；
+- 拿到四张轮廓对比图（快进版照片变体，拍完立即恢复出厂地图）：
+  - `viewport_20261211-185536-500_….png`、`…-185549-311_….png`（第一批：英雄已阵亡，兽潮堆叠）
+  - `viewport_20261211-185712-058_….png`、`…-185727-724_….png`、`…-185743-057_….png`（第二批：hero 不死 + 自动索敌，`Cube` 重甲兵清晰可见）
+  - `viewport_20261211-185833-722_….png`、`…-185848-722_….png`（第三批：酋长改为在村内出生）
+- **画面确认到的差别**：
+  - 英雄 = **高一点的灰白圆柱**（`Cylinder ×1.15`），名字标签在头顶；
+  - 重甲兵 = **灰色方块**（`Cube ×1.25`），与旁边金色豺狼人（`Auto ×0.9`）轮廓完全不同；
+  - 斥候 = 原金色豺狼人骨骼模型，明显更小更细；
+  - **酋长（`Cone ×1.9`）没拍到**：它由"清完兽潮"触发，照片变体里要么没清完、要么生成点仍在视野外。
+
+**验证（真实数字）**
+
+- 编译：`Result: Succeeded`（第九十五轮的 shape 改动）。
+- 全量回归：`Automation RunTests AkUGC` **317/317**，0 失败。
+- 房间验收：健康链路 **32/32**、`--spectate` **49/49**。
+- PIE 三起三停，编辑器零崩溃；地图 JSON 已恢复出厂版，`git status` 干净。
+
+**未完成 / 下一轮**
+
+- 酋长那张图：需要一个"清完兽潮且镜头能看到东面山脊"的场景，或把生成点临时挪进村子再拍一次（本轮试了挪进村子，但清怪节奏没跟上）。
+- 颜色仍由共享材质决定（不同形状恰好用了不同材质），真正的**每单位独立配色**需要 MID/材质参数，是"三档区分"里还欠的一档。
