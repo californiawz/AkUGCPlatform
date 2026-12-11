@@ -593,7 +593,7 @@ namespace AkUGCRpgDocumentPrivate
                         { TEXT("moveSpeed"), TEXT("attackCooldown"), TEXT("acquireRange"), TEXT("maxMana"), TEXT("manaRegen"), TEXT("abilities"),
                           TEXT("inventorySlots"), TEXT("drops"), TEXT("threatWeight"), TEXT("experienceBounty"),
                           TEXT("levelExperience"), TEXT("levelHealthGrowth"), TEXT("levelDamageGrowth"), TEXT("maxLevel"), TEXT("autoAcquire"), TEXT("bodyRadius"),
-                          TEXT("shape"), TEXT("visualScale"), TEXT("color") })
+                          TEXT("shape"), TEXT("visualScale"), TEXT("color"), TEXT("model") })
                     && Name(U, TEXT("id"), V.Id, E)
                     && String(U, TEXT("displayName"), V.DisplayName, AkUGCRpgLimits::MaxDisplayNameLength, E)
                     && Number(U, TEXT("maxHealth"), V.MaxHealth, E)
@@ -615,6 +615,7 @@ namespace AkUGCRpgDocumentPrivate
                     && (!Has(U, TEXT("autoAcquire")) || Bool(U, TEXT("autoAcquire"), V.bAutoAcquireIdle, E))
                     && (!Has(U, TEXT("shape")) || Enum(U, TEXT("shape"), V.Shape, UnitShapes, E))
                     && OptionalNumber(U, TEXT("visualScale"), 1.0, V.VisualScale, E)
+                    && (!Has(U, TEXT("model")) || String(U, TEXT("model"), V.VisualModel, 160, E))
                     && (!Has(U, TEXT("color")) || String(U, TEXT("color"), V.VisualColor, 7, E))
                     && OptionalNames(U, TEXT("abilities"), V.Abilities, AkUGCRpgLimits::MaxAbilitiesPerUnit, E)
                     && (!Has(U, TEXT("inventorySlots")) || (Integer(U, TEXT("inventorySlots"), V.InventorySlots, E)
@@ -983,6 +984,7 @@ namespace AkUGCRpgDocumentPrivate
             if (V.bAutoAcquireIdle) { I->SetBoolField(TEXT("autoAcquire"), true); }
             if (V.Shape != EAkUGCRpgUnitShape::Auto) { I->SetStringField(TEXT("shape"), UnitShapes[static_cast<uint8>(V.Shape)]); }
             if (V.VisualScale != 1.0) { I->SetNumberField(TEXT("visualScale"), V.VisualScale); }
+            if (!V.VisualModel.IsEmpty()) { I->SetStringField(TEXT("model"), V.VisualModel); }
             if (!V.VisualColor.IsEmpty()) { I->SetStringField(TEXT("color"), V.VisualColor); }
             if (!V.Abilities.IsEmpty())
             {
@@ -1311,6 +1313,7 @@ bool FAkUGCRpgDocumentCodec::Validate(const FAkUGCRpgDocument& D, FString* Error
             || !FMath::IsFinite(U.BodyRadius) || U.BodyRadius < 5.0 || U.BodyRadius > AkUGCRpgLimits::MaxBodyRadius
             || !FMath::IsFinite(U.VisualScale) || U.VisualScale < 0.2 || U.VisualScale > 4.0
             || static_cast<uint8>(U.Shape) > static_cast<uint8>(EAkUGCRpgUnitShape::Cone)
+            || (!U.VisualModel.IsEmpty() && (!U.VisualModel.StartsWith(TEXT("/Game/")) || U.VisualModel.Contains(TEXT(".."))))
             || (!U.VisualColor.IsEmpty() && !IsHexColor(U.VisualColor))
             || !FMath::IsFinite(U.ExperienceBounty) || U.ExperienceBounty < 0.0 || U.ExperienceBounty > AkUGCRpgLimits::MaxDamage
             || !FMath::IsFinite(U.LevelExperience) || U.LevelExperience < 0.0 || U.LevelExperience > AkUGCRpgLimits::MaxDamage

@@ -561,6 +561,14 @@ struct AKUGCCORE_API FAkUGCRpgUnitDefinition
     /** Drawn size multiplier on top of the body radius: a chieftain reads as a boss before it is clicked. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
     double VisualScale = 1.0;
+    /**
+     * Static mesh asset used to draw this unit, e.g. `/Game/War3/Models/SM_War3Grunt.SM_War3Grunt`.
+     *
+     * Presentation only, like `shape`: a document can hand a unit a real model without the runtime knowing anything
+     * about that model. Empty falls back to the built-in primitive silhouette, so old documents keep working.
+     */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FString VisualModel;
     /** Levels this unit can reach; 1 means "no progression". */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
     int32 MaxLevel = 1;

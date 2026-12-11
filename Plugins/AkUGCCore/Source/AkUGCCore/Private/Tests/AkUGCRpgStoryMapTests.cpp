@@ -1932,6 +1932,45 @@ bool FAkUGCRpgUnitShapeTest::RunTest(const FString& Parameters)
     TestFalse(TEXT("A short colour is refused too"), FAkUGCRpgDocumentCodec::Validate(BadColour, &Error));
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgUnitModelTest,"AkUGC.Core.Rpg.UnitModel",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgUnitModelTest::RunTest(const FString& Parameters)
+{
+    // A document may hand a unit a real model. Presentation only, but it travels in the file, so it round-trips and it is
+    // validated: a path that is not a `/Game/` asset - or one that climbs out of the content folder - is refused.
+    FAkUGCRpgDocument Document = FAkUGCRpgDocumentCodec::CreateExample();
+    const FString ModelPath = TEXT("/Game/War3/Models/SM_War3Grunt.SM_War3Grunt");
+    Document.Units[0].VisualModel = ModelPath;
+
+    FString Json, Error;
+    if (!TestTrue(TEXT("A modelled document serialises"), FAkUGCRpgDocumentCodec::ToJson(Document, Json, &Error)))
+    {
+        AddError(Error);
+        return false;
+    }
+    TestTrue(TEXT("...and names the model it uses"), Json.Contains(ModelPath));
+    FAkUGCRpgDocument Restored;
+    if (!TestTrue(TEXT("...and parses back"), FAkUGCRpgDocumentCodec::FromJson(Json, Restored, &Error)))
+    {
+        AddError(Error);
+        return false;
+    }
+    TestEqual(TEXT("The model survives the round trip"), Restored.Units[0].VisualModel, ModelPath);
+
+    // Units without a model must not grow the key: the primitive silhouette stays the default.
+    FAkUGCRpgDocument Plain = FAkUGCRpgDocumentCodec::CreateExample();
+    TestTrue(TEXT("A plain document still serialises"), FAkUGCRpgDocumentCodec::ToJson(Plain, Json, &Error));
+    TestFalse(TEXT("...without a model key"), Json.Contains(TEXT("\"model\"")));
+
+    FAkUGCRpgDocument Outside = FAkUGCRpgDocumentCodec::CreateExample();
+    Outside.Units[0].VisualModel = TEXT("/Engine/BasicShapes/Cube.Cube");
+    TestFalse(TEXT("A model outside /Game/ is refused"), FAkUGCRpgDocumentCodec::Validate(Outside, &Error));
+    FAkUGCRpgDocument Escaping = FAkUGCRpgDocumentCodec::CreateExample();
+    Escaping.Units[0].VisualModel = TEXT("/Game/../Engine/BasicShapes/Cube.Cube");
+    TestFalse(TEXT("...and so is one that climbs out of the folder"), FAkUGCRpgDocumentCodec::Validate(Escaping, &Error));
+    TestTrue(TEXT("A normal content path is accepted"), FAkUGCRpgDocumentCodec::Validate(Document, &Error));
+    return true;
+}
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgDevCameraTest,"AkUGC.Core.Rpg.DevCamera",
     EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
 bool FAkUGCRpgDevCameraTest::RunTest(const FString& Parameters)

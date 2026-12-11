@@ -648,6 +648,32 @@ AActor* UAkUGCRpgWorldSubsystem::SpawnVisual(const FAkUGCRpgUnitState& Unit)
 {
     const auto* Def = Runtime.GetDocument().Units.FindByPredicate([&](const auto& U) { return U.Id == Unit.UnitId; });
     if (!Def || !GetWorld()) { return nullptr; }
+    const float VisualScale = static_cast<float>(FMath::Clamp(Def->VisualScale, 0.2, 4.0));
+    // A document can hand the unit a real model (`model`); when it does, the model's own material and proportions win and
+    // the primitive silhouette below is only the fallback. The vertical offset keeps the feet on the ground instead of
+    // the pivot: imported meshes carry their own origin, unlike the engine primitives whose pivot is the centre.
+    if (!Def->VisualModel.IsEmpty())
+    {
+        if (UStaticMesh* Model = LoadObject<UStaticMesh>(nullptr, *Def->VisualModel))
+        {
+            auto* Actor = GetWorld()->SpawnActor<AStaticMeshActor>(Unit.Location + FVector(0, 0, 90), FRotator::ZeroRotator);
+            if (!Actor) { return nullptr; }
+            auto* C = Actor->GetStaticMeshComponent();
+            C->SetMobility(EComponentMobility::Movable);
+            C->SetStaticMesh(Model);
+            const FBoxSphereBounds Bounds = Model->GetBounds();
+            const FVector Scaled = Bounds.BoxExtent * 2.0 * VisualScale;
+            C->SetWorldScale3D(FVector(VisualScale));
+            C->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+            C->SetCollisionResponseToAllChannels(ECR_Ignore);
+            C->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
+            // The caller places the actor at ground + 90 (the primitive pivot); undo that and sit the model's own
+            // bounding-box bottom on the ground instead.
+            VisualMeshOffsets.Add(Unit.Id, -90.0 - (Bounds.Origin.Z - Bounds.BoxExtent.Z) * VisualScale);
+            VisualMeshHeights.Add(Unit.Id, Scaled.Z);
+            return Actor;
+        }
+    }
     // Silhouette first: a scout, a brute and a chieftain have to be tellable apart before anything is clicked. The
     // document owns the choice (`shape` / `visualScale`), so a map can restyle its units without a code change.
     const TCHAR* ShapePath = TEXT("/Engine/BasicShapes/Cylinder.Cylinder");
@@ -661,7 +687,6 @@ AActor* UAkUGCRpgWorldSubsystem::SpawnVisual(const FAkUGCRpgUnitState& Unit)
     default: break;
     }
     UStaticMesh* Cylinder = LoadObject<UStaticMesh>(nullptr, ShapePath);
-    const float VisualScale = static_cast<float>(FMath::Clamp(Def->VisualScale, 0.2, 4.0));
     {
         auto* Actor = GetWorld()->SpawnActor<AStaticMeshActor>(Unit.Location + FVector(0,0,90), FRotator::ZeroRotator);
         if (!Actor) { return nullptr; }
@@ -769,7 +794,7 @@ void UAkUGCRpgWorldSubsystem::UpdateVisuals()
         const FVector Movement = Drawn - Prev;
         // Heightmap documents already carry the ground height in Location.Z; plateaus only raise the visual.
         const double StandingZ = FMath::Max(Drawn.Z, GroundHeightAt(Drawn));
-        Actor->SetActorLocation(FVector(Drawn.X, Drawn.Y, StandingZ + 90.0));
+        Actor->SetActorLocation(FVector(Drawn.X, Drawn.Y, StandingZ + 90.0 + VisualMeshOffsets.FindRef(Unit.Id)));
         if (Movement.SizeSquared2D() > 0.01) { Actor->SetActorRotation(FRotator(0,Movement.Rotation().Yaw,0)); }
         PreviousLocations.Add(Unit.Id,Drawn);
     }

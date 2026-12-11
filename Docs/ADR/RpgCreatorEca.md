@@ -2634,3 +2634,40 @@ MatPath = Friendly ? M_UnitBody : M_StoneWall;
 1. 少数特效贴图解不出：`Textures/Tornado1.blp`、`Tornado2b.blp`（`no frame header or scan header`）、`Dust3.blp`（调色板长度越界）——都是法术特效，不影响单位/建筑。
 2. `AshenTree0/1` 的 `TEXS` 是空的（用 replaceable 占位），树目前没有绑定贴图；后续在场景绑定时用 `T_War3AshenCanopy` 显式指定。
 3. 贴图接进材质还没做：OBJ 导入器不吃 MTL，需要给单位/建筑建一套 `M_War3_*` 材质（BaseColor=T_War3*，Masked+两面临好用于树/栅栏），这是下一轮的活。
+
+## 第一百零七轮：war3 材质 + 用真实模型画单位（P1）
+
+**一、8 个 `M_War3_*` 材质（BPS 1.4 编译，全部 `bps-owned-clean` + 已保存）**
+
+| 材质 | 用途 | 关键设置 |
+| --- | --- | --- |
+| `M_War3Grunt` / `M_War3Hellscream` / `M_War3Shaman` / `M_War3Footman` | 单位与英雄 | Opaque / DefaultLit，`baseColor = TextureSample(T_War3*)` |
+| `M_War3AshenRocks` / `M_War3Goldmine` / `M_War3Doodads0` | 石头、金矿、栅栏 | 同上 |
+| `M_War3Canopy` | 树冠 / 植被 | **Masked + TwoSided**，`opacityMask = Tex.a`，Clip 0.33 |
+
+- BPS 源在 `Saved/AIAgent/bps107/*.bps`；编译方式 `uw.blueprint.bps-compiler`（`check → compile`，`allow_overwrite=true`），8/8 `engineCompileSucceeded=true`、`saved=true`、readback `bps-owned-clean`。
+- **踩坑**：`source_file_path` 用相对路径会按引擎 `Binaries/Win64` 解析 → 报 `source_read_failed`；必须给绝对路径。
+
+**二、材质挂到模型资产**
+
+`uw.script.run` 脚本给 11 个 StaticMesh 的 **每一个 material slot** 都指向对应材质（`StaticMaterials` 整表重写 + `SaveLoadedAsset`）：11/11 成功、全部 saved。
+（`mesh.PostEditChange()` 在 Puerts 里不存在，直接赋值属性即可。）
+
+**三、文档可以给单位指定模型**
+
+- Core：`FAkUGCRpgUnitDefinition::VisualModel`（`/Game/...` 路径，空 = 用内置形状）。JSON 键名 `model`，加入字段白名单，序列化时非空才写；校验拒绝**不以 `/Game/` 开头**或含 `..` 的路径（防止文档把运行时代到别处加载）。
+- Runtime：`SpawnVisual` 优先 `LoadObject<UStaticMesh>(Def->VisualModel)`；用模型自带的包围盒把**脚底**落在地面（`VisualMeshOffsets`），并记录 `VisualMeshHeights`；没有模型才回到旧的 primitive + tint 路径。
+- 地图：`hero_unit → SM_War3Hellscream`、`gnoll(斥候) → SM_War3Shaman`、`gnoll_brute(重甲兵) → SM_War3Grunt`、`chieftain(酋长) → SM_War3Grunt @1.9`；同时删掉这几个单位原来的 `shape`/`color`（模型自带轮廓与贴图）。`gen_map68.py` 已同步，JSON 由脚本重新生成，避免手改与生成器分叉。
+
+**四、验证（真实数字）**
+
+- 编译：`Result: Succeeded`。
+- 全量回归：`Automation RunTests AkUGC` **319/319**（新增 `AkUGC.Core.Rpg.UnitModel`：round-trip + 默认不写 key + 拒绝 `/Engine/` 与 `../` 路径）。
+- 第一轮回归曾出现 **3 个失败**（`StoryMap` / `MapPacing` / `UnitModel`，报 `missing or unknown fields`）——原因是新键没进 `Fields(...)` 白名单；补上后全绿。这也是为什么"加字段必须同时改白名单"要写进 ADR。
+- PIE：`LogStaticMesh: Waiting on static mesh /Game/War3/Models/SM_War3Hellscream being ready before playing` —— 模型确实被世界加载并等待就绪；截图 `Saved/AIAgent/screenshots/viewport_20261211-215405-834_*.png` 能看到村子与 NPC，但 2400 视距下英雄很小，**轮廓对比要靠下一轮拉近机位**。
+
+**五、仍缺**
+
+1. 树 / 栅栏 / 石头这些 **doodad 还在用旧的 primitive**（本轮只改了单位与英雄）——下一轮把它们换成 `SM_War3AshenTree*` / `Fence*` / `AshenRock*`。
+2. 单位是**静态模型**：Grunt/Hellscream 没有骨骼动画，站着不动。要动起来得做 MDX 骨骼 → FBX → UE Skeleton（P2）。
+3. `M_War3Canopy` 的 `Tex.a` 是否真是树冠 alpha，需要在树真正上场景后目视确认（当前 PNG 的 alpha 来自 BLP 第 4 分量）。

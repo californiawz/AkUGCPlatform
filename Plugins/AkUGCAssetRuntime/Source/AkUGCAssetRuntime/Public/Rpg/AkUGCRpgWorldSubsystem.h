@@ -158,6 +158,12 @@ private:
     TArray<TWeakObjectPtr<AActor>> TerrainSections;
     TMap<FName,double> AttackReadyTime;
     TMap<FName,FVector> PreviousLocations;
+    /**
+     * Per-unit vertical correction for units drawn with a document `model`. An imported mesh keeps its own origin, so the
+     * ground offset that suits the engine primitives would sink or float it; these keep its feet on the ground.
+     */
+    TMap<FName,double> VisualMeshOffsets;
+    TMap<FName,double> VisualMeshHeights;
     FVector PlayerMoveTarget = FVector::ZeroVector;
     bool bMoving = false;
     bool bLoaded = false;
