@@ -856,8 +856,10 @@ void AAkUGCRpgPlayerController::EndSelect()
                 double Lateral = AkUGCRpgPickLimits::BasePickRadius;
                 double Depth = AkUGCRpgPickLimits::BasePickRadius;
                 FAkUGCRpgClickSelect::ResolveEllipseRadii(GetOverviewDistance(), GetOverviewPitch(), Lateral, Depth);
-                UnderCursor = FAkUGCRpgClickSelect::ResolveEllipse(Candidates, FVector2D(MouseX, MouseY), Lateral,
-                    Depth);
+                // 相机如果有 roll（目前只有观战链路会改），拾取椭圆跟着转，否则会"上方能点中、下方点不中"。
+                const double Roll = PlayerCameraManager ? PlayerCameraManager->GetCameraRotation().Roll : 0.0;
+                UnderCursor = FAkUGCRpgClickSelect::ResolveEllipseRotated(Candidates, FVector2D(MouseX, MouseY),
+                    Lateral, Depth, Roll);
             }
         }
         const FName Clicked = UnderCursor.IsNone() ? Hero : UnderCursor;

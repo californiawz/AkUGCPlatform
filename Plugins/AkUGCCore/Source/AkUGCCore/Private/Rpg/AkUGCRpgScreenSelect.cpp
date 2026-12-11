@@ -132,3 +132,55 @@ FName FAkUGCRpgClickSelect::ResolveEllipse(const TArray<FAkUGCRpgSelectCandidate
     }
     return Best;
 }
+
+FName FAkUGCRpgClickSelect::ResolveEllipseRotated(const TArray<FAkUGCRpgSelectCandidate>& Candidates,
+    const FVector2D& Click, double LateralRadius, double DepthRadius, double RollDegrees, double MaxScale)
+{
+    const double Lateral = FMath::Max(1.0, LateralRadius);
+    const double Depth = FMath::Max(1.0, DepthRadius);
+    // Rotating the *measurement* by the camera's roll is the same as rotating the pick area the other way: the
+    // candidate's offset is expressed in screen axes aligned with the rolled camera.
+    const double Radians = FMath::DegreesToRadians(FMath::Fmod(RollDegrees, 360.0));
+    const double Cos = FMath::Cos(Radians);
+    const double Sin = FMath::Sin(Radians);
+    const auto NormalizedDistance = [&](const FAkUGCRpgSelectCandidate& Candidate)
+    {
+        const double Dx = Candidate.Screen.X - Click.X;
+        const double Dy = Candidate.Screen.Y - Click.Y;
+        const double AlongLateral = Dx * Cos + Dy * Sin;
+        const double AlongDepth = -Dx * Sin + Dy * Cos;
+        const double Nx = AlongLateral / Lateral;
+        const double Ny = AlongDepth / Depth;
+        return FMath::Sqrt(Nx * Nx + Ny * Ny);
+    };
+    FName Best;
+    double BestDistance = TNumericLimits<double>::Max();
+    for (const FAkUGCRpgSelectCandidate& Candidate : Candidates)
+    {
+        if (Candidate.bOccluded) { continue; }
+        const double Distance = NormalizedDistance(Candidate);
+        if (Distance > 1.0) { continue; }
+        if (Distance < BestDistance)
+        {
+            Best = Candidate.Id;
+            BestDistance = Distance;
+        }
+    }
+    if (!Best.IsNone())
+    {
+        return Best;
+    }
+    const double Reach = FMath::Max(1.0, MaxScale);
+    for (const FAkUGCRpgSelectCandidate& Candidate : Candidates)
+    {
+        if (Candidate.bOccluded) { continue; }
+        const double Distance = NormalizedDistance(Candidate);
+        if (Distance > Reach) { continue; }
+        if (Distance < BestDistance)
+        {
+            Best = Candidate.Id;
+            BestDistance = Distance;
+        }
+    }
+    return Best;
+}

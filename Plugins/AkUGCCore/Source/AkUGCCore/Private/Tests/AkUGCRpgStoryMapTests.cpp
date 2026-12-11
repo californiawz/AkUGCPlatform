@@ -1619,4 +1619,76 @@ bool FAkUGCRpgPickEllipseTest::RunTest(const FString& Parameters)
         TArray<FAkUGCRpgSelectCandidate>(), Click, Lateral, Depth), NAME_None);
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgPickRollTest,"AkUGC.Core.Rpg.PickRoll",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgPickRollTest::RunTest(const FString& Parameters)
+{
+    auto Make = [](const TCHAR* Id, double X, double Y)
+    {
+        FAkUGCRpgSelectCandidate Candidate;
+        Candidate.Id = FName(Id);
+        Candidate.Screen = FVector2D(X, Y);
+        return Candidate;
+    };
+    const FVector2D Click(500.0, 400.0);
+    // Flat camera: 80 wide, ~240 deep. Used to show the axes turning with the roll.
+    double Lateral = 0.0, Depth = 0.0;
+    FAkUGCRpgClickSelect::ResolveEllipseRadii(AkUGCRpgPickLimits::ReferenceDistance, -20.0, Lateral, Depth);
+    const double LateralRadius = Lateral;
+    const double DepthRadius = Depth;
+    TestTrue(TEXT("The test camera really is anisotropic"), DepthRadius > LateralRadius * 2.0);
+
+    // 350 px: past the lateral reach (220) but well inside the depth reach (~520) of a flat camera, so the same
+    // distance separates the two axes cleanly.
+    const double Far = 350.0;
+    const FVector2D Wide(Click.X + Far, Click.Y);
+    const FVector2D Deep(Click.X, Click.Y + Far);
+    TestEqual(TEXT("No roll: the deep candidate is picked"),
+        FAkUGCRpgClickSelect::ResolveEllipseRotated({ Make(TEXT("deep"), Deep.X, Deep.Y) }, Click, LateralRadius,
+            DepthRadius, 0.0), FName(TEXT("deep")));
+    TestEqual(TEXT("No roll: the wide candidate at the same distance is not picked"),
+        FAkUGCRpgClickSelect::ResolveEllipseRotated({ Make(TEXT("wide"), Wide.X, Wide.Y) }, Click, LateralRadius,
+            DepthRadius, 0.0), NAME_None);
+
+    // Rolled 90 degrees: the axes swap with the camera, so exactly the opposite happens.
+    TestEqual(TEXT("Rolled 90: the wide candidate is picked"),
+        FAkUGCRpgClickSelect::ResolveEllipseRotated({ Make(TEXT("wide"), Wide.X, Wide.Y) }, Click, LateralRadius,
+            DepthRadius, 90.0), FName(TEXT("wide")));
+    TestEqual(TEXT("Rolled 90: the deep candidate is not"),
+        FAkUGCRpgClickSelect::ResolveEllipseRotated({ Make(TEXT("deep"), Deep.X, Deep.Y) }, Click, LateralRadius,
+            DepthRadius, 90.0), NAME_None);
+
+    // An ellipse is symmetric, so a half turn selects exactly what no roll does - the sign of the camera's roll
+    // cannot silently change the answer.
+    const FVector2D Near(Click.X, Click.Y - DepthRadius * 0.5);
+    TestEqual(TEXT("A half turn changes nothing"),
+        FAkUGCRpgClickSelect::ResolveEllipseRotated({ Make(TEXT("a"), Near.X, Near.Y) }, Click, LateralRadius,
+            DepthRadius, 180.0),
+        FAkUGCRpgClickSelect::ResolveEllipseRotated({ Make(TEXT("a"), Near.X, Near.Y) }, Click, LateralRadius,
+            DepthRadius, 0.0));
+
+    // At 45 degrees the long axis lies on the up-left diagonal: a candidate there is inside, the mirrored one that
+    // the upright ellipse would have taken is not.
+    // An ellipse is centrally symmetric, so at 45 degrees *both* ends of that diagonal are inside - and the
+    // perpendicular diagonal is not.
+    const FVector2D UpLeft(Click.X - 200.0, Click.Y + 200.0);
+    const FVector2D DownRight(Click.X + 200.0, Click.Y - 200.0);
+    const FVector2D UpRight(Click.X + 200.0, Click.Y + 200.0);
+    TestEqual(TEXT("At 45 degrees of roll the long axis covers its diagonal"),
+        FAkUGCRpgClickSelect::ResolveEllipseRotated({ Make(TEXT("diag"), UpLeft.X, UpLeft.Y) }, Click, LateralRadius,
+            DepthRadius, 45.0), FName(TEXT("diag")));
+    TestEqual(TEXT("...both ends of it, since an ellipse is symmetric"),
+        FAkUGCRpgClickSelect::ResolveEllipseRotated({ Make(TEXT("mirror"), DownRight.X, DownRight.Y) }, Click,
+            LateralRadius, DepthRadius, 45.0), FName(TEXT("mirror")));
+    TestEqual(TEXT("...and none of the perpendicular diagonal"),
+        FAkUGCRpgClickSelect::ResolveEllipseRotated({ Make(TEXT("perp"), UpRight.X, UpRight.Y) }, Click,
+            LateralRadius, DepthRadius, 45.0), NAME_None);
+
+    // An upright ellipse still answers the untouched case identically, so the old callers keep their behaviour.
+    TestEqual(TEXT("Roll 0 matches the unrotated resolve"),
+        FAkUGCRpgClickSelect::ResolveEllipseRotated({ Make(TEXT("side"), 505.0, 402.0) }, Click, LateralRadius,
+            DepthRadius, 0.0),
+        FAkUGCRpgClickSelect::ResolveEllipse({ Make(TEXT("side"), 505.0, 402.0) }, Click, LateralRadius, DepthRadius));
+    return true;
+}
 #endif

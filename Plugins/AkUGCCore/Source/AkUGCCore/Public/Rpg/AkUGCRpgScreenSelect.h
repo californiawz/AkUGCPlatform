@@ -136,4 +136,15 @@ struct AKUGCCORE_API FAkUGCRpgClickSelect
      */
     static FName ResolveEllipse(const TArray<FAkUGCRpgSelectCandidate>& Candidates, const FVector2D& Click,
         double LateralRadius, double DepthRadius, double MaxScale = 2.75);
+
+    /**
+     * The same ellipse, rotated with the camera.
+     *
+     * The axes drawn above assume the camera has no roll, so the ground's depth axis lands on screen Y. A rolled camera
+     * tilts that axis, and an unrotated pick area would then accept a unit diagonally above the cursor while rejecting
+     * one diagonally below it. Rotating the measurement by the camera's roll keeps the pick area aligned with what the
+     * player sees, whatever the camera does.
+     */
+    static FName ResolveEllipseRotated(const TArray<FAkUGCRpgSelectCandidate>& Candidates, const FVector2D& Click,
+        double LateralRadius, double DepthRadius, double RollDegrees, double MaxScale = 2.75);
 };
