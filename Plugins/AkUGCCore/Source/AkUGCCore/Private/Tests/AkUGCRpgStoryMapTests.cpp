@@ -1397,4 +1397,50 @@ bool FAkUGCRpgScreenSelectTest::RunTest(const FString& Parameters)
         FVector2D(0.0, 0.0), FVector2D(0.0, 5.0)));
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgBoxOcclusionTest,"AkUGC.Core.Rpg.BoxOcclusion",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgBoxOcclusionTest::RunTest(const FString& Parameters)
+{
+    // A wall between the viewer and a unit: the unit is on screen, inside the box, and still not selectable.
+    FAkUGCRpgDocument Document;
+    Document.DisplayName = TEXT("occlusion");
+    FAkUGCRpgTerrainPatch Wall;
+    Wall.Id = FName(TEXT("wall"));
+    Wall.Center = FVector(0.0, 0.0, 0.0);
+    Wall.Extent = FVector(60.0, 400.0, 20.0);
+    Wall.Kind = EAkUGCRpgTerrainKind::Stone;
+    Wall.bBlocking = true;
+    Document.Terrain.Add(Wall);
+
+    const FVector2D Viewer(-600.0, 0.0);
+    const FVector2D BehindWall(600.0, 0.0);
+    const FVector2D BesideWall(600.0, 900.0);
+    TestTrue(TEXT("The wall is a real obstacle"), AkUGCRpgIsBlockedAt(Document, FVector(0.0, 0.0, 0.0)));
+    TestTrue(TEXT("A unit behind the wall is occluded"),
+        FAkUGCRpgScreenSelect::IsGroundOccluded(Document, Viewer, BehindWall));
+    TestFalse(TEXT("A unit in the open is not"),
+        FAkUGCRpgScreenSelect::IsGroundOccluded(Document, Viewer, BesideWall));
+    TestFalse(TEXT("A unit next to the viewer is never occluded"),
+        FAkUGCRpgScreenSelect::IsGroundOccluded(Document, Viewer, FVector2D(-560.0, 20.0)));
+
+    // Once the wall is gone the same unit becomes selectable, so the rule follows the map, not a constant.
+    FAkUGCRpgDocument Open = Document;
+    Open.Terrain[0].bBlocking = false;
+    TestFalse(TEXT("Without the wall nothing is occluded"),
+        FAkUGCRpgScreenSelect::IsGroundOccluded(Open, Viewer, BehindWall));
+
+    // The combination is what the controller and the HUD both ask: on screen, in the box, and not behind anything.
+    const FVector2D Viewport(1920.0, 1080.0);
+    const FVector2D BoxStart(700.0, 400.0);
+    const FVector2D BoxEnd(1100.0, 700.0);
+    const FVector2D OnScreen(900.0, 550.0);
+    TestTrue(TEXT("The candidate is in the box and on screen"),
+        FAkUGCRpgScreenSelect::IsInsideBox(OnScreen, BoxStart, BoxEnd, Viewport));
+    TestTrue(TEXT("...but it is still behind the wall"),
+        FAkUGCRpgScreenSelect::IsGroundOccluded(Document, Viewer, BehindWall));
+    TestFalse(TEXT("...so it must not be selected"),
+        FAkUGCRpgScreenSelect::IsInsideBox(OnScreen, BoxStart, BoxEnd, Viewport)
+        && !FAkUGCRpgScreenSelect::IsGroundOccluded(Document, Viewer, BehindWall));
+    return true;
+}
 #endif

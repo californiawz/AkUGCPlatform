@@ -856,12 +856,20 @@ void AAkUGCRpgPlayerController::EndSelect()
             });
             if (!Def || Def->Faction != EAkUGCRpgFaction::Friendly) { continue; }
             FVector2D Screen;
-            // 屏幕外的投影点也会返回成功，所以"在框里"必须再叠一次"在屏幕上"。
-            if (ProjectWorldLocationToScreen(Unit.Location, Screen, false)
-                && FAkUGCRpgScreenSelect::IsInsideBox(Screen, SelectionStart, SelectionEnd, Viewport))
+            // 屏幕外的投影点也会返回成功，所以"在框里"必须再叠一次"在屏幕上"；再叠一次遮挡：
+            // 被墙/岩石挡住的单位框不进来（玩家看不见它，就不该选中它）。
+            if (!ProjectWorldLocationToScreen(Unit.Location, Screen, false)
+                || !FAkUGCRpgScreenSelect::IsInsideBox(Screen, SelectionStart, SelectionEnd, Viewport))
             {
-                Picked.Add(Unit.Id);
+                continue;
             }
+            const FVector Focus = GetOverviewFocus();
+            if (FAkUGCRpgScreenSelect::IsGroundOccluded(Document, FVector2D(Focus.X, Focus.Y),
+                FVector2D(Unit.Location.X, Unit.Location.Y)))
+            {
+                continue;
+            }
+            Picked.Add(Unit.Id);
         }
         if (Picked.Num() == 0)
         {

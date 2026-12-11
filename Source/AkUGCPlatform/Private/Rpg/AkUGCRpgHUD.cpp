@@ -329,6 +329,15 @@ void AAkUGCRpgHUD::DrawHUD()
                 const APlayerController* BoxOwner = GetOwningPlayerController();
                 if (!BoxOwner || !BoxOwner->ProjectWorldLocationToScreen(Unit.Location, Screen, false)
                     || !FAkUGCRpgScreenSelect::IsInsideBox(Screen, Start, End, Viewport)) { continue; }
+                // 被地形或建筑挡住的单位不点亮：框选结果与 HUD 提示必须一致，否则玩家会以为能选中。
+                {
+                    const FVector Focus = RpgController->GetOverviewFocus();
+                    if (FAkUGCRpgScreenSelect::IsGroundOccluded(Doc, FVector2D(Focus.X, Focus.Y),
+                        FVector2D(Unit.Location.X, Unit.Location.Y)))
+                    {
+                        continue;
+                    }
+                }
                 ++Candidates;
                 const FLinearColor Mark(0.55f, 1.0f, 0.6f, 0.95f);
                 DrawLine(Screen.X - 16.0f, Screen.Y - 2.0f, Screen.X - 6.0f, Screen.Y - 2.0f, Mark, 2.0f);

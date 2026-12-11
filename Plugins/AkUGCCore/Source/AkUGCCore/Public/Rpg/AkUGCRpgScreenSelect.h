@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Rpg/AkUGCRpgDocument.h"
 
 /**
  * What a box drawn on screen selects.
@@ -9,7 +10,7 @@
  * box will take while it is being dragged), because two implementations of "is this unit in the box" would disagree
  * the moment one of them forgot that a unit can project outside the viewport.
  */
-struct FAkUGCRpgScreenSelect
+struct AKUGCCORE_API FAkUGCRpgScreenSelect
 {
     /** A projected unit only counts if it is actually drawn: off-screen points must not sneak into a selection. */
     static bool IsOnScreen(const FVector2D& Screen, const FVector2D& Viewport, double Margin = 0.0)
@@ -38,4 +39,15 @@ struct FAkUGCRpgScreenSelect
     {
         return FVector2D::Distance(BoxStart, BoxEnd) > Threshold;
     }
+
+    /**
+     * Whether a blocking terrain patch or doodad stands between the viewer and the unit.
+     *
+     * In a top-down RTS the camera looks down, so "hidden" means hidden on the ground plane: the line from what the
+     * player is looking at to the unit is walked at a fixed step and the first blocking cell wins. This is an
+     * approximation - it ignores how tall the obstacle is - but it is the same approximation the player makes when a
+     * unit disappears behind a rock, and it is cheap enough to run for every unit while a box is being dragged.
+     */
+    static bool IsGroundOccluded(const FAkUGCRpgDocument& Document, const FVector2D& FromGround,
+        const FVector2D& ToGround, double Step = 40.0);
 };
