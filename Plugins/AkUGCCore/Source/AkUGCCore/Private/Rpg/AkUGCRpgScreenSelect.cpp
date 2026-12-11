@@ -22,3 +22,39 @@ bool FAkUGCRpgScreenSelect::IsGroundOccluded(const FAkUGCRpgDocument& Document, 
     }
     return false;
 }
+
+FName FAkUGCRpgClickSelect::Resolve(const TArray<FAkUGCRpgSelectCandidate>& Candidates, const FVector2D& Click,
+    double PickRadius, double MaxRadius)
+{
+    // Two passes: what the cursor is actually on first, then the nearest visible body within reach. The first pass is
+    // what makes a click on a specific unit feel exact even when another one stands closer to the ray.
+    FName Best;
+    double BestDistance = TNumericLimits<double>::Max();
+    for (const FAkUGCRpgSelectCandidate& Candidate : Candidates)
+    {
+        if (Candidate.bOccluded) { continue; }
+        const double Distance = FVector2D::Distance(Candidate.Screen, Click);
+        if (Distance > PickRadius) { continue; }
+        if (Distance < BestDistance)
+        {
+            Best = Candidate.Id;
+            BestDistance = Distance;
+        }
+    }
+    if (!Best.IsNone())
+    {
+        return Best;
+    }
+    for (const FAkUGCRpgSelectCandidate& Candidate : Candidates)
+    {
+        if (Candidate.bOccluded) { continue; }
+        const double Distance = FVector2D::Distance(Candidate.Screen, Click);
+        if (Distance > MaxRadius) { continue; }
+        if (Distance < BestDistance)
+        {
+            Best = Candidate.Id;
+            BestDistance = Distance;
+        }
+    }
+    return Best;
+}

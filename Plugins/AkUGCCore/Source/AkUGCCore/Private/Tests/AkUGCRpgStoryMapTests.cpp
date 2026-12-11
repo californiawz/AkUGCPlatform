@@ -1443,4 +1443,46 @@ bool FAkUGCRpgBoxOcclusionTest::RunTest(const FString& Parameters)
         && !FAkUGCRpgScreenSelect::IsGroundOccluded(Document, Viewer, BehindWall));
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgClickRedirectTest,"AkUGC.Core.Rpg.ClickRedirect",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgClickRedirectTest::RunTest(const FString& Parameters)
+{
+    const FVector2D Click(500.0, 400.0);
+    auto Make = [](const TCHAR* Id, double X, double Y, bool bOccluded)
+    {
+        FAkUGCRpgSelectCandidate Candidate;
+        Candidate.Id = FName(Id);
+        Candidate.Screen = FVector2D(X, Y);
+        Candidate.bOccluded = bOccluded;
+        return Candidate;
+    };
+
+    // Nearest visible body under the cursor wins.
+    TestEqual(TEXT("The unit under the cursor is chosen"), FAkUGCRpgClickSelect::Resolve(
+        { Make(TEXT("far"), 640.0, 400.0, false), Make(TEXT("near"), 505.0, 402.0, false) }, Click),
+        FName(TEXT("near")));
+
+    // A click on a unit the player cannot see selects nothing: the wall hides it from the hand too.
+    TestEqual(TEXT("An occluded unit under the cursor is not selected"), FAkUGCRpgClickSelect::Resolve(
+        { Make(TEXT("behind_wall"), 502.0, 400.0, true) }, Click), NAME_None);
+    TestEqual(TEXT("...even when a visible one stands further away"), FAkUGCRpgClickSelect::Resolve(
+        { Make(TEXT("behind_wall"), 502.0, 400.0, true), Make(TEXT("visible"), 600.0, 400.0, false) }, Click),
+        FName(TEXT("visible")));
+
+    // Reach: inside the pick radius it is exact, past it the nearest visible body in reach is taken, and nothing at
+    // all beyond that.
+    TestEqual(TEXT("A body outside every radius selects nothing"), FAkUGCRpgClickSelect::Resolve(
+        { Make(TEXT("far"), 1600.0, 400.0, false) }, Click), NAME_None);
+    TestEqual(TEXT("A body just outside the pick radius is still reachable"), FAkUGCRpgClickSelect::Resolve(
+        { Make(TEXT("edge"), 500.0, 400.0 + 150.0, false) }, Click), FName(TEXT("edge")));
+
+    // Ties keep the caller's order, which is snapshot order - the same on every peer.
+    TestEqual(TEXT("A tie keeps the first candidate"), FAkUGCRpgClickSelect::Resolve(
+        { Make(TEXT("a"), 500.0, 380.0, false), Make(TEXT("b"), 500.0, 420.0, false) }, Click), FName(TEXT("a")));
+
+    // Everything occluded: no selection rather than a guessed one.
+    TestEqual(TEXT("Only occluded candidates select nothing"), FAkUGCRpgClickSelect::Resolve(
+        { Make(TEXT("x"), 500.0, 400.0, true), Make(TEXT("y"), 520.0, 400.0, true) }, Click), NAME_None);
+    return true;
+}
 #endif

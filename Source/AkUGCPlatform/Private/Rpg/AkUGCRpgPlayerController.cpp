@@ -823,8 +823,37 @@ void AAkUGCRpgPlayerController::EndSelect()
     const FAkUGCRpgSnapshot Snapshot = Rpg->GetSnapshot();
     if (!bDragged)
     {
-        // 点选：光标下的单位；点到空地就等于选回英雄，War3 里也是这样退回去的。
-        const FName UnderCursor = UnitUnderCursor();
+        // 点选：光标下"看得见"的单位；被墙挡住的单位不参与，点到空地选回英雄（War3 里也是这样退回去的）。
+        FName UnderCursor = NAME_None;
+        {
+            const FAkUGCRpgDocument& Document = Rpg->GetDocument();
+            const FVector Focus = GetOverviewFocus();
+            int32 ViewX = 0, ViewY = 0;
+            GetViewportSize(ViewX, ViewY);
+            float MouseX = 0.0f, MouseY = 0.0f;
+            TArray<FAkUGCRpgSelectCandidate> Candidates;
+            if (GetMousePosition(MouseX, MouseY))
+            {
+                for (const FAkUGCRpgUnitState& Unit : Snapshot.Units)
+                {
+                    if (!Unit.bAlive) { continue; }
+                    FVector2D Screen;
+                    if (!ProjectWorldLocationToScreen(Unit.Location, Screen, false)
+                        || Screen.X < 0.0 || Screen.Y < 0.0
+                        || Screen.X > static_cast<double>(ViewX) || Screen.Y > static_cast<double>(ViewY))
+                    {
+                        continue;
+                    }
+                    FAkUGCRpgSelectCandidate Candidate;
+                    Candidate.Id = Unit.Id;
+                    Candidate.Screen = Screen;
+                    Candidate.bOccluded = FAkUGCRpgScreenSelect::IsGroundOccluded(Document,
+                        FVector2D(Focus.X, Focus.Y), FVector2D(Unit.Location.X, Unit.Location.Y));
+                    Candidates.Add(Candidate);
+                }
+                UnderCursor = FAkUGCRpgClickSelect::Resolve(Candidates, FVector2D(MouseX, MouseY));
+            }
+        }
         const FName Clicked = UnderCursor.IsNone() ? Hero : UnderCursor;
         const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
         const bool bDoubleClick = Clicked == LastClickedEntity && LastClickSeconds >= 0.0

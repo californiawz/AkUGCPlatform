@@ -51,3 +51,25 @@ struct AKUGCCORE_API FAkUGCRpgScreenSelect
     static bool IsGroundOccluded(const FAkUGCRpgDocument& Document, const FVector2D& FromGround,
         const FVector2D& ToGround, double Step = 40.0);
 };
+
+/** One thing a click could select: where it is on screen, and whether the player can actually see it. */
+struct AKUGCCORE_API FAkUGCRpgSelectCandidate
+{
+    FName Id;
+    FVector2D Screen = FVector2D::ZeroVector;
+    /** True when something blocks the line from the camera focus to this unit. */
+    bool bOccluded = false;
+};
+
+struct AKUGCCORE_API FAkUGCRpgClickSelect
+{
+    /**
+     * What a single click on the world selects.
+     *
+     * A click on a body the player cannot see selects nothing: the point of drawing units behind walls as hidden is
+     * that they are not there for the hand either. Among what *is* visible, the nearest to the cursor wins; ties keep
+     * the order the caller supplied, which is the snapshot order and therefore the same on every peer.
+     */
+    static FName Resolve(const TArray<FAkUGCRpgSelectCandidate>& Candidates, const FVector2D& Click,
+        double PickRadius = 80.0, double MaxRadius = 220.0);
+};
