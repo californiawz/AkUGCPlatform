@@ -98,6 +98,28 @@ struct AKUGCCORE_API FAkUGCRpgSelectCandidate
 };
 
 /**
+ * Camera distance band for the developer `RpgCamera` command.
+ *
+ * The command exists so a screenshot (or an author framing a shot) can say "put the camera at 900" instead of scrolling
+ * a wheel twenty times. It is clamped: a distance outside this band either clips into the ground or turns the units
+ * into pixels, and neither is a useful frame.
+ */
+struct AKUGCCORE_API FAkUGCRpgDevCamera
+{
+    inline static constexpr double MinDistance = 500.0;
+    inline static constexpr double MaxDistance = 9000.0;
+
+    static double ClampDistance(double Distance)
+    {
+        if (!FMath::IsFinite(Distance))
+        {
+            return 5600.0;
+        }
+        return FMath::Clamp(Distance, MinDistance, MaxDistance);
+    }
+};
+
+/**
  * Camera roll for the debug/feel switch (L in game).
  *
  * Roll changes nothing in the simulation; it exists so the pick ellipse and the HUD rotation can be seen at work. The

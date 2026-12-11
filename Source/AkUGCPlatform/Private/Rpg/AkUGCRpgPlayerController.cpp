@@ -90,6 +90,13 @@ bool AAkUGCRpgPlayerController::RouteCommand(EAkUGCRpgNetCommandType Type, FName
 void AAkUGCRpgPlayerController::BeginPlay()
 {
     Super::BeginPlay();
+    // `-RpgCamera=<distance>`: the same framing the RpgCamera exec offers, but usable from a launch line, which is how
+    // a screenshot run gets an exact close-up without driving the wheel.
+    FString CameraArg;
+    if (FParse::Value(FCommandLine::Get(), TEXT("RpgCamera="), CameraArg))
+    {
+        RpgCamera(FCString::Atof(*CameraArg));
+    }
     // Only the machine that was launched to join opens a connection, and only from its own local seat.
     if (GetNetMode() != NM_Client || !IsLocalController()) { return; }
     if (UAkUGCRpgNetSubsystem::RequestedRole() != EAkUGCRpgRoomRole::Guest) { return; }
@@ -1296,6 +1303,13 @@ void AAkUGCRpgPlayerController::RpgMove(float X, float Y)
         FString Error; Rpg->MovePlayerTo(FVector(X, Y, 0), Error);
     }
 }
+void AAkUGCRpgPlayerController::RpgCamera(float Distance)
+{
+    const double Clamped = FAkUGCRpgDevCamera::ClampDistance(Distance);
+    SetOverviewDistance(static_cast<float>(Clamped));
+    HintMessage(FString::Printf(TEXT("视距：%.0f"), Clamped));
+}
+
 void AAkUGCRpgPlayerController::RpgRestart()
 {
     if (Room())

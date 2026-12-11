@@ -1932,4 +1932,21 @@ bool FAkUGCRpgUnitShapeTest::RunTest(const FString& Parameters)
     TestFalse(TEXT("A short colour is refused too"), FAkUGCRpgDocumentCodec::Validate(BadColour, &Error));
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgDevCameraTest,"AkUGC.Core.Rpg.DevCamera",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgDevCameraTest::RunTest(const FString& Parameters)
+{
+    // The developer framing command is clamped: it may zoom in for a close-up, but not into the ground, and not out
+    // past the point where a unit is a handful of pixels.
+    TestEqual(TEXT("A value inside the band is kept"), FAkUGCRpgDevCamera::ClampDistance(900.0), 900.0);
+    TestEqual(TEXT("Too close is raised to the floor"), FAkUGCRpgDevCamera::ClampDistance(10.0),
+        FAkUGCRpgDevCamera::MinDistance);
+    TestEqual(TEXT("Too far is lowered to the ceiling"), FAkUGCRpgDevCamera::ClampDistance(50000.0),
+        FAkUGCRpgDevCamera::MaxDistance);
+    TestEqual(TEXT("The floor is a usable close-up"), FAkUGCRpgDevCamera::MinDistance, 500.0);
+    TestTrue(TEXT("The ceiling still shows a fight"), FAkUGCRpgDevCamera::MaxDistance <= 9000.0);
+    TestEqual(TEXT("A NaN falls back to the default view"),
+        FAkUGCRpgDevCamera::ClampDistance(FMath::Sqrt(-1.0)), 5600.0);
+    return true;
+}
 #endif

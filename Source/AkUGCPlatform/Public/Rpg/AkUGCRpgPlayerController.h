@@ -54,6 +54,14 @@ public:
      */
     UFUNCTION(Exec)
     void RpgLobby(const FString& Args);
+    /**
+     * Exec: `RpgCamera <distance>` parks the overview camera at that distance (clamped to 500–9000).
+     *
+     * A developer affordance: the wheel is fine interactively but useless from a script, and "take one close-up" needs
+     * an exact framing instead of twenty scroll steps.
+     */
+    UFUNCTION(Exec)
+    void RpgCamera(float Distance);
     /** Exec: RpgLobbyUI [1|0] shows or hides the lobby panel; no argument toggles it. */
     UFUNCTION(Exec)
     void RpgLobbyUI(const FString& Args);

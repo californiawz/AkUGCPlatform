@@ -510,6 +510,14 @@ void AAkUGCPlayerController::UpdateOverviewCamera(float DeltaSeconds)
     }
 }
 
+void AAkUGCPlayerController::SetOverviewDistance(float Distance)
+{
+    // The same band the wheel respects, so a command cannot park the camera inside the terrain or in orbit.
+    const float MaxDistance = GetOverviewMaxDistance();
+    OverviewDistance = FMath::Clamp(Distance, 300.0f, MaxDistance);
+    UE_LOG(LogTemp, Log, TEXT("[AkUGCamera] Distance target=%.0f"), OverviewDistance);
+}
+
 void AAkUGCPlayerController::ToggleCameraRoll()
 {
     // 滚转没有任何玩法作用，只是一个"让你看得见拾取域与 HUD 对齐"的开关，所以默认关、可以随时归零。
