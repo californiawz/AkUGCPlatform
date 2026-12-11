@@ -2671,3 +2671,52 @@ MatPath = Friendly ? M_UnitBody : M_StoneWall;
 1. 树 / 栅栏 / 石头这些 **doodad 还在用旧的 primitive**（本轮只改了单位与英雄）——下一轮把它们换成 `SM_War3AshenTree*` / `Fence*` / `AshenRock*`。
 2. 单位是**静态模型**：Grunt/Hellscream 没有骨骼动画，站着不动。要动起来得做 MDX 骨骼 → FBX → UE Skeleton（P2）。
 3. `M_War3Canopy` 的 `Tex.a` 是否真是树冠 alpha，需要在树真正上场景后目视确认（当前 PNG 的 alpha 来自 BLP 第 4 分量）。
+
+## 第一百零八轮：把 Retera Model Studio 的库当"参考实现"用起来
+
+**背景**：用户给了 `C:\Users\easonwwang\Downloads\ReteraModelStudio_0.04.7a9\ReteraModelStudio.exe`，希望用它来导出 war3 资产。它是 **jlink 打包的 Java 17 应用**（`bin/` 是裁过的运行时，`lib/` 里有作者的 `craft3data-0.4.5.jar`、`craft3editor-0.4.5.jar`、`blp-iio-plugin.jar`）。
+
+**关键判断：不驱动它的 GUI，而是直接调它的库。** 原因是桌面控制能力在当前会话是关闭的（`Computer Use` disabled），而它的 jar 里就是完整的 MDX 解析器——这正是我们需要的。于是写了一个 Java 桥：
+
+| 文件 | 作用 |
+| --- | --- |
+| `Tools/War3/java/War3Export.java` | 用 `EditableModel.read()` 读 MDX，导出 OBJ+MTL（逐 geoset 材质/贴图），并写 `*.meta.json`（geoset 材质表、贴图表、**全部 sequence 名称与帧区间**）；`--png` 走 `ImageIO` 用它自带的 BLP 插件转 PNG |
+| `Tools/War3/rms_bridge.py` | 编译 + 运行封装：`check` / `export` / `png`；路径走环境变量 `RMS_ROOT`、`JDK_BIN`，不把它的 jar 提交进仓库 |
+
+**编译与运行的两个坑**
+
+1. **没有 javac**：jlink 运行时只带 `java.*`，不带 `jdk.compiler`。本机没装 JDK，但 **Android Studio 自带 JBR 有 javac** → 用 `C:/Program Files/Android/Android Studio/jbr/bin/javac.exe`。
+2. **版本必须对齐**：JBR 是 Java 25（class 版本 69），而 Retera 的运行时的 Java 17（只认 ≤61）→ `javac --release 17`，再用它自己的 `bin/java` 跑。
+3. 路径陷阱：Git Bash 的 `/c/...` 传给 Windows 的 javac/java 无效，必须写成 `C:/...`。
+
+**验证结果（这才是本轮真正的收获）**
+
+`python Tools/War3/rms_bridge.py check`：
+
+```
+OK   grunt: 759 verts, 688 tris, 8 geosets
+OK   Hellscream: 596 verts, 602 tris, 7 geosets
+OK   AshenTree0: 88 verts, 68 tris, 2 geosets
+```
+
+**与作者自己的解析器完全一致**，连 UV 数值都逐位相同（`vt 0.79264 0.56640 …`）。也就是说：第 105/106 轮手写的 MDX 解析（tag+size 分块、geoset 元素计数、`PTYP=4` 是三角列表）**是对的**，之前预览图里"贴图错乱"的现象是我那个 numpy 预览器采样写错了，不是数据错。
+
+**贴图：它的插件反而更弱**
+
+用它的 `blp-iio-plugin` 转 `Ashen_Grass.blp` / `Grunt.blp` / `AshenCanopyTree.blp` 三张，全部抛
+`javax.imageio.IIOException: Invalid JPEG file structure: two SOI markers`。
+这正说明第 106 轮那个自写 BLP1-JPEG 解码器（按表结构解析 + 合成 SOF）**比这个现成插件更能处理这版客户端的地形/单位贴图**。贴图继续走 Python 管线。
+
+**动画清单（P2 的输入，已拿到真实数字）**
+
+| 模型 | sequence 数 | 举例（毫秒区间） |
+| --- | --- | --- |
+| Grunt（重甲兵/酋长） | 12 | `walk(667-1333)`、`Stand - 1(1833-4833)`、`Attack - 1(5133-6100)`、`Death(6833-8400)` |
+| Shaman（斥候） | 14 | `Stand - 1(333-1667)`、`Attack -1(14967-16133)` |
+| Hellscream（英雄） | 16 | `Stand - 2(2333-5867)`、`Attack Slam(17000-18133)`、`Death(22000-23900)` |
+| Footman（未上场景） | 13 | `Stand Victory(4500-6833)`、`Attack - 1(12500-13500)` |
+
+**尚未解决**
+
+1. Retera 的**导出器没有 CLI**：它自带的 glTF/OBJ 导出只存在于 GUI 里（`craft3editor` 的导出动作绑定在界面上）。要么打开桌面控制让它自己点，要么我基于 `craft3data` 自己写 glTF（含 skin + 动画）——后者是 P2 的正路。
+2. `craft3data` 的 geoset 材质号与本轮 Python 侧读到的略有差异（Java: `1,0,5,0,2,3,…`），等真正需要"逐 geoset 不同贴图"时以 Java 结果为准修正 Python 的 `MATS` 读取。

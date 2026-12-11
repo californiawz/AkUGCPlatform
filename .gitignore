@@ -56,3 +56,6 @@ Plugins/SparkUEPlugin
 .codex/
 .cursor/
 *.aiagent-bak
+
+# Retera bridge build output
+Tools/War3/java/out/
