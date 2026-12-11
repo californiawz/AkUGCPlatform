@@ -1485,4 +1485,48 @@ bool FAkUGCRpgClickRedirectTest::RunTest(const FString& Parameters)
         { Make(TEXT("x"), 500.0, 400.0, true), Make(TEXT("y"), 520.0, 400.0, true) }, Click), NAME_None);
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgPickRadiusTest,"AkUGC.Core.Rpg.PickRadius",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgPickRadiusTest::RunTest(const FString& Parameters)
+{
+    double Pick = 0.0, Reach = 0.0;
+    FAkUGCRpgClickSelect::ResolveRadii(AkUGCRpgPickLimits::ReferenceDistance, Pick, Reach);
+    TestEqual(TEXT("At the reference distance the radii are the base ones"), Pick, AkUGCRpgPickLimits::BasePickRadius);
+    TestEqual(TEXT("...and so is the reach"), Reach, AkUGCRpgPickLimits::BaseMaxRadius);
+
+    // Zoomed out: units cover fewer pixels, so both radii grow with the view distance.
+    FAkUGCRpgClickSelect::ResolveRadii(AkUGCRpgPickLimits::ReferenceDistance * 2.0, Pick, Reach);
+    TestTrue(TEXT("Zooming out widens the pick radius"), Pick > AkUGCRpgPickLimits::BasePickRadius);
+    TestTrue(TEXT("...and the reach"), Reach > AkUGCRpgPickLimits::BaseMaxRadius);
+    const double WidePick = Pick;
+
+    // Zoomed in: the same pixels would grab a neighbour, so both tighten.
+    FAkUGCRpgClickSelect::ResolveRadii(AkUGCRpgPickLimits::ReferenceDistance * 0.5, Pick, Reach);
+    TestTrue(TEXT("Zooming in tightens the pick radius"), Pick < AkUGCRpgPickLimits::BasePickRadius);
+    TestTrue(TEXT("It is monotonic in the view distance"), Pick < WidePick);
+
+    // Both ends are clamped: a click must never become "select the whole screen", nor miss what is pointed at.
+    FAkUGCRpgClickSelect::ResolveRadii(AkUGCRpgPickLimits::ReferenceDistance * 20.0, Pick, Reach);
+    TestEqual(TEXT("A far zoom stops at the upper clamp"), Pick,
+        AkUGCRpgPickLimits::BasePickRadius * AkUGCRpgPickLimits::MaxScale);
+    FAkUGCRpgClickSelect::ResolveRadii(0.0, Pick, Reach);
+    TestEqual(TEXT("A degenerate distance stops at the lower clamp"), Pick,
+        AkUGCRpgPickLimits::BasePickRadius * AkUGCRpgPickLimits::MinScale);
+    TestTrue(TEXT("The reach keeps its ratio to the pick radius"), FMath::IsNearlyEqual(
+        Reach / Pick, AkUGCRpgPickLimits::BaseMaxRadius / AkUGCRpgPickLimits::BasePickRadius, 0.001));
+
+    // And it really changes what a click selects: the same candidate is out of reach when zoomed in and in reach
+    // when zoomed out.
+    FAkUGCRpgSelectCandidate Candidate;
+    Candidate.Id = FName(TEXT("unit"));
+    Candidate.Screen = FVector2D(500.0, 500.0);
+    const FVector2D Click(500.0, 700.0);
+    FAkUGCRpgClickSelect::ResolveRadii(AkUGCRpgPickLimits::ReferenceDistance * 0.5, Pick, Reach);
+    TestEqual(TEXT("Zoomed in, a distant click misses"), FAkUGCRpgClickSelect::Resolve({ Candidate }, Click, Pick, Reach),
+        NAME_None);
+    FAkUGCRpgClickSelect::ResolveRadii(AkUGCRpgPickLimits::ReferenceDistance * 2.0, Pick, Reach);
+    TestEqual(TEXT("Zoomed out, the same click lands"), FAkUGCRpgClickSelect::Resolve({ Candidate }, Click, Pick, Reach),
+        FName(TEXT("unit")));
+    return true;
+}
 #endif

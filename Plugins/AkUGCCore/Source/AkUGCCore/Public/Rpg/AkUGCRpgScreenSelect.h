@@ -61,8 +61,30 @@ struct AKUGCCORE_API FAkUGCRpgSelectCandidate
     bool bOccluded = false;
 };
 
+namespace AkUGCRpgPickLimits
+{
+    /** Where the radii below are defined: a unit of this size on screen at the reference camera distance. */
+    inline constexpr double BasePickRadius = 80.0;
+    inline constexpr double BaseMaxRadius = 220.0;
+    /** Camera distance the base radii are calibrated at (the overview camera's default). */
+    inline constexpr double ReferenceDistance = 5600.0;
+    /** Zooming out must not turn a click into "select whatever is on screen". */
+    inline constexpr double MaxScale = 2.5;
+    /** Zooming in must not make a click miss a unit the player is clearly pointing at. */
+    inline constexpr double MinScale = 0.6;
+}
+
 struct AKUGCCORE_API FAkUGCRpgClickSelect
 {
+    /**
+     * Pick radii for the current camera distance.
+     *
+     * Zoomed out, every unit covers fewer pixels, so a fixed 80 px would demand pixel-perfect aiming; zoomed in, the
+     * same 80 px would grab the neighbour. The ratio is therefore proportional to the view distance and clamped at
+     * both ends, so the feel stays "point at the thing you want" at every zoom level.
+     */
+    static void ResolveRadii(double CameraDistance, double& OutPickRadius, double& OutMaxRadius);
+
     /**
      * What a single click on the world selects.
      *

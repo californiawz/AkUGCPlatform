@@ -58,3 +58,12 @@ FName FAkUGCRpgClickSelect::Resolve(const TArray<FAkUGCRpgSelectCandidate>& Cand
     }
     return Best;
 }
+
+void FAkUGCRpgClickSelect::ResolveRadii(double CameraDistance, double& OutPickRadius, double& OutMaxRadius)
+{
+    const double Reference = FMath::Max(1.0, AkUGCRpgPickLimits::ReferenceDistance);
+    const double Scale = FMath::Clamp(FMath::Max(0.0, CameraDistance) / Reference, AkUGCRpgPickLimits::MinScale,
+        AkUGCRpgPickLimits::MaxScale);
+    OutPickRadius = AkUGCRpgPickLimits::BasePickRadius * Scale;
+    OutMaxRadius = AkUGCRpgPickLimits::BaseMaxRadius * Scale;
+}

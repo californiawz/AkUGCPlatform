@@ -106,6 +106,8 @@ public:
      */
     virtual bool IsCameraPanSuspended() const { return false; }
     FVector GetOverviewFocus() const { return OverviewFocus; }
+    /** 当前视距（相机到焦点的距离）；点选半径按它缩放。 */
+    float GetOverviewDistance() const { return CurrentOverviewDistance; }
 
 private:
     FAkUGCPlayerRegistryState* RegistryState = nullptr;
