@@ -7,6 +7,7 @@
 #include "Rpg/AkUGCRpgRuntime.h"
 #include "Rpg/AkUGCRpgSelection.h"
 #include "Rpg/AkUGCRpgFormation.h"
+#include "Rpg/AkUGCRpgScreenSelect.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -1359,6 +1360,41 @@ bool FAkUGCRpgQueueFollowTest::RunTest(const FString& Parameters)
         Again.OrderMoveGroup(Group, FVector(2400.0, 0.0, 0.0), &Error));
     for (int32 Step = 0; Step < 60; ++Step) { Again.AdvanceTime(0.25, &Error); }
     TestTrue(TEXT("The march is reproducible"), UnitById(Again, TEXT("u2"))->Location.Equals(TailAfterMarch, 0.01));
+    return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgScreenSelectTest,"AkUGC.Core.Rpg.ScreenSelect",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgScreenSelectTest::RunTest(const FString& Parameters)
+{
+    const FVector2D Viewport(1920.0, 1080.0);
+    const FVector2D Start(400.0, 300.0);
+    const FVector2D End(900.0, 700.0);
+
+    TestTrue(TEXT("A point inside the box is in it"), FAkUGCRpgScreenSelect::IsInsideBox(
+        FVector2D(600.0, 500.0), Start, End, Viewport));
+    TestFalse(TEXT("A point outside the box is not"), FAkUGCRpgScreenSelect::IsInsideBox(
+        FVector2D(1200.0, 500.0), Start, End, Viewport));
+    TestTrue(TEXT("The edges count"), FAkUGCRpgScreenSelect::IsInsideBox(Start, Start, End, Viewport));
+    TestTrue(TEXT("A box dragged up-left selects the same rectangle"), FAkUGCRpgScreenSelect::IsInsideBox(
+        FVector2D(600.0, 500.0), End, Start, Viewport));
+
+    // The bug this exists for: a projected point can sit outside the viewport and still report success.
+    TestFalse(TEXT("An off-screen point is never in the box"), FAkUGCRpgScreenSelect::IsInsideBox(
+        FVector2D(-120.0, 500.0), FVector2D(-400.0, 0.0), FVector2D(400.0, 1080.0), Viewport));
+    TestFalse(TEXT("...nor one beyond the right edge"), FAkUGCRpgScreenSelect::IsInsideBox(
+        FVector2D(2400.0, 500.0), FVector2D(1800.0, 0.0), FVector2D(2600.0, 1080.0), Viewport));
+    TestTrue(TEXT("On screen is a separate question"), FAkUGCRpgScreenSelect::IsOnScreen(
+        FVector2D(1920.0, 1080.0), Viewport));
+
+    // Click versus drag: below the threshold a press is a click, which selects one unit rather than a box.
+    TestFalse(TEXT("A 3-pixel wobble is still a click"), FAkUGCRpgScreenSelect::IsDrag(
+        FVector2D(100.0, 100.0), FVector2D(103.0, 100.0)));
+    TestTrue(TEXT("A 40-pixel move is a drag"), FAkUGCRpgScreenSelect::IsDrag(
+        FVector2D(100.0, 100.0), FVector2D(140.0, 100.0)));
+    // The threshold is a rule, not a magic number in one caller: both the controller and the HUD ask this.
+    TestTrue(TEXT("The default threshold is a few pixels"), FAkUGCRpgScreenSelect::IsDrag(
+        FVector2D(0.0, 0.0), FVector2D(0.0, 7.0)) && !FAkUGCRpgScreenSelect::IsDrag(
+        FVector2D(0.0, 0.0), FVector2D(0.0, 5.0)));
     return true;
 }
 #endif

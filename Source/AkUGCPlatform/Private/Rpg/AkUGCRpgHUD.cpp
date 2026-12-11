@@ -1,5 +1,6 @@
 #include "Rpg/AkUGCRpgHUD.h"
 #include "Rpg/AkUGCRpgNetSubsystem.h"
+#include "Rpg/AkUGCRpgScreenSelect.h"
 #include "Rpg/AkUGCRpgPlayerController.h"
 #include "Rpg/AkUGCRpgWorldSubsystem.h"
 #include "Rpg/AkUGCRpgRuntime.h"
@@ -311,6 +312,31 @@ void AAkUGCRpgHUD::DrawHUD()
             DrawLine(Box.Max.X, Box.Min.Y, Box.Max.X, Box.Max.Y, Select, 1.0f);
             DrawLine(Box.Max.X, Box.Max.Y, Box.Min.X, Box.Max.Y, Select, 1.0f);
             DrawLine(Box.Min.X, Box.Max.Y, Box.Min.X, Box.Min.Y, Select, 1.0f);
+            // 框里会被选中的单位在拖动时就点亮：Warcraft 的框选是"先看见，再松手"。
+            const FVector2D Viewport(W, H);
+            const FVector2D Start(Box.Min.X, Box.Min.Y);
+            const FVector2D End(Box.Max.X, Box.Max.Y);
+            int32 Candidates = 0;
+            for (const FAkUGCRpgUnitState& Unit : S.Units)
+            {
+                if (!Unit.bAlive) { continue; }
+                const FAkUGCRpgUnitDefinition* Def = Doc.Units.FindByPredicate([&Unit](const FAkUGCRpgUnitDefinition& D)
+                {
+                    return D.Id == Unit.UnitId;
+                });
+                if (!Def || Def->Faction != EAkUGCRpgFaction::Friendly) { continue; }
+                FVector2D Screen;
+                const APlayerController* BoxOwner = GetOwningPlayerController();
+                if (!BoxOwner || !BoxOwner->ProjectWorldLocationToScreen(Unit.Location, Screen, false)
+                    || !FAkUGCRpgScreenSelect::IsInsideBox(Screen, Start, End, Viewport)) { continue; }
+                ++Candidates;
+                const FLinearColor Mark(0.55f, 1.0f, 0.6f, 0.95f);
+                DrawLine(Screen.X - 16.0f, Screen.Y - 2.0f, Screen.X - 6.0f, Screen.Y - 2.0f, Mark, 2.0f);
+                DrawLine(Screen.X + 6.0f, Screen.Y - 2.0f, Screen.X + 16.0f, Screen.Y - 2.0f, Mark, 2.0f);
+                DrawLine(Screen.X, Screen.Y - 18.0f, Screen.X, Screen.Y + 6.0f, Mark, 2.0f);
+            }
+            DrawText(FString::Printf(TEXT("框选：%d 个单位"), Candidates), Select, Box.Min.X + 6.0f,
+                FMath::Max(20.0f, Box.Min.Y - 18.0f), Font, 1.0f);
         }
         // 选中与编队：War3 玩家不看这两行就不知道自己在下令给谁。
         const FAkUGCRpgSelection& Selection = RpgController->GetSelection();

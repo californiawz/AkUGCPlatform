@@ -2,6 +2,7 @@
 #include "Rpg/AkUGCRpgHUD.h"
 #include "Rpg/AkUGCRpgLobbyPanel.h"
 #include "Rpg/AkUGCRpgNetSubsystem.h"
+#include "Rpg/AkUGCRpgScreenSelect.h"
 #include "Rpg/AkUGCRpgWorldSubsystem.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/World.h"
@@ -841,8 +842,10 @@ void AAkUGCRpgPlayerController::EndSelect()
     else
     {
         // 框选：矩形内的己方单位，按屏幕位置收集，第一个进去的当主选择。
-        const FBox2D Box(SelectionStart, SelectionEnd);
         const FAkUGCRpgDocument& Document = Rpg->GetDocument();
+        int32 ViewX = 0, ViewY = 0;
+        GetViewportSize(ViewX, ViewY);
+        const FVector2D Viewport(ViewX, ViewY);
         TArray<FName> Picked;
         for (const FAkUGCRpgUnitState& Unit : Snapshot.Units)
         {
@@ -853,7 +856,9 @@ void AAkUGCRpgPlayerController::EndSelect()
             });
             if (!Def || Def->Faction != EAkUGCRpgFaction::Friendly) { continue; }
             FVector2D Screen;
-            if (ProjectWorldLocationToScreen(Unit.Location, Screen, false) && Box.IsInside(Screen))
+            // 屏幕外的投影点也会返回成功，所以"在框里"必须再叠一次"在屏幕上"。
+            if (ProjectWorldLocationToScreen(Unit.Location, Screen, false)
+                && FAkUGCRpgScreenSelect::IsInsideBox(Screen, SelectionStart, SelectionEnd, Viewport))
             {
                 Picked.Add(Unit.Id);
             }
