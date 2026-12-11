@@ -77,3 +77,58 @@ void FAkUGCRpgClickSelect::ResolveRadii(double CameraDistance, double CameraPitc
     OutPickRadius = AkUGCRpgPickLimits::BasePickRadius * Scale;
     OutMaxRadius = AkUGCRpgPickLimits::BaseMaxRadius * Scale;
 }
+
+void FAkUGCRpgClickSelect::ResolveEllipseRadii(double CameraDistance, double CameraPitchDegrees,
+    double& OutLateral, double& OutDepth)
+{
+    const double Reference = FMath::Max(1.0, AkUGCRpgPickLimits::ReferenceDistance);
+    const double DistanceScale = FMath::Clamp(FMath::Max(0.0, CameraDistance) / Reference,
+        AkUGCRpgPickLimits::MinScale, AkUGCRpgPickLimits::MaxScale);
+    OutLateral = AkUGCRpgPickLimits::BasePickRadius * DistanceScale;
+    // Only the depth axis feels the pitch: that is the whole difference from the circle.
+    OutDepth = OutLateral * PitchScaleFor(CameraPitchDegrees);
+}
+
+FName FAkUGCRpgClickSelect::ResolveEllipse(const TArray<FAkUGCRpgSelectCandidate>& Candidates,
+    const FVector2D& Click, double LateralRadius, double DepthRadius, double MaxScale)
+{
+    const double Lateral = FMath::Max(1.0, LateralRadius);
+    const double Depth = FMath::Max(1.0, DepthRadius);
+    const auto NormalizedDistance = [Lateral, Depth, &Click](const FAkUGCRpgSelectCandidate& Candidate)
+    {
+        const double Dx = (Candidate.Screen.X - Click.X) / Lateral;
+        const double Dy = (Candidate.Screen.Y - Click.Y) / Depth;
+        return FMath::Sqrt(Dx * Dx + Dy * Dy);
+    };
+    // Two passes, same as the circle: inside the pick ellipse first, then out to the wider reach ellipse.
+    FName Best;
+    double BestDistance = TNumericLimits<double>::Max();
+    for (const FAkUGCRpgSelectCandidate& Candidate : Candidates)
+    {
+        if (Candidate.bOccluded) { continue; }
+        const double Distance = NormalizedDistance(Candidate);
+        if (Distance > 1.0) { continue; }
+        if (Distance < BestDistance)
+        {
+            Best = Candidate.Id;
+            BestDistance = Distance;
+        }
+    }
+    if (!Best.IsNone())
+    {
+        return Best;
+    }
+    const double Reach = FMath::Max(1.0, MaxScale);
+    for (const FAkUGCRpgSelectCandidate& Candidate : Candidates)
+    {
+        if (Candidate.bOccluded) { continue; }
+        const double Distance = NormalizedDistance(Candidate);
+        if (Distance > Reach) { continue; }
+        if (Distance < BestDistance)
+        {
+            Best = Candidate.Id;
+            BestDistance = Distance;
+        }
+    }
+    return Best;
+}

@@ -109,6 +109,16 @@ struct AKUGCCORE_API FAkUGCRpgClickSelect
     static double PitchScaleFor(double CameraPitchDegrees);
 
     /**
+     * The pick area as an ellipse: lateral radius from the zoom alone, depth radius stretched by the pitch.
+     *
+     * With no camera roll the ground's near/far axis always projects onto screen Y, so the flat-view stretch belongs
+     * to the vertical axis only. Keeping it there is what stops a flat camera from grabbing a neighbour standing to
+     * the side of the unit the player actually pointed at.
+     */
+    static void ResolveEllipseRadii(double CameraDistance, double CameraPitchDegrees, double& OutLateral,
+        double& OutDepth);
+
+    /**
      * What a single click on the world selects.
      *
      * A click on a body the player cannot see selects nothing: the point of drawing units behind walls as hidden is
@@ -117,4 +127,13 @@ struct AKUGCCORE_API FAkUGCRpgClickSelect
      */
     static FName Resolve(const TArray<FAkUGCRpgSelectCandidate>& Candidates, const FVector2D& Click,
         double PickRadius = 80.0, double MaxRadius = 220.0);
+
+    /**
+     * The same selection, with an elliptical pick area: `Lateral` across the screen and `Depth` along it.
+     *
+     * A candidate's "distance" here is how far it sits inside the ellipse (0 at the centre, 1 on the edge), so the
+     * nearest visible body is the one the player is actually closest to, not the one nearest in raw pixels.
+     */
+    static FName ResolveEllipse(const TArray<FAkUGCRpgSelectCandidate>& Candidates, const FVector2D& Click,
+        double LateralRadius, double DepthRadius, double MaxScale = 2.75);
 };

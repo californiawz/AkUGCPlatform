@@ -1572,4 +1572,51 @@ bool FAkUGCRpgPickPitchTest::RunTest(const FString& Parameters)
         FName(TEXT("unit")));
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgPickEllipseTest,"AkUGC.Core.Rpg.PickEllipse",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgPickEllipseTest::RunTest(const FString& Parameters)
+{
+    auto Make = [](const TCHAR* Id, double X, double Y, bool bOccluded = false)
+    {
+        FAkUGCRpgSelectCandidate Candidate;
+        Candidate.Id = FName(Id);
+        Candidate.Screen = FVector2D(X, Y);
+        Candidate.bOccluded = bOccluded;
+        return Candidate;
+    };
+    const FVector2D Click(500.0, 400.0);
+
+    // Top-down: the depth stretch is 1, so the ellipse degenerates to the circle of the previous rounds.
+    double Lateral = 0.0, Depth = 0.0;
+    FAkUGCRpgClickSelect::ResolveEllipseRadii(AkUGCRpgPickLimits::ReferenceDistance, -90.0, Lateral, Depth);
+    TestEqual(TEXT("Top-down lateral radius is the base radius"), Lateral, AkUGCRpgPickLimits::BasePickRadius);
+    TestEqual(TEXT("Top-down depth equals lateral"), Depth, Lateral);
+    TestEqual(TEXT("A sideways candidate inside the circle is picked"), FAkUGCRpgClickSelect::ResolveEllipse(
+        { Make(TEXT("side"), 500.0 + 60.0, 400.0) }, Click, Lateral, Depth), FName(TEXT("side")));
+
+    // Flat camera: depth stretches, lateral does not. This is the whole point of the ellipse.
+    FAkUGCRpgClickSelect::ResolveEllipseRadii(AkUGCRpgPickLimits::ReferenceDistance, -20.0, Lateral, Depth);
+    TestTrue(TEXT("A flat view stretches the depth axis"), Depth > Lateral * 1.5);
+    TestEqual(TEXT("...but the lateral axis stays where it was"), Lateral, AkUGCRpgPickLimits::BasePickRadius);
+    // 300 px sideways is past the lateral reach (220) — the old isotropic circle would have stretched that reach to
+    // ~520 px and picked it. The same 300 px along the depth axis is still inside, because that axis is the one the
+    // flat camera actually stretches.
+    TestEqual(TEXT("A far sideways candidate is not picked"), FAkUGCRpgClickSelect::ResolveEllipse(
+        { Make(TEXT("side"), 800.0, 400.0) }, Click, Lateral, Depth), NAME_None);
+    TestEqual(TEXT("...while the same distance down the screen is picked"), FAkUGCRpgClickSelect::ResolveEllipse(
+        { Make(TEXT("depth"), 500.0, 700.0) }, Click, Lateral, Depth), FName(TEXT("depth")));
+
+    // Ordering follows the ellipse, not raw pixels: a body closer in pixels but further out in the ellipse loses.
+    FAkUGCRpgClickSelect::ResolveEllipseRadii(AkUGCRpgPickLimits::ReferenceDistance, -20.0, Lateral, Depth);
+    const FName Chosen = FAkUGCRpgClickSelect::ResolveEllipse(
+        { Make(TEXT("side_pixels"), 560.0, 400.0), Make(TEXT("depth_near"), 500.0, 430.0) }, Click, Lateral, Depth);
+    TestEqual(TEXT("The nearest body in the pick shape wins"), Chosen, FName(TEXT("depth_near")));
+
+    // Occlusion still applies, and an ellipse of nothing is still nothing.
+    TestEqual(TEXT("An occluded candidate is ignored"), FAkUGCRpgClickSelect::ResolveEllipse(
+        { Make(TEXT("hidden"), 500.0, 400.0, true) }, Click, Lateral, Depth), NAME_None);
+    TestEqual(TEXT("An empty list selects nothing"), FAkUGCRpgClickSelect::ResolveEllipse(
+        TArray<FAkUGCRpgSelectCandidate>(), Click, Lateral, Depth), NAME_None);
+    return true;
+}
 #endif

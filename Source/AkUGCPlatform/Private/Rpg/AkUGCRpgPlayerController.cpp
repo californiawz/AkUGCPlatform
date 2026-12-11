@@ -852,11 +852,12 @@ void AAkUGCRpgPlayerController::EndSelect()
                     Candidates.Add(Candidate);
                 }
                 // 拉远时单位只占几个像素，80px 会要求"点得像素级准"；按视距比例放大，拉近则收紧。
-                double PickRadius = AkUGCRpgPickLimits::BasePickRadius;
-                double MaxRadius = AkUGCRpgPickLimits::BaseMaxRadius;
-                FAkUGCRpgClickSelect::ResolveRadii(GetOverviewDistance(), GetOverviewPitch(), PickRadius, MaxRadius);
-                UnderCursor = FAkUGCRpgClickSelect::Resolve(Candidates, FVector2D(MouseX, MouseY), PickRadius,
-                    MaxRadius);
+                // 另外俯仰只拉长"视线方向"（屏幕纵向），横向保持——极平视角下不再顺手抓到旁边的单位。
+                double Lateral = AkUGCRpgPickLimits::BasePickRadius;
+                double Depth = AkUGCRpgPickLimits::BasePickRadius;
+                FAkUGCRpgClickSelect::ResolveEllipseRadii(GetOverviewDistance(), GetOverviewPitch(), Lateral, Depth);
+                UnderCursor = FAkUGCRpgClickSelect::ResolveEllipse(Candidates, FVector2D(MouseX, MouseY), Lateral,
+                    Depth);
             }
         }
         const FName Clicked = UnderCursor.IsNone() ? Hero : UnderCursor;
