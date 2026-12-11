@@ -232,8 +232,10 @@ private:
     FVector2D SelectionStart = FVector2D::ZeroVector;
     FVector2D SelectionEnd = FVector2D::ZeroVector;
     bool bAttackMoveArmed = false;
-    /** 中键拖拽：按下位置与上一次位置，位移差换算成相机平面的平移。 */
+    /** 中键拖拽：按下位置与上一次位置；横向调滚转、纵向平移。 */
     bool bPanning = false;
+    /** 拖拽期间滚转是否已被打开（`FAkUGCRpgCameraRoll::Dragged` 的开关出参）。 */
+    bool bCameraRollDragging = false;
     FVector2D LastPanMouse = FVector2D::ZeroVector;
     void HintMessage(const FString& Text);
     /** Ctrl+数字存编队、数字呼出编队——War3 的两条快捷键。 */

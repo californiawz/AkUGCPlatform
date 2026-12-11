@@ -216,14 +216,19 @@ void AAkUGCRpgPlayerController::Tick(float DeltaSeconds)
             const FVector2D Now(MouseX, MouseY);
             const FVector2D Delta = Now - LastPanMouse;
             LastPanMouse = Now;
+            // 横向拖拽 = 连续调滚转（比按步进舒服），纵向拖拽 = 平移。零位移不动任何东西。
+            const double Roll = GetOverviewRoll();
+            const double Rolled = FAkUGCRpgCameraRoll::Dragged(Roll, Delta.X, bCameraRollDragging);
+            if (!FMath::IsNearlyEqual(Rolled, Roll))
+            {
+                AdjustCameraRoll(static_cast<float>(Rolled - Roll));
+            }
             const float Yaw = PlayerCameraManager ? PlayerCameraManager->GetCameraRotation().Yaw : 0.0f;
             const FRotationMatrix YawMatrix(FRotator(0.0f, Yaw, 0.0f));
-            const FVector Right = YawMatrix.GetUnitAxis(EAxis::Y);
             const FVector Forward = YawMatrix.GetUnitAxis(EAxis::X);
             // 6 世界单位/像素：在默认视距下手感和推着画面走差不多，缩放后仍可用。
             constexpr float PanUnitsPerPixel = 6.0f;
-            SetOverviewFocus(GetOverviewFocus() + Right * (-Delta.X * PanUnitsPerPixel)
-                + Forward * (Delta.Y * PanUnitsPerPixel));
+            SetOverviewFocus(GetOverviewFocus() + Forward * (Delta.Y * PanUnitsPerPixel));
         }
     }
     auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr;

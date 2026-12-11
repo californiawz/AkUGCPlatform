@@ -107,6 +107,25 @@ struct AKUGCCORE_API FAkUGCRpgCameraRoll
         bInOutEnabled = true;
         return Clamp(CurrentRoll + DeltaDegrees);
     }
+
+    /** Degrees per pixel of horizontal drag: 300 px spans the whole band, which is a comfortable sweep. */
+    inline static constexpr double DegreesPerPixel = 0.15;
+
+    /**
+     * Continuous adjustment from a horizontal mouse drag.
+     *
+     * A zero-pixel drag changes nothing and does not switch the roll on: merely pressing the button in the middle of
+     * the screen must not tilt the camera. Any real drag implies "on" and stays inside the band.
+     */
+    static double Dragged(double CurrentRoll, double DeltaXPixels, bool& bInOutEnabled)
+    {
+        if (FMath::IsNearlyZero(DeltaXPixels))
+        {
+            return CurrentRoll;
+        }
+        bInOutEnabled = true;
+        return Clamp(CurrentRoll + DeltaXPixels * DegreesPerPixel);
+    }
 };
 
 namespace AkUGCRpgPickLimits

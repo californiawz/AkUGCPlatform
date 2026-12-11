@@ -1761,6 +1761,24 @@ bool FAkUGCRpgCameraRollTest::RunTest(const FString& Parameters)
     bEnabled = true;
     const double Off = FAkUGCRpgCameraRoll::Toggled(37.0, bEnabled);
     TestEqual(TEXT("Off means zero whatever the angle was"), Off, 0.0);
+
+    // Continuous drag: the middle button sweeps the roll instead of stepping it.
+    bEnabled = false;
+    const double Still = FAkUGCRpgCameraRoll::Dragged(12.0, 0.0, bEnabled);
+    TestEqual(TEXT("A drag of zero pixels changes nothing"), Still, 12.0);
+    TestFalse(TEXT("...and does not switch the roll on"), bEnabled);
+    const double Swept = FAkUGCRpgCameraRoll::Dragged(0.0, 40.0, bEnabled);
+    TestTrue(TEXT("A real drag turns the roll on"), bEnabled);
+    TestEqual(TEXT("...at the documented sensitivity"), Swept, 40.0 * FAkUGCRpgCameraRoll::DegreesPerPixel);
+    TestEqual(TEXT("Dragging left sweeps the other way"),
+        FAkUGCRpgCameraRoll::Dragged(0.0, -40.0, bEnabled), -40.0 * FAkUGCRpgCameraRoll::DegreesPerPixel);
+    // 300 px is the whole band, so a comfortable sweep can reach the limits but never pass them.
+    TestEqual(TEXT("A full-width sweep reaches the limit"),
+        FAkUGCRpgCameraRoll::Dragged(0.0, 300.0, bEnabled), FAkUGCRpgCameraRoll::LimitDegrees);
+    TestEqual(TEXT("...and stops there"), FAkUGCRpgCameraRoll::Dragged(0.0, 900.0, bEnabled),
+        FAkUGCRpgCameraRoll::LimitDegrees);
+    TestEqual(TEXT("Dragging from an adjusted angle keeps it"), FAkUGCRpgCameraRoll::Dragged(10.0, 20.0, bEnabled),
+        10.0 + 20.0 * FAkUGCRpgCameraRoll::DegreesPerPixel);
     return true;
 }
 #endif
