@@ -341,8 +341,8 @@
       "id": "tree_n1",
       "kind": "Tree",
       "location": {
-        "x": 1100,
-        "y": -900,
+        "x": 880,
+        "y": -760,
         "z": 0
       },
       "bBlocking": true,
@@ -354,7 +354,7 @@
       "kind": "Tree",
       "location": {
         "x": 780,
-        "y": -960,
+        "y": -860,
         "z": 0
       },
       "bBlocking": true,
@@ -365,8 +365,8 @@
       "id": "tree_n3",
       "kind": "Tree",
       "location": {
-        "x": 1260,
-        "y": -580,
+        "x": 1000,
+        "y": -640,
         "z": 0
       },
       "bBlocking": true,
@@ -377,8 +377,8 @@
       "id": "tree_n4",
       "kind": "Tree",
       "location": {
-        "x": 690,
-        "y": -520,
+        "x": 1040,
+        "y": -880,
         "z": 0
       },
       "bBlocking": true,
@@ -389,8 +389,8 @@
       "id": "tree_s1",
       "kind": "Tree",
       "location": {
-        "x": 1100,
-        "y": 900,
+        "x": 880,
+        "y": 760,
         "z": 0
       },
       "bBlocking": true,
@@ -402,7 +402,7 @@
       "kind": "Tree",
       "location": {
         "x": 780,
-        "y": 960,
+        "y": 860,
         "z": 0
       },
       "bBlocking": true,
@@ -413,8 +413,8 @@
       "id": "tree_s3",
       "kind": "Tree",
       "location": {
-        "x": 1260,
-        "y": 580,
+        "x": 1000,
+        "y": 640,
         "z": 0
       },
       "bBlocking": true,
@@ -425,8 +425,8 @@
       "id": "tree_s4",
       "kind": "Tree",
       "location": {
-        "x": 690,
-        "y": 520,
+        "x": 1040,
+        "y": 880,
         "z": 0
       },
       "bBlocking": true,

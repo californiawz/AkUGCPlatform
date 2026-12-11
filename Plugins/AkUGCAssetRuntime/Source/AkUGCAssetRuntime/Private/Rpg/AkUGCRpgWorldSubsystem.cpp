@@ -22,7 +22,7 @@ namespace
         // a road looks like a road instead of every patch sharing the floor's colour.
         static const TCHAR* const Paths[] = {
             TEXT("/Game/Village/Materials/Inst/MI_Ground_Grass.MI_Ground_Grass"),
-            TEXT("/Game/Village/Materials/Inst/MI_Ground_Dirt.MI_Ground_Dirt"),
+            TEXT("/Game/WoWAuthorized/OrcCitadel/M_OrcRoad.M_OrcRoad"),
             TEXT("/Game/Village/Materials/Inst/MI_River_Water.MI_River_Water"),
             TEXT("/Game/Village/Materials/Inst/MI_Path_Cobble.MI_Path_Cobble") };
         return Paths[KindIndex < UE_ARRAY_COUNT(Paths) ? KindIndex : 0];
