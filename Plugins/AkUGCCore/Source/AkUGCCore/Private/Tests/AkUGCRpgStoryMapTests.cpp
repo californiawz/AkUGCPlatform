@@ -8,6 +8,7 @@
 #include "Rpg/AkUGCRpgSelection.h"
 #include "Rpg/AkUGCRpgFormation.h"
 #include "Rpg/AkUGCRpgScreenSelect.h"
+#include "Rpg/AkUGCRpgAnimationSet.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -1932,6 +1933,34 @@ bool FAkUGCRpgUnitShapeTest::RunTest(const FString& Parameters)
     TestFalse(TEXT("A short colour is refused too"), FAkUGCRpgDocumentCodec::Validate(BadColour, &Error));
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgAnimationSetTest,"AkUGC.Core.Rpg.AnimationSet",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgAnimationSetTest::RunTest(const FString& Parameters)
+{
+    // The clip table is a rule about our content, so it is tested without a world: a wrong path here means a unit that
+    // silently stands still, which is exactly the bug this table exists to prevent.
+    FAkUGCRpgAnimationSet Gnoll;
+    TestTrue(TEXT("A gnoll model resolves"), FAkUGCRpgAnimationSet::ResolveForModel(
+        TEXT("/Game/WoWAuthorized/Creatures/Gnoll/SK_WoW_Gnoll.SK_WoW_Gnoll"), Gnoll));
+    TestTrue(TEXT("...with an idle clip"), Gnoll.Idle.Contains(TEXT("Gnoll")));
+    TestTrue(TEXT("...a walk clip"), Gnoll.Walk.Contains(TEXT("Run")));
+    TestTrue(TEXT("...and an attack clip"), Gnoll.Attack.Contains(TEXT("AttackUnarmed")));
+    TestEqual(TEXT("Idle is what plays when standing still"), Gnoll.ClipFor(false), Gnoll.Idle);
+    TestEqual(TEXT("Walk is what plays while moving"), Gnoll.ClipFor(true), Gnoll.Walk);
+
+    // The Fab character ships a single clip: it has to be reused for every state rather than animating nothing.
+    FAkUGCRpgAnimationSet Fab;
+    TestTrue(TEXT("A single-clip character resolves"), FAkUGCRpgAnimationSet::ResolveForModel(
+        TEXT("/Game/Fab/MedievalAssassinGirl/SK_MedievalAssassinGirl.SK_MedievalAssassinGirl"), Fab));
+    TestEqual(TEXT("...and reuses its only clip while moving"), Fab.ClipFor(true), Fab.Idle);
+
+    FAkUGCRpgAnimationSet Unknown;
+    TestFalse(TEXT("An unknown model resolves nothing"), FAkUGCRpgAnimationSet::ResolveForModel(
+        TEXT("/Game/Art/Materials/M_UnitBody"), Unknown));
+    TestFalse(TEXT("...and an empty path resolves nothing"), FAkUGCRpgAnimationSet::ResolveForModel(FString(), Unknown));
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgUnitModelTest,"AkUGC.Core.Rpg.UnitModel",
     EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
 bool FAkUGCRpgUnitModelTest::RunTest(const FString& Parameters)

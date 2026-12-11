@@ -1,4 +1,10 @@
 #include "Rpg/AkUGCRpgWorldSubsystem.h"
+#include "Rpg/AkUGCRpgAnimationSet.h"
+#include "Animation/AnimSequence.h"
+#include "Animation/AnimationAsset.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Engine/SkeletalMesh.h"
+#include "Animation/SkeletalMeshActor.h"
 
 #include "Animation/AnimSequence.h"
 #include "Components/StaticMeshComponent.h"
@@ -112,7 +118,7 @@ void UAkUGCRpgWorldSubsystem::ClearVisuals()
 
 void UAkUGCRpgWorldSubsystem::CloseProject()
 {
-    ClearVisuals(); bLoaded = false; bMoving = false; AttackReadyTime.Reset(); PreviousLocations.Reset();
+    ClearVisuals(); UnitClips.Reset(); PlayingClip.Reset(); bLoaded = false; bMoving = false; AttackReadyTime.Reset(); PreviousLocations.Reset();
     Runtime = FAkUGCRpgRuntime(); LastStatus.Reset();
 }
 
@@ -654,6 +660,39 @@ AActor* UAkUGCRpgWorldSubsystem::SpawnVisual(const FAkUGCRpgUnitState& Unit)
     // the pivot: imported meshes carry their own origin, unlike the engine primitives whose pivot is the centre.
     if (!Def->VisualModel.IsEmpty())
     {
+        // A skeletal mesh gets its own actor: it needs a SkeletalMeshComponent plus a play queue, which a static mesh
+        // actor cannot host. The clip set is resolved once here and cached, so the update loop only toggles idle/walk.
+        if (USkeletalMesh* SkelModel = LoadObject<USkeletalMesh>(nullptr, *Def->VisualModel))
+        {
+            auto* Actor = GetWorld()->SpawnActor<ASkeletalMeshActor>(Unit.Location + FVector(0, 0, 90), FRotator::ZeroRotator);
+            if (!Actor) { return nullptr; }
+            USkeletalMeshComponent* Skel = Actor->GetSkeletalMeshComponent();
+            Skel->SetMobility(EComponentMobility::Movable);
+            Skel->SetSkeletalMesh(SkelModel);
+            Skel->SetWorldScale3D(FVector(VisualScale));
+            Skel->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+            Skel->SetCollisionResponseToAllChannels(ECR_Ignore);
+            Skel->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
+            const FBoxSphereBounds SkelBounds = SkelModel->GetBounds();
+            VisualMeshOffsets.Add(Unit.Id, -90.0 - (SkelBounds.Origin.Z - SkelBounds.BoxExtent.Z) * VisualScale);
+            VisualMeshHeights.Add(Unit.Id, SkelBounds.BoxExtent.Z * 2.0 * VisualScale);
+            FAkUGCRpgAnimationSet Clips;
+            if (FAkUGCRpgAnimationSet::ResolveForModel(Def->VisualModel, Clips))
+            {
+                UnitClips.Add(Unit.Id, Clips);
+                Skel->SetAnimationMode(EAnimationMode::AnimationSingleNode);
+                if (UAnimSequence* Idle = LoadObject<UAnimSequence>(nullptr, *Clips.ClipFor(false)))
+                {
+                    Skel->PlayAnimation(Idle, true);
+                    PlayingClip.Add(Unit.Id, Idle);
+                }
+            }
+            // Registering here (not only at the end of the function) matters: the update loop looks the actor up by unit
+            // id, and an unregistered skeletal unit would be respawned every frame.
+            Visuals.Add(Unit.Id, Actor);
+            PreviousLocations.Add(Unit.Id, Unit.Location);
+            return Actor;
+        }
         if (UStaticMesh* Model = LoadObject<UStaticMesh>(nullptr, *Def->VisualModel))
         {
             auto* Actor = GetWorld()->SpawnActor<AStaticMeshActor>(Unit.Location + FVector(0, 0, 90), FRotator::ZeroRotator);
@@ -795,6 +834,28 @@ void UAkUGCRpgWorldSubsystem::UpdateVisuals()
         // Heightmap documents already carry the ground height in Location.Z; plateaus only raise the visual.
         const double StandingZ = FMath::Max(Drawn.Z, GroundHeightAt(Drawn));
         Actor->SetActorLocation(FVector(Drawn.X, Drawn.Y, StandingZ + 90.0 + VisualMeshOffsets.FindRef(Unit.Id)));
+        // Locomotion: a skeletal unit walks while it is actually translating, and idles otherwise. Reading the drawn
+        // movement keeps this in step with interpolation, so a guest and the host see the same state.
+        if (const FAkUGCRpgAnimationSet* Clips = UnitClips.Find(Unit.Id))
+        {
+            if (auto* SkelActor = Cast<ASkeletalMeshActor>(Actor))
+            {
+                const bool bUnitMoving = Movement.SizeSquared2D() > 1.0;
+                const FString& Wanted = Clips->ClipFor(bUnitMoving);
+                UAnimSequence* Current = PlayingClip.FindRef(Unit.Id);
+                if (!Wanted.IsEmpty() && (!Current || !Current->GetPathName().Equals(Wanted, ESearchCase::IgnoreCase)))
+                {
+                    if (UAnimSequence* Next = LoadObject<UAnimSequence>(nullptr, *Wanted))
+                    {
+                        if (USkeletalMeshComponent* Skel = SkelActor->GetSkeletalMeshComponent())
+                        {
+                            Skel->PlayAnimation(Next, true);
+                            PlayingClip.Add(Unit.Id, Next);
+                        }
+                    }
+                }
+            }
+        }
         if (Movement.SizeSquared2D() > 0.01) { Actor->SetActorRotation(FRotator(0,Movement.Rotation().Yaw,0)); }
         PreviousLocations.Add(Unit.Id,Drawn);
     }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Rpg/AkUGCRpgAnimationSet.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "Rpg/AkUGCRpgDocument.h"
 #include "Rpg/AkUGCRpgInterp.h"
@@ -164,6 +165,10 @@ private:
      */
     TMap<FName,double> VisualMeshOffsets;
     TMap<FName,double> VisualMeshHeights;
+    /** Skeletal units keep the clips that match their model, plus the clip currently playing, so the update loop only
+     *  swaps when the locomotion state actually changes. */
+    TMap<FName, FAkUGCRpgAnimationSet> UnitClips;
+    TMap<FName,class UAnimSequence*> PlayingClip;
     FVector PlayerMoveTarget = FVector::ZeroVector;
     bool bMoving = false;
     bool bLoaded = false;

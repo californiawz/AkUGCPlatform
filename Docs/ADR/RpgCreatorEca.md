@@ -2801,3 +2801,54 @@ Interchange 的 FBX 日志里**完全没有动画相关的翻译输出**（只�
 - 编译：`Result: Succeeded`。
 - 全量回归：`Automation RunTests AkUGC` **319/319**，0 失败（本轮没有改 C++，回归用于确认资产导入没有连带影响）。
 - PIE 截图**没拍**：动画没进引擎，拍出来只会是绑定姿势的静态单位，不如等动画通了再拍。
+
+## 第一百一十一轮：war3 资产下线 + 用工程内 Fab/WoW 素材把单位换成骨骼动画（引擎源码树损坏，编译链中断）
+
+**一、war3 资产按用户要求移除（已提交 `c4c8de8`）**
+
+删除 `Content/War3`（11 StaticMesh / 10 Texture2D / 8 Material / SkeletalMesh+Skeleton）与 `ArtSource/War3`（mdx、解码贴图、obj/mtl、grunt.fbx）；`VillageRpg.json` 回滚为 shape/color。`Tools/War3` 工具链与 Core/Runtime 的 `model` 字段保留（通用能力，模型缺失时回落 primitive）。
+
+**二、素材清点（用 AssetRegistry 实测，不是猜）**
+
+| 根目录 | 总数 | 关键内容 |
+| --- | --- | --- |
+| `/Game/Fab` | **7** | SkeletalMesh `SK_MedievalAssassinGirl` + Skeleton + **1 AnimSequence** + 4 MI |
+| `/Game/WoWAuthorized/Creatures` | **42** | 2 SkeletalMesh（Gnoll / UndeadSkeleton）+ 2 Skeleton + **34 AnimSequence**（Gnoll 有 `Run_V0`、`AttackUnarmed_V0/V1`、`Attack1H/2H`、`SpellCast`、`Stun` 等） |
+| `/Game/WoWAuthorized/Characters` | **79** | 3 SkeletalMesh + 3 Skeleton + **67 AnimSequence**（HumanFemale 有 `Walk`、`AttackUnarmed`、`Death`、`BattleRoar`…） |
+| `/Game/Village` | **380** | 模块化中世纪村落建筑件 |
+| `/Game/Fab` 角色尺寸 | 高 **180.9 cm**，originZ **90.4** | 直接按包围盒贴地即可 |
+
+结论：**不需要等 Fab 下载**——工程里已有的 Fab 角色 + WoW 生物就带完整动画，可直接把单位换成骨骼模型。截图里那批 Fab/Quixel 包（Paragon 系列、RPG Tiny Fantasy Forest、Stylized Nature Pack、Undead Pack、RPG FX Starter Pack）需要用户在 Epic Launcher 里点"添加到工程"才会落地，我这边无法代点。
+
+**三、实现（已编译通过、已跑全量回归）**
+
+| 改动 | 内容 |
+| --- | --- |
+| 新增 `FAkUGCRpgAnimationSet`（Core） | 模型路径 → idle/walk/attack 三条 clip 的规则表：Fab 角色（单 clip 复用）、Gnoll、HumanFemale 各一条；未知模型返回 false（保持绑定姿势而不是乱放别人的动画） |
+| `SpawnVisual`（Runtime） | 先试 `USkeletalMesh`：生成 `ASkeletalMeshActor`、按包围盒贴地、`SetAnimationMode(AnimationSingleNode)` 播 idle；静态模型与 primitive 两条老路径保持不变 |
+| `UpdateVisuals` | 用"画出来的位移 > 1cm"判定移动，切换 idle ↔ walk；只有状态变化才 `PlayAnimation`，不每帧重播 |
+| 地图 | hero→`SK_MedievalAssassinGirl`、斥候/重甲兵→`SK_WoW_Gnoll`、酋长→`SK_WoW_UndeadSkeleton`；`gen_map68.py` 同步 |
+| 测试 | 新增 `AkUGC.Core.Rpg.AnimationSet`（3 组规则 + 单 clip 复用 + 未知模型拒绝） |
+
+**四、已验证 / 未验证（必须如实区分）**
+
+- ✅ 编译：`Result: Succeeded`（日志 `Saved/Logs/RpgBuild111c.log`）。
+- ✅ 全量回归：`Automation RunTests AkUGC` **320/320**（319 + 新增 AnimationSet），日志 `Saved/Logs/RpgFull111b.log`。
+- ✅ PIE 真的生成了骨骼单位：脚本查询 PIE 世界，`SkeletalMeshActor_0…` 大量存在（PIE 截图 `Saved/AIAgent/screenshots/viewport_20261211-224900-193_*.png`）。
+- ⚠️ **发现并已修的问题**：第一次 PIE 里骨骼 actor 数量达到 300 —— 因为 `SpawnVisual` 只在函数末尾登记 `Visuals`，而我在骨骼分支提前 `return` 了，导致每帧重生成。修法是在骨骼分支里先 `Visuals.Add/PreviousLocations.Add` 再 return（这次修复包含在 `RpgBuild111c` 的编译里）。
+- ❌ **修复后的 PIE 计数没能复核**：第二次 PIE 的查询脚本 `GetPIEWorld()` 返回空（PIE 已停），随后引擎编译链就坏了（见下）。
+- ⚠️ 地图上的 model 字段用了 `visualScale 1.0` 触发了文档规则"等于默认值必须省略"，已修（回归从 2 个失败转全绿）。
+
+**五、阻塞：引擎源码树损坏，无法再编译（EULA 提醒）**
+
+- **Unreal Engine 受 `E:\AkStudio\UnrealEngine\LICENSE.txt` 的 EULA 约束**；使用这个引擎即表示同意该协议，并可能涉及 Epic 的分成或席位费用。
+- 现状：`E:\AkStudio\UnrealEngine` 的 git 工作区有 **16026 个已删除文件**（`git status` 里大量 ` D`），例如 `EpicGames.Build/System/Timeline.cs`、`UnrealBuildTool/System/SourceFileMetadataCache.cs`、`Platforms/Wasm/...`。
+- 后果：UBT（UnrealBuildTool）一旦触发自编译就会失败：`error CS0246: ITimelineEvent / SourceFileMetadataCache / WatchedFolder ...`，于是**任何 C++ 编译都无法进行**（连与本次改动无关的代码也编不了）。
+- 我已做的有限修复：从 `HEAD` 还原 `Timeline.cs` 和 UBT/Shared 下 22 个被删文件（用 `git show HEAD:<path>`，因为 `.git/index.lock` 被占用）。仍然缺 Wasm 平台等处的文件，UBT 仍编不过。
+- **建议**：在引擎仓库执行 `git checkout -- .`（或 `git restore .`）把 16k 个被删文件恢复出来——这会回到干净的 5.8.1 源码，然后重新构建 UBT 即可。这一步涉及引擎仓库，我没有替你执行。
+
+**六、下一步**
+
+1. 恢复引擎源码树 → 重新编译 → 复核"骨骼 actor 数量 = 4（英雄+斥候+重甲兵+酋长）"，并补一张近景 PIE 截图证明 idle/walk 切换。
+2. 已有素材能立刻升级场景：`/Game/Village` 380 个模块件替换现在的 primitive 建筑；`/Game/Fab/MedievalAssassinGirl` 的 4 个 MI 可做英雄换装。
+3. 若你想要截图里那批 Fab 包（Paragon、RPG Tiny Fantasy Forest、Stylized Nature Pack、Undead Pack、RPG FX Starter Pack），在 Epic Launcher 里对目标包点"添加到工程"→ 选 AkUGCPlatform，落地后我按同样的 `model` 字段接进去。
