@@ -1,6 +1,7 @@
 # converted from Village_Fenceshort.mdx
+mtllib Village_Fenceshort.mtl
 o Village_Fenceshort
-g Village_Fenceshort_g0
+g Village_Fenceshort
 usemtl Village_Fenceshort_g0
 v 4.99844 58.89930 64.82330
 v -9.66020 58.89930 64.95120

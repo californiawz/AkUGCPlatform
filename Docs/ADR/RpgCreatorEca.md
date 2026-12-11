@@ -2587,3 +2587,50 @@ MatPath = Friendly ? M_UnitBody : M_StoneWall;
 2. **P1**：给单位/英雄接上 war3 模型与贴图（`Grunt`→兽人步兵、`Hellscream`→英雄、`Shaman`→斥候替换），保留现有碰撞/寻路参数。
 3. **P2**：骨骼与动画（MDX 的 `BONE`/`SEQS` 已有，但需要做 FBX 导出并接 UE 骨架）—— 这是"用 war3 资产做英雄"的最后一块。
 4. **P3**：把绑定的兵种/建筑/装饰数据化，让地图 JSON 里能直接写 `warcraftModel: War3/Grunt`。
+
+## 第一百零六轮：BLP1-JPEG 贴图解码器（P0 打通）
+
+**问题**：上一轮抽样 120 个 BLP 里 59 个是 `content=0`（JPEG 负载），Pillow 一律 `cannot identify`。没有贴图，war3 的树（交叉片公告板）、单位、地形全是灰模。
+
+**破了三个坑（都是从字节里数出来的，不是猜的）**
+
+1. **共享头里的段长不可信**。`jpegHeaderSize=624` 的头部里，某个 DHT 声明 418 字节，但它的 Huffman 表按 `1+16+sum(counts)` 结构实际要 440 字节，多出 22 字节——照抄字节流，libjpeg 会在 804 处遇到 `FF DB` 时才发现"上一个段长度对不上"，直接报错。
+   → 改成**按表自身结构解析**（DQT 64/128 字节、DHT 1+16+符号数），只保留能刚好落到下一个 marker 的表。
+2. **帧头是零值占位**。文件里真有 `FF C0 00 00 00 00 ...`（SOF 全零），说明 Blizzard 的解码器自己补这一段。
+   → 用 BLP 头部里的宽高 + SOS 里的分量数**合成 SOF0**，量化表号按分量顺序给 0/1。
+3. **扫描数据不在 mipOffsets 处**。`mipOffsets[0]=1180` 落在表中间；真正的熵编码紧跟在 SOS 头之后（`sos+2+len`）。
+   → 从 SOS 头之后取到 EOI。
+
+**色彩**：解出来是 **4 分量（CMYK）**，实测第 4 通道不是 K 而是**覆盖率**：该通道 255 的地方正是树冠/草皮要透明的区域。所以 `RGB = 255-CMY`、`A = 255-K`。
+
+**验证（真实结果）**
+
+| 贴图 | 结果 |
+| --- | --- |
+| `TerrainArt/Ashenvale/Ashen_Grass.blp` | 512×256，解出暗色林地草皮 + 透明切块 |
+| `ReplaceableTextures/AshenvaleTree/AshenCanopyTree.blp` | 256×256，树冠 + 树干 |
+| `units/Orc/Grunt/Grunt.blp` | 256×256，兽人步兵皮肤（绿皮、肩甲、斧柄） |
+
+**工程改动**
+
+- `Tools/War3/extract_war3_assets.py`：新增 `_decode_jpeg_blp1`（结构解析表 + 合成 SOF + SOS 后取扫描 + CMYK/覆盖率转 RGBA）；BLP1 调色板的调色板偏移修正为 156。
+- `Tools/War3/mdx_to_obj.py`：`TEXS` 改成 268 字节定长条目（4 字节 replaceable id + 260 字节路径 + 4 字节 flags，**没有 count 前缀**）；材质 `LAYS` 直接按层记录走（嵌套 chunk 的长度和外壳不符会截断最后一层）；geoset 的 `MATS` 改在连续块遍历里读（原来的字符串搜索会命中顶点数据里的假 `MATS`，算出 19 这种越界材质号）。
+- `Tools/War3/build_war3_assets.py`（新）：给每个模型自动取贴图 → PNG → OBJ/MTL（`map_Kd` 用扁平 `tex/xxx.png`，避免 `..` 逃出导入目录）。
+- `Tools/War3/preview_obj.py`：支持按 MTL 采样贴图（屏幕→UV 仿射解算），引擎外先看效果。
+
+**导入 UE**
+
+- 模型：11 个（改成每模型一个 `g` 组，导入即 **1 个 StaticMesh**，不再按 geoset 裂成 8 个）。
+- 贴图：10 个 Texture2D → `/Game/War3/Textures`（`TEXTUREGROUP_Character` / `_World`）。
+- 坑：`compression_settings: "Default"` 会被拒，正确值是 `TC_Default`（不传也行，工具会补默认）。
+
+**验证**
+
+- 编译：`Result: Succeeded`（22.4s）。
+- 全量回归：`Automation RunTests AkUGC` **318/318，0 失败**。
+
+**仍存在的缺口**
+
+1. 少数特效贴图解不出：`Textures/Tornado1.blp`、`Tornado2b.blp`（`no frame header or scan header`）、`Dust3.blp`（调色板长度越界）——都是法术特效，不影响单位/建筑。
+2. `AshenTree0/1` 的 `TEXS` 是空的（用 replaceable 占位），树目前没有绑定贴图；后续在场景绑定时用 `T_War3AshenCanopy` 显式指定。
+3. 贴图接进材质还没做：OBJ 导入器不吃 MTL，需要给单位/建筑建一套 `M_War3_*` 材质（BaseColor=T_War3*，Masked+两面临好用于树/栅栏），这是下一轮的活。

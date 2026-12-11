@@ -51,22 +51,25 @@ def numbers(payload: bytes, fmt: str, components: int = 1) -> list:  # legacy he
 
 
 def read_textures(chunks: list[tuple[str, bytes]]) -> list[str]:
+    """TEXS holds 268-byte entries (a 260-byte path, then replaceable id and flags) with no count prefix."""
     payload = next((body for tag, body in chunks if tag == "TEXS"), None)
-    if not payload or len(payload) < 4:
+    if not payload:
         return []
-    count = struct.unpack_from("<I", payload, 0)[0]
     textures = []
-    stride = 268  # 260-byte path + replaceable id + flags
-    for index in range(count):
-        start = 4 + index * stride
-        if start + 260 > len(payload):
-            break
-        textures.append(payload[start : start + 260].split(b"\x00", 1)[0].decode("utf-8", "ignore"))
+    for start in range(0, len(payload) - 267, 268):
+        # Each entry starts with a 4-byte replaceable id, then the 260-byte path, then flags. Empty paths keep their
+        # slot: material layers index into this list positionally.
+        path = payload[start + 4 : start + 264].split(b"\x00", 1)[0].decode("utf-8", "ignore").strip()
+        textures.append(path)
     return textures
 
 
 def read_materials(chunks: list[tuple[str, bytes]]) -> list[list[dict]]:
-    """One entry per material, each a list of layers carrying a texture index."""
+    """One entry per material, each a list of layers carrying a texture index.
+
+    The layer list is read by walking the layer records directly: the nested LAYS chunk's size field does not always match
+    the enclosing material's size, so framing it as a chunk truncates the last layer.
+    """
     payload = next((body for tag, body in chunks if tag == "MTLS"), None)
     if not payload:
         return []
@@ -74,23 +77,22 @@ def read_materials(chunks: list[tuple[str, bytes]]) -> list[list[dict]]:
     offset = 0
     while offset + 12 <= len(payload):
         size = struct.unpack_from("<I", payload, offset)[0]
-        if size < 12:
+        if size < 12 or offset + size > len(payload):
             break
         entry = payload[offset : offset + size]
         layers = []
-        for tag, body in read_chunks(entry[12:]):
-            if tag != "LAYS" or len(body) < 4:
-                continue
-            layer_count = struct.unpack_from("<I", body, 0)[0]
-            cursor = 4
+        tag_at = entry.find(b"LAYS", 12)
+        if tag_at >= 0 and tag_at + 8 <= len(entry):
+            layer_count = struct.unpack_from("<I", entry, tag_at + 4)[0]
+            cursor = tag_at + 8
             for _ in range(layer_count):
-                if cursor + 4 > len(body):
+                if cursor + 28 > len(entry):
                     break
-                layer_size = struct.unpack_from("<I", body, cursor)[0]
-                if layer_size < 24 or cursor + layer_size > len(body):
+                layer_size = struct.unpack_from("<I", entry, cursor)[0]
+                if layer_size < 28:
                     break
-                texture_id = struct.unpack_from("<I", body, cursor + 12)[0]
-                alpha = struct.unpack_from("<f", body, cursor + 24)[0]
+                texture_id = struct.unpack_from("<I", entry, cursor + 12)[0]
+                alpha = struct.unpack_from("<f", entry, cursor + 24)[0]
                 layers.append({"texture": texture_id, "alpha": alpha})
                 cursor += layer_size
         materials.append(layers)
@@ -142,6 +144,7 @@ def read_geosets_in(payload: bytes) -> list[dict]:
         primitive_types: list[int] = []
         primitive_counts: list[int] = []
         indices: list[int] = []
+        material_id = 0
         while cursor + 8 <= len(payload):
             tag = payload[cursor : cursor + 4]
             count = struct.unpack_from("<I", payload, cursor + 4)[0]
@@ -158,6 +161,9 @@ def read_geosets_in(payload: bytes) -> list[dict]:
                 cursor += 8 + count
             elif tag in (b"MTGC", b"MTGS"):
                 cursor += 8 + count * (4 if tag == b"MTGC" else 2)
+            elif tag == b"MATS":
+                material_id = struct.unpack_from("<I", payload, cursor + 8)[0]
+                cursor += 12
             else:
                 break
 
@@ -170,10 +176,7 @@ def read_geosets_in(payload: bytes) -> list[dict]:
             if uv_count > 0 and uv_start + 8 + uv_count * 8 <= len(window):
                 uvs = list(struct.unpack_from(f"<{uv_count * 2}f", window, uv_start + 8))
 
-        material_id = 0
-        mat_start = window.find(b"MATS")
-        if mat_start >= 0 and mat_start + 12 <= len(window):
-            material_id = struct.unpack_from("<I", window, mat_start + 8)[0]
+        material_id = material_id  # already read while walking MATS in the chunk sequence
 
         triangles: list[tuple[int, int, int]] = []
         index_cursor = 0
@@ -223,7 +226,11 @@ def write_obj(mdx_path: str, out_path: str, texture_dir: str) -> tuple[int, int]
         raise ValueError("no GEOS chunk")
 
     stem = os.path.splitext(os.path.basename(mdx_path))[0]
-    lines = [f"# converted from {os.path.basename(mdx_path)}", f"o {stem}"]
+    lines = [
+        f"# converted from {os.path.basename(mdx_path)}",
+        f"mtllib {stem}.mtl",
+        f"o {stem}",
+    ]
     vertex_base = 1
     uv_base = 1
     material_entries: list[tuple[str, str]] = []
@@ -236,7 +243,9 @@ def write_obj(mdx_path: str, out_path: str, texture_dir: str) -> tuple[int, int]
             if 0 <= texture_id < len(textures):
                 texture_path = textures[texture_id].replace("\\", "/")
         material_name = f"{stem}_g{geoset_index}"
-        lines.append(f"g {material_name}")
+        # One object per model: separate `g` groups make some importers emit a mesh asset per geoset.
+        if geoset_index == 0:
+            lines.append(f"g {stem}")
         lines.append(f"usemtl {material_name}")
         material_entries.append((material_name, texture_path))
 

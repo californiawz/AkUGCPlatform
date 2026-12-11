@@ -1,6 +1,7 @@
 # converted from AshenRock1.mdx
+mtllib AshenRock1.mtl
 o AshenRock1
-g AshenRock1_g0
+g AshenRock1
 usemtl AshenRock1_g0
 v -81.72840 0.50515 -81.89190
 v 80.27140 0.50515 -81.89190

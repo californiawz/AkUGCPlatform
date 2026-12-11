@@ -18,32 +18,76 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 
-def load_obj(path: str) -> tuple[np.ndarray, list[tuple[int, int, int]]]:
+def load_obj(path: str) -> tuple[np.ndarray, list[tuple[int, int, int]], np.ndarray, dict[str, str]]:
     vertices: list[tuple[float, float, float]] = []
+    uvs: list[tuple[float, float]] = []
     faces: list[tuple[int, int, int]] = []
+    face_uvs: list[tuple[int, int, int]] = []
+    material_order: list[str] = []
+    face_material: list[str] = []
+    textures: dict[str, str] = {}
+    current = ""
     with open(path, "r", encoding="utf-8", errors="ignore") as handle:
         for line in handle:
             if line.startswith("v "):
                 parts = line.split()
                 vertices.append((float(parts[1]), float(parts[2]), float(parts[3])))
+            elif line.startswith("vt "):
+                parts = line.split()
+                uvs.append((float(parts[1]), float(parts[2])))
+            elif line.startswith("usemtl "):
+                current = line.split(maxsplit=1)[1].strip()
+                material_order.append(current)
+            elif line.startswith("mtllib "):
+                mtl_path = os.path.join(os.path.dirname(path), line.split(maxsplit=1)[1].strip())
+                if os.path.exists(mtl_path):
+                    name = ""
+                    with open(mtl_path, "r", encoding="utf-8", errors="ignore") as mtl:
+                        for mtl_line in mtl:
+                            if mtl_line.startswith("newmtl "):
+                                name = mtl_line.split(maxsplit=1)[1].strip()
+                            elif mtl_line.startswith("map_Kd ") and name:
+                                candidate = mtl_line.split(maxsplit=1)[1].strip()
+                                full = os.path.join(os.path.dirname(mtl_path), candidate)
+                                if os.path.exists(full):
+                                    textures[name] = full
             elif line.startswith("f "):
-                indices = [int(token.split("/")[0]) - 1 for token in line.split()[1:]]
-                for corner in range(1, len(indices) - 1):
-                    faces.append((indices[0], indices[corner], indices[corner + 1]))
-    return np.array(vertices, dtype=np.float64), faces
+                tokens = line.split()[1:]
+                vertex_ids = [int(token.split("/")[0]) - 1 for token in tokens]
+                uv_ids = []
+                for token in tokens:
+                    pieces = token.split("/")
+                    uv_ids.append(int(pieces[1]) - 1 if len(pieces) > 1 and pieces[1] else -1)
+                for corner in range(1, len(vertex_ids) - 1):
+                    faces.append((vertex_ids[0], vertex_ids[corner], vertex_ids[corner + 1]))
+                    face_uvs.append((uv_ids[0], uv_ids[corner], uv_ids[corner + 1]))
+                    face_material.append(current)
+    return np.array(vertices, dtype=np.float64), faces, np.array(uvs, dtype=np.float64), {
+        "textures": textures,
+        "uvs": np.array(face_uvs, dtype=np.int64).reshape(-1, 3),
+        "materials": face_material,
+    }
+
+
+def load_texture(path: str) -> np.ndarray:
+    image = Image.open(path).convert("RGBA")
+    return np.array(image)
 
 
 def render(path: str, size: int = 320, yaw: float = math.radians(35.0)) -> Image.Image:
-    vertices, faces = load_obj(path)
+    vertices, faces, uv_values, extra = load_obj(path)
     image = Image.new("RGB", (size, size), (24, 26, 32))
     if len(vertices) == 0 or not faces:
         return image
+
+    textures = {name: load_texture(file) for name, file in extra["textures"].items()}
+    face_uvs = extra["uvs"]
+    face_material = extra["materials"]
 
     cos_y, sin_y = math.cos(yaw), math.sin(yaw)
     rotation = np.array([[cos_y, 0, sin_y], [0, 1, 0], [-sin_y, 0, cos_y]])
     rotated = vertices @ rotation.T
 
-    # Isometric tilt, then an orthographic fit into the tile.
     tilt = math.radians(20.0)
     screen_x = rotated[:, 0]
     screen_y = -(rotated[:, 2] * math.cos(tilt) - rotated[:, 1] * math.sin(tilt))
@@ -60,19 +104,63 @@ def render(path: str, size: int = 320, yaw: float = math.radians(35.0)) -> Image
     light = light / np.linalg.norm(light)
     for index in order:
         a, b, c = faces[index]
-        triangle = np.array(vertices[[a, b, c]])
+        triangle = vertices[[a, b, c]]
         normal = np.cross(triangle[1] - triangle[0], triangle[2] - triangle[0])
         length = np.linalg.norm(normal)
         if length < 1e-9:
             continue
-        shade = 0.35 + 0.65 * abs(float(np.dot(normal / length, light)))
-        colour = (int(150 * shade + 30), int(158 * shade + 32), int(150 * shade + 40))
+        shade = 0.45 + 0.55 * abs(float(np.dot(normal / length, light)))
         points = [(float(px[vertex]), float(py[vertex])) for vertex in (a, b, c)]
+        uv_index = face_uvs[index]
+        texture = textures.get(face_material[index])
+        if texture is not None and min(uv_index) >= 0 and max(uv_index) < len(uv_values):
+            try:
+                mask = Image.new("L", (size, size), 0)
+                ImageDraw.Draw(mask).polygon(points, fill=255)
+                box = (
+                    int(min(point[0] for point in points)) - 1,
+                    int(min(point[1] for point in points)) - 1,
+                    int(max(point[0] for point in points)) + 2,
+                    int(max(point[1] for point in points)) + 2,
+                )
+                if box[2] - box[0] < 2 or box[3] - box[1] < 2:
+                    raise ValueError("tiny")
+                coords = np.array([uv_values[uv] for uv in uv_index], dtype=np.float32)
+                source = tuple(int(round(value * 2)) for value in coords.min(axis=0)) + tuple(
+                    int(round(value * 2)) for value in coords.max(axis=0)
+                )
+                # Solve for UV as an affine function of screen position, i.e. the inverse of the projection.
+                screen_matrix = np.array([[point[0], point[1], 1.0] for point in points], dtype=np.float64)
+                coords = np.array([uv_values[uv] for uv in uv_index], dtype=np.float64)
+                try:
+                    coeffs = np.linalg.solve(screen_matrix, coords)
+                except np.linalg.LinAlgError:
+                    raise ValueError("degenerate triangle")
+                height, width = texture.shape[:2]
+                patch = []
+                for x in range(box[0], box[2]):
+                    row = []
+                    for y in range(box[1], box[3]):
+                        u = coeffs[0, 0] * x + coeffs[1, 0] * y + coeffs[2, 0]
+                        v = coeffs[0, 1] * x + coeffs[1, 1] * y + coeffs[2, 1]
+                        tx = int(u * width) % width
+                        ty = int((1.0 - v) * height) % height
+                        pixel = texture[ty, tx]
+                        row.append((int(pixel[0] * shade), int(pixel[1] * shade), int(pixel[2] * shade)))
+                    patch.append(row)
+                patch_image = Image.new("RGB", (box[2] - box[0], box[3] - box[1]))
+                patch_image.putdata([pixel for column in patch for pixel in column])
+                image.paste(patch_image, (box[0], box[1]), mask.crop(box))
+                continue
+            except Exception:
+                pass
+        colour = (int(150 * shade + 30), int(158 * shade + 32), int(150 * shade + 40))
         draw.polygon(points, fill=colour)
         draw.line(points + [points[0]], fill=(20, 22, 28), width=1)
 
     draw.text((8, 6), os.path.basename(path), fill=(230, 230, 230))
-    draw.text((8, size - 18), f"{len(vertices)}v {len(faces)}t", fill=(150, 150, 160))
+    textured = sum(1 for name in face_material if name in textures)
+    draw.text((8, size - 18), f"{len(vertices)}v {len(faces)}t tex={textured}", fill=(150, 150, 160))
     return image
 
 

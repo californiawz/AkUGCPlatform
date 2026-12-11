@@ -151,16 +151,161 @@ def _decode_dxt(payload: bytes, width: int, height: int, four_cc: str) -> Image.
     return Image.fromarray(rgba, "RGBA")
 
 
+def _rebuild_jpeg_tables(payload: bytes, start: int, stop: int) -> bytes:
+    """Collects the quantisation and Huffman tables that parse cleanly.
+
+    WC3 blp1-JPEG keeps a shared header whose segment length fields are not trustworthy: one DHT claims 418 bytes but its
+    tables run past that, so a verbatim copy makes libjpeg choke ("bogus marker"). Tables are therefore parsed by their own
+    structure (64/128 bytes per quant table, 1+16+symbol count per Huffman table) and only the ones that land exactly on a
+    marker are kept.
+    """
+    quant: dict[int, bytes] = {}
+    huffman: dict[tuple[int, int], bytes] = {}
+
+    pos = start
+    while pos + 4 <= stop:
+        if payload[pos] != 0xFF:
+            pos += 1
+            continue
+        marker = payload[pos + 1]
+        if marker not in (0xC4, 0xDB):
+            pos += 2
+            continue
+        cursor = pos + 4
+        end = pos + 2 + struct.unpack(">H", payload[pos + 2 : pos + 4])[0]
+        local_quant: list[tuple[int, bytes]] = []
+        local_huffman: list[tuple[tuple[int, int], bytes]] = []
+        ok = True
+        while cursor < end:
+            if marker == 0xDB:
+                pq_tq = payload[cursor]
+                size = 128 if pq_tq >> 4 else 64
+                if cursor + 1 + size > end:
+                    ok = False
+                    break
+                local_quant.append((pq_tq & 0x0F, payload[cursor + 1 : cursor + 1 + size]))
+                cursor += 1 + size
+            else:
+                tc_th = payload[cursor]
+                counts = payload[cursor + 1 : cursor + 17]
+                total = int(sum(counts))
+                if total > 256 or cursor + 17 + total > end:
+                    ok = False
+                    break
+                local_huffman.append(
+                    ((tc_th >> 4, tc_th & 0x0F), payload[cursor + 1 : cursor + 17 + total])
+                )
+                cursor += 17 + total
+        if not ok:
+            try:
+                # The claimed length is often short; retry against the next marker instead of the declared end.
+                following = payload.find(b"\xff", end)
+                while following > 0 and following + 1 < len(payload) and payload[following + 1] in (0x00, 0xFF):
+                    following = payload.find(b"\xff", following + 1)
+                if following <= 0:
+                    raise ValueError("no marker")
+                end = following
+                cursor = pos + 4
+                local_quant.clear()
+                local_huffman.clear()
+                while cursor < end:
+                    if marker == 0xDB:
+                        pq_tq = payload[cursor]
+                        size = 128 if pq_tq >> 4 else 64
+                        local_quant.append((pq_tq & 0x0F, payload[cursor + 1 : cursor + 1 + size]))
+                        cursor += 1 + size
+                    else:
+                        tc_th = payload[cursor]
+                        counts = payload[cursor + 1 : cursor + 17]
+                        total = int(sum(counts))
+                        if total > 256:
+                            raise ValueError("symbol overflow")
+                        local_huffman.append(
+                            ((tc_th >> 4, tc_th & 0x0F), payload[cursor + 1 : cursor + 17 + total])
+                        )
+                        cursor += 17 + total
+            except Exception:
+                pos = max(pos + 2, end)
+                continue
+        for table_id, body in local_quant:
+            quant.setdefault(table_id, body)
+        for key, body in local_huffman:
+            huffman.setdefault(key, body)
+        pos = max(pos + 2, end)
+
+    out = bytearray()
+    for table_id in sorted(quant):
+        out += b"\xff\xdb" + struct.pack(">H", 67) + bytes([table_id]) + quant[table_id]
+    if huffman:
+        body = bytearray()
+        for key in sorted(huffman):
+            counts = huffman[key][:16]
+            symbols = huffman[key][16:]
+            if len(counts) != 16:
+                continue
+            body += bytes([(key[0] << 4) | key[1]]) + counts + symbols
+        if body:
+            out += b"\xff\xc4" + struct.pack(">H", len(body) + 2) + bytes(body)
+    return bytes(out)
+
+
+def _decode_jpeg_blp1(payload: bytes, width: int, height: int) -> Image.Image:
+    """BLP1 with a JPEG payload.
+
+    The file keeps a shared table block followed by a zeroed frame header (Blizzard fills it at runtime) and the raw scan
+    data. Rebuilding means: keep the tables that parse, write our own SOF from the BLP header, then append the scan from
+    just after the SOS header.
+    """
+    stub = payload.find(b"\xff\xc0\x00\x00", 160)
+    if stub < 0:
+        stub = payload.find(b"\xff\xc0", 160)
+    sos = payload.find(b"\xff\xda", stub if stub > 0 else 160)
+    if stub < 0 or sos < 0:
+        raise ValueError("no frame header or scan header")
+    sos_length = struct.unpack(">H", payload[sos + 2 : sos + 4])[0]
+    scan_start = sos + 2 + sos_length
+    scan_end = len(payload)
+    terminator = payload.find(b"\xff\xd9", scan_start)
+    if terminator > 0:
+        scan_end = terminator + 2
+
+    tables = _rebuild_jpeg_tables(payload, 160, stub)
+    if not tables:
+        raise ValueError("no usable tables")
+
+    components = payload[sos + 4] if sos + 4 < len(payload) else 3
+    frame = bytearray(struct.pack(">BHHB", 8, height, width, components))
+    for index in range(components):
+        component_id = payload[sos + 5 + index * 2]
+        frame += bytes([component_id, 0x11, 0 if index == 0 else 1])
+
+    stream = b"\xff\xd8" + tables
+    stream += b"\xff\xc0" + struct.pack(">H", len(frame) + 2) + bytes(frame)
+    stream += payload[sos : sos + 2 + sos_length]
+    stream += payload[scan_start:scan_end]
+    if not stream.endswith(b"\xff\xd9"):
+        stream += b"\xff\xd9"
+
+    image = Image.open(io.BytesIO(stream))
+    image.load()
+    if image.mode != "CMYK":
+        return image.convert("RGBA")
+
+    # Blizzard stores the colour as CMY and the fourth (K) component as coverage: 255 there means fully transparent.
+    data = np.array(image)
+    colour = np.dstack([255 - data[:, :, 0], 255 - data[:, :, 1], 255 - data[:, :, 2]]).astype(np.uint8)
+    alpha = (255 - data[:, :, 3]).astype(np.uint8)
+    rgba = np.dstack([colour, alpha])
+    return Image.fromarray(rgba, "RGBA")
+
+
 def blp_to_png(payload: bytes) -> Image.Image:
     magic = payload[:4]
     if magic == b"BLP1":
         content, alpha_bits, width, height = struct.unpack("<IIII", payload[4:20])
         if content == 0:
-            # JPEG payload, prefixed by its own length.
-            jpeg_size = struct.unpack("<I", payload[20:24])[0]
-            jpeg = payload[24 : 24 + jpeg_size]
-            return Image.open(io.BytesIO(jpeg)).convert("RGBA")
-        return _decode_paletted(payload, width, height, alpha_bits, 20 + 4 * 256 - 4 * 256 + 0)
+            return _decode_jpeg_blp1(payload, width, height)
+        return _decode_paletted(payload, width, height, alpha_bits, 156)
     if magic == b"BLP2":
         kind, compression, alpha_bits, alpha_type, has_mips = struct.unpack("<BBBB I", payload[4:12])
         width, height = struct.unpack("<II", payload[12:20])

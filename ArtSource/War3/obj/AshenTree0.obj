@@ -1,6 +1,7 @@
 # converted from AshenTree0.mdx
+mtllib AshenTree0.mtl
 o AshenTree0
-g AshenTree0_g0
+g AshenTree0
 usemtl AshenTree0_g0
 v -3.49948 0.56993 28.02790
 v 13.02420 144.74200 19.55170
@@ -135,7 +136,6 @@ f 41/41 43/43 42/42
 f 42/42 43/43 44/44
 f 44/44 43/43 45/45
 f 45/45 43/43 41/41
-g AshenTree0_g1
 usemtl AshenTree0_g1
 v -1.68533 12.03910 -85.59670
 v 28.46240 12.03910 7.18852

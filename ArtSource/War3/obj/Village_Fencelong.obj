@@ -1,6 +1,7 @@
 # converted from Village_Fencelong.mdx
+mtllib Village_Fencelong.mtl
 o Village_Fencelong
-g Village_Fencelong_g0
+g Village_Fencelong
 usemtl Village_Fencelong_g0
 v -2.73323 74.55180 -126.33300
 v -9.60486 64.55030 -126.33300
