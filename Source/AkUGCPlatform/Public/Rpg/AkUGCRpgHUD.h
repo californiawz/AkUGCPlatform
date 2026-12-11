@@ -22,6 +22,8 @@ class AKUGCPLATFORM_API AAkUGCRpgHUD : public AHUD
     GENERATED_BODY()
 public:
     virtual void DrawHUD() override;
+    /** Drops the per-frame caches (dialog hits, drawn panel id) instead of leaving them to a dying world. */
+    virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
     /** Dialog drawn last frame, or NAME_None when no authored dialog is visible. Clicks are modal while set. */
     FName GetDrawnDialogId() const { return DrawnDialogId; }

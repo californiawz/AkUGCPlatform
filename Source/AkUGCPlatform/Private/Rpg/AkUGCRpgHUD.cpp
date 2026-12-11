@@ -45,6 +45,13 @@ namespace AkUGCRpgHUDPrivate
     }
 }
 
+void AAkUGCRpgHUD::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+    DialogHits.Reset();
+    DrawnDialogId = NAME_None;
+    Super::EndPlay(EndPlayReason);
+}
+
 void AAkUGCRpgHUD::DrawHUD()
 {
     using namespace AkUGCRpgHUDPrivate;

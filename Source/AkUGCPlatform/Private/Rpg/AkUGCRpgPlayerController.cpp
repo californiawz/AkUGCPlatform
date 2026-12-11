@@ -117,8 +117,22 @@ namespace
 
 void AAkUGCRpgPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
-    // The panel is a widget on the viewport, so it has to go before the controller that feeds it does.
+    // The panel is a widget on the viewport, so it has to go before the controller that feeds it does. The explicit
+    // resets cover the paths where ShowLobbyPanel returns early (no viewport, not the local controller): a widget left
+    // holding this controller would keep it - and through it the world - alive after teardown.
     ShowLobbyPanel(false);
+    if (LobbyWidget.IsValid())
+    {
+        if (UWorld* World = GetWorld())
+        {
+            if (UGameViewportClient* Viewport = World->GetGameViewport())
+            {
+                Viewport->RemoveViewportWidgetContent(LobbyWidget.ToSharedRef());
+            }
+        }
+    }
+    LobbyWidget.Reset();
+    LobbyPanel.Reset();
     // Leaving frees the seat: the relay turns a departed peer into an idling slot instead of a frozen match.
     if (auto* Net = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgNetSubsystem>() : nullptr)
     {

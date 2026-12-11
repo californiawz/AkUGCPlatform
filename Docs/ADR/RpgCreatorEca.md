@@ -2089,3 +2089,32 @@ Fatal error: [EditorServer.cpp:1951] World Memory Leaks: 2 leaks objects and pac
 
 - 探针测试是**临时诊断工具**，修好后应删除（已在注释里注明）。
 - 本轮没有改任何玩法/网络代码，只加了诊断与证据。
+
+## 第九十三轮：按嫌疑盲修世界泄漏（相机 / 面板 / HUD / 可视体）
+
+**背景**：编辑器在 **PIE 停止**与**编辑器内换图**时必崩（`World Memory Leaks: 2`），而 headless 复现不出来（第九十二轮结论）。拿不到对象名，于是按"交互式独有的持有者"逐项加显式清理。
+
+**四处改动**
+
+1. **视口相机（最可疑）**：`AAkUGCPlayerController` 在 `BeginPlay` 里 `SpawnActor<ACameraActor>` 出一台俯视相机，之前**从不销毁**——它不属于任何 Actor，世界拆掉时它就成了"活过世界的对象"。现在 `AAkUGCPlayerController::EndPlay` 里 `OverviewCamera->Destroy()` 并置空。
+   - 注意：该类**已有一个** `EndPlay`（`AkUGCPlayerWorkLibrary.cpp` 里处理注册请求取消），本轮把清理并入同一个定义，避免重复定义（编译时踩到了这个坑）。
+2. **大厅面板**：`ShowLobbyPanel(false)` 在"没有视口/不是本地控制器"时会提前返回，导致 `LobbyWidget` 可能留在视口里、并持有控制器引用。`AAkUGCRpgPlayerController::EndPlay` 现在**无条件**执行 `RemoveViewportWidgetContent` + `LobbyWidget.Reset()` + `LobbyPanel.Reset()`。
+3. **HUD**：新增 `AAkUGCRpgHUD::EndPlay`，清空 `DialogHits` 与 `DrawnDialogId`，不留指向垂死世界的每帧缓存。
+4. **世界可视体（真 bug）**：`UAkUGCRpgWorldSubsystem::ClearVisuals()` 之前只 `Reset()` 了 `DoodadVisuals`，**没有 Destroy 那些 Actor**（装饰物可视体因此会活过世界）。现在四个表全部先 Destroy 再清空。
+
+**验证（真实数字）**
+
+- 编译：`Result: Succeeded`（中途踩到 `ACameraActor` 未包含头文件、以及 `EndPlay` 重复定义，都已修）。
+- 全量回归：`Automation RunTests AkUGC` **317/317**，0 失败。
+- 房间验收：健康链路 **32/32**、`--spectate` **49/49**、职责门禁通过。
+
+**这轮没证明的事**
+
+- **崩溃是否真的消失，我无法自证**：headless 复现不出这条泄漏，而我自己拉起的编辑器活不过 1 分钟。需要你 PIE 停一次 / 换一次图来确认。
+- 如果仍然崩，说明泄漏源不在这四处，必须拿到对象名（第九十二轮给的两种取日志方式），否则只能继续猜。
+
+**下一步**
+
+等你的验证结果：**PIE 停止**与**编辑器内换图**各试一次。
+- 不崩 → 我把诊断用例删掉、补一条"EndPlay 回收"的回归说明，接着做四张试玩截图；
+- 还崩 → 用 `-RpgLeakProbe` 那份日志拿对象名，再精准修。

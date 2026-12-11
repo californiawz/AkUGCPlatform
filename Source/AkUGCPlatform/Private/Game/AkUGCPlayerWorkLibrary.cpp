@@ -1,3 +1,4 @@
+#include "Camera/CameraActor.h"
 #include "Game/AkUGCPlayerController.h"
 
 #include "Engine/World.h"
@@ -465,6 +466,13 @@ void AAkUGCPlayerController::Tick(float DeltaSeconds)
 void AAkUGCPlayerController::EndPlay(
     const EEndPlayReason::Type EndPlayReason)
 {
+    // The overview camera was spawned by this controller and belongs to no actor: handing it back here is what keeps
+    // it from outliving the world that created it (the editor reports exactly that as a world memory leak).
+    if (OverviewCamera)
+    {
+        OverviewCamera->Destroy();
+        OverviewCamera = nullptr;
+    }
     if (RegistryState && RegistryState->Request.IsValid())
     {
         RegistryState->Request->Cancel();

@@ -98,8 +98,11 @@ bool UAkUGCRpgWorldSubsystem::StartProject(FString& Error)
 
 void UAkUGCRpgWorldSubsystem::ClearVisuals()
 {
+    // Every table that owns actors destroys them, doodads included: they used to be forgotten here, which left their
+    // actors (and the meshes/materials they hold) alive past the world that created them.
     for (auto& Pair : Visuals) { if (AActor* Actor = Pair.Value.Get()) { Actor->Destroy(); } }
     for (auto& Pair : GroundVisuals) { if (AActor* Actor = Pair.Value.Get()) { Actor->Destroy(); } }
+    for (auto& Pair : DoodadVisuals) { if (AActor* Actor = Pair.Value.Get()) { Actor->Destroy(); } }
     for (auto& Weak : Environment) { if (AActor* Actor = Weak.Get()) { Actor->Destroy(); } }
     for (auto& Weak : TerrainSections) { if (AActor* Actor = Weak.Get()) { Actor->Destroy(); } }
     Visuals.Reset(); GroundVisuals.Reset(); DoodadVisuals.Reset(); Environment.Reset(); TerrainSections.Reset();
