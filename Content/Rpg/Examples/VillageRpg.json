@@ -229,6 +229,306 @@
       }
     }
   ],
+  "terrain": [
+    {
+      "id": "village_square",
+      "center": {
+        "x": 0,
+        "y": 0,
+        "z": 0
+      },
+      "extent": {
+        "x": 620,
+        "y": 620,
+        "z": 20
+      },
+      "kind": "Dirt",
+      "bBlocking": false
+    },
+    {
+      "id": "road_north",
+      "center": {
+        "x": 520,
+        "y": -380,
+        "z": 0
+      },
+      "extent": {
+        "x": 520,
+        "y": 110,
+        "z": 20
+      },
+      "kind": "Dirt",
+      "bBlocking": false
+    },
+    {
+      "id": "road_south",
+      "center": {
+        "x": 520,
+        "y": 380,
+        "z": 0
+      },
+      "extent": {
+        "x": 520,
+        "y": 110,
+        "z": 20
+      },
+      "kind": "Dirt",
+      "bBlocking": false
+    },
+    {
+      "id": "road_east",
+      "center": {
+        "x": 900,
+        "y": 0,
+        "z": 0
+      },
+      "extent": {
+        "x": 520,
+        "y": 100,
+        "z": 20
+      },
+      "kind": "Stone",
+      "bBlocking": false
+    },
+    {
+      "id": "north_clearing",
+      "center": {
+        "x": 900,
+        "y": -700,
+        "z": 0
+      },
+      "extent": {
+        "x": 420,
+        "y": 360,
+        "z": 20
+      },
+      "kind": "Grass",
+      "bBlocking": false
+    },
+    {
+      "id": "south_clearing",
+      "center": {
+        "x": 900,
+        "y": 700,
+        "z": 0
+      },
+      "extent": {
+        "x": 420,
+        "y": 360,
+        "z": 20
+      },
+      "kind": "Grass",
+      "bBlocking": false
+    },
+    {
+      "id": "east_ridge_ground",
+      "center": {
+        "x": 1500,
+        "y": 0,
+        "z": 0
+      },
+      "extent": {
+        "x": 420,
+        "y": 420,
+        "z": 20
+      },
+      "kind": "Stone",
+      "bBlocking": false
+    }
+  ],
+  "doodads": [
+    {
+      "id": "tree_n1",
+      "kind": "Tree",
+      "location": {
+        "x": 1100,
+        "y": -900,
+        "z": 0
+      },
+      "bBlocking": true,
+      "yaw": 12,
+      "scale": 1.1
+    },
+    {
+      "id": "tree_n2",
+      "kind": "Tree",
+      "location": {
+        "x": 780,
+        "y": -960,
+        "z": 0
+      },
+      "bBlocking": true,
+      "yaw": -24,
+      "scale": 1.25
+    },
+    {
+      "id": "tree_n3",
+      "kind": "Tree",
+      "location": {
+        "x": 1260,
+        "y": -580,
+        "z": 0
+      },
+      "bBlocking": true,
+      "yaw": 40,
+      "scale": 0.95
+    },
+    {
+      "id": "tree_n4",
+      "kind": "Tree",
+      "location": {
+        "x": 690,
+        "y": -520,
+        "z": 0
+      },
+      "bBlocking": true,
+      "yaw": -8,
+      "scale": 1.15
+    },
+    {
+      "id": "tree_s1",
+      "kind": "Tree",
+      "location": {
+        "x": 1100,
+        "y": 900,
+        "z": 0
+      },
+      "bBlocking": true,
+      "yaw": 18,
+      "scale": 1.05
+    },
+    {
+      "id": "tree_s2",
+      "kind": "Tree",
+      "location": {
+        "x": 780,
+        "y": 960,
+        "z": 0
+      },
+      "bBlocking": true,
+      "yaw": -32,
+      "scale": 1.3
+    },
+    {
+      "id": "tree_s3",
+      "kind": "Tree",
+      "location": {
+        "x": 1260,
+        "y": 580,
+        "z": 0
+      },
+      "bBlocking": true,
+      "yaw": 55,
+      "scale": 0.9
+    },
+    {
+      "id": "tree_s4",
+      "kind": "Tree",
+      "location": {
+        "x": 690,
+        "y": 520,
+        "z": 0
+      },
+      "bBlocking": true,
+      "yaw": -14,
+      "scale": 1.2
+    },
+    {
+      "id": "rock_e1",
+      "kind": "Rock",
+      "location": {
+        "x": 1650,
+        "y": 150,
+        "z": 0
+      },
+      "bBlocking": false,
+      "yaw": 22,
+      "scale": 1.3
+    },
+    {
+      "id": "rock_e2",
+      "kind": "Rock",
+      "location": {
+        "x": 1400,
+        "y": -210,
+        "z": 0
+      },
+      "bBlocking": false,
+      "yaw": 68,
+      "scale": 0.9
+    },
+    {
+      "id": "rock_e3",
+      "kind": "Rock",
+      "location": {
+        "x": 1610,
+        "y": -130,
+        "z": 0
+      },
+      "bBlocking": false,
+      "yaw": -35,
+      "scale": 1.1
+    },
+    {
+      "id": "fence_w1",
+      "kind": "Fence",
+      "location": {
+        "x": -300,
+        "y": -520,
+        "z": 0
+      },
+      "bBlocking": false,
+      "yaw": 90,
+      "scale": 1.4
+    },
+    {
+      "id": "fence_w2",
+      "kind": "Fence",
+      "location": {
+        "x": -300,
+        "y": 520,
+        "z": 0
+      },
+      "bBlocking": false,
+      "yaw": 90,
+      "scale": 1.4
+    },
+    {
+      "id": "crate_1",
+      "kind": "Crate",
+      "location": {
+        "x": -300,
+        "y": 120,
+        "z": 0
+      },
+      "bBlocking": false,
+      "yaw": 15
+    },
+    {
+      "id": "crate_2",
+      "kind": "Crate",
+      "location": {
+        "x": -230,
+        "y": 60,
+        "z": 0
+      },
+      "bBlocking": false,
+      "yaw": -40,
+      "scale": 0.85
+    },
+    {
+      "id": "totem_village",
+      "kind": "Totem",
+      "location": {
+        "x": 170,
+        "y": 0,
+        "z": 0
+      },
+      "bBlocking": false,
+      "yaw": 20,
+      "scale": 1.2
+    }
+  ],
   "variables": [
     {
       "id": "wave",

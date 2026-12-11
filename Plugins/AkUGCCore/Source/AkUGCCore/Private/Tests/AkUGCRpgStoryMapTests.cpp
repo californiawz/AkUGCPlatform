@@ -227,6 +227,27 @@ bool FAkUGCRpgStoryMapTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("The boss is worth experience"), BossDef && BossDef->ExperienceBounty > 0.0);
     TestTrue(TEXT("...and drops the reward item"), BossDef && BossDef->Drops.Num() > 0);
 
+    // The map has to look like a place, not a plane: roads and clearings to walk on, props to give it scale.
+    TestTrue(TEXT("The map authors terrain patches"), Document.Terrain.Num() >= 6);
+    TestTrue(TEXT("...of more than one kind"),
+        Document.Terrain.ContainsByPredicate([](const FAkUGCRpgTerrainPatch& P)
+        { return P.Kind == EAkUGCRpgTerrainKind::Dirt; })
+        && Document.Terrain.ContainsByPredicate([](const FAkUGCRpgTerrainPatch& P)
+        { return P.Kind == EAkUGCRpgTerrainKind::Stone; }));
+    TestTrue(TEXT("The map authors props"), Document.Doodads.Num() >= 12);
+    for (const EAkUGCRpgDoodadKind Kind : { EAkUGCRpgDoodadKind::Tree, EAkUGCRpgDoodadKind::Rock,
+        EAkUGCRpgDoodadKind::Crate })
+    {
+        TestTrue(TEXT("...including trees, rocks and crates"),
+            Document.Doodads.ContainsByPredicate([Kind](const FAkUGCRpgDoodadDefinition& D)
+            { return D.Kind == Kind; }));
+    }
+    TestTrue(TEXT("The props do not block the village square"),
+        !Document.Doodads.ContainsByPredicate([](const FAkUGCRpgDoodadDefinition& D)
+        {
+            return D.bBlocking && FVector::Dist2D(D.Location, FVector::ZeroVector) < 620.0;
+        }));
+
     // The hero is made durable for the run: this test proves the story flow (quests, waves, rewards, levelling) and
     // must not fail because a balance tweak let four brutes kill the player before the boss arrived.
     for (FAkUGCRpgUnitDefinition& Definition : Document.Units)
