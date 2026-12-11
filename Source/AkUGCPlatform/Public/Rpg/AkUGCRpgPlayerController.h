@@ -187,6 +187,14 @@ private:
     UAkUGCRpgNetSubsystem* Room() const;
     bool RouteCommand(EAkUGCRpgNetCommandType Type, FName Actor, FName Key, FName Target,
         const FVector& Location, int32 Slot, bool bAttackMove = false, const TArray<FName>& ExtraUnits = TArray<FName>());
+    /**
+     * Runs an order straight against the local runtime, for when there is no room to route it through.
+     *
+     * Single player has no relay, and routing without a relay is a no-op: without this, right-clicking in a solo game
+     * did nothing at all. Returns false (and fills OutError) when the runtime refused the order.
+     */
+    bool ExecuteLocalOrder(EAkUGCRpgNetCommandType Type, FName Actor, FName Target, const FVector& Location,
+        bool bAttackMove, const TArray<FName>& Units, FString& OutError);
     /** 本次下令的目标单位集合：选中的存活己方单位；为空时退回英雄。 */
     TArray<FName> CollectOrderUnits(FName& OutPrimary) const;
     void CastSlot1() { RpgCast(1); }

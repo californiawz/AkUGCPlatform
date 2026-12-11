@@ -1059,6 +1059,43 @@ TArray<FName> AAkUGCRpgPlayerController::CollectOrderUnits(FName& OutPrimary) co
     return Units;
 }
 
+bool AAkUGCRpgPlayerController::ExecuteLocalOrder(EAkUGCRpgNetCommandType Type, FName Actor, FName Target,
+    const FVector& Location, bool bAttackMove, const TArray<FName>& Units, FString& OutError)
+{
+    auto* Rpg = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgWorldSubsystem>() : nullptr;
+    if (!Rpg)
+    {
+        OutError = TEXT("没有正在运行的模拟");
+        return false;
+    }
+    FAkUGCRpgRuntime& Runtime = Rpg->GetRuntimeMutable();
+    switch (Type)
+    {
+    case EAkUGCRpgNetCommandType::OrderMove:
+        // Every selected unit, exactly like a room would: the formation and the queue are the runtime's job either way.
+        for (const FName& Unit : Units)
+        {
+            if (Runtime.OrderMove(Unit, Location, &OutError, bAttackMove)) { continue; }
+            if (!Runtime.OrderMove(Unit, Location, &OutError, false)) { return false; }
+        }
+        return true;
+    case EAkUGCRpgNetCommandType::Attack:
+        for (const FName& Unit : Units)
+        {
+            // A refused swing (out of range, on cooldown) is reported, not fatal: the others may still land theirs.
+            FString Ignored;
+            Runtime.Attack(Unit, Target, &Ignored);
+        }
+        OutError.Reset();
+        return true;
+    case EAkUGCRpgNetCommandType::Interact:
+        return Runtime.Dispatch(EAkUGCRpgEventType::Interact, Target, Actor, &OutError);
+    default:
+        OutError = TEXT("这个指令还不能在单机上执行");
+        return false;
+    }
+}
+
 void AAkUGCRpgPlayerController::OrderAtCursor()
 {
     auto* Rpg = GetWorld() ? GetWorld()->GetSubsystem<UAkUGCRpgWorldSubsystem>() : nullptr;
@@ -1074,7 +1111,20 @@ void AAkUGCRpgPlayerController::OrderAtCursor()
     FHitResult Hit;
     if (!GetHitResultUnderCursor(ECC_Visibility, true, Hit))
     {
-        return;
+        // No collider under the cursor (the ground plane may not block visibility): fall back to the ground plane at
+        // Z=0. Right-click-to-move has to work everywhere, not only where something happens to have collision.
+        FVector WorldOrigin, WorldDirection;
+        if (!DeprojectMousePositionToWorld(WorldOrigin, WorldDirection) || FMath::IsNearlyZero(WorldDirection.Z))
+        {
+            return;
+        }
+        const double Distance = -WorldOrigin.Z / WorldDirection.Z;
+        if (Distance <= 0.0)
+        {
+            return;
+        }
+        Hit.Location = WorldOrigin + WorldDirection * Distance;
+        Hit.Location.Z = 0.0;
     }
     // 下令的是整支选中部队（War3 也是这样），没有选中才退回英雄。
     FName Hero = NAME_None;
@@ -1104,17 +1154,30 @@ void AAkUGCRpgPlayerController::OrderAtCursor()
     // 一条规则决定这一下是什么意思，和左键旧路径、网络命令都共用（AkUGC.Core.Rpg.ClickOrder 有用例）。
     const EAkUGCRpgNetCommandType Order = FAkUGCRpgClickOrder::Resolve(!Target.IsNone(), bHostile, bProp);
     const int32 Recipients = Ordered.Num();
+    FString Error;
     if (bAttackMoveArmed)
     {
         // A + 点：不管点在哪，都是"走过去、路上见谁打谁"。运行时的 OrderMove 就是攻击移动。
         bAttackMoveArmed = false;
-        RouteCommand(EAkUGCRpgNetCommandType::OrderMove, Hero, NAME_None, NAME_None, Hit.Location, 0, true, ExtraUnits);
+        if (!RouteCommand(EAkUGCRpgNetCommandType::OrderMove, Hero, NAME_None, NAME_None, Hit.Location, 0, true,
+            ExtraUnits)
+            && !ExecuteLocalOrder(EAkUGCRpgNetCommandType::OrderMove, Hero, NAME_None, Hit.Location, true, Ordered,
+                Error))
+        {
+            HintMessage(FString::Printf(TEXT("攻击移动被拒绝：%s"), *Error));
+            return;
+        }
         HintMessage(FString::Printf(TEXT("攻击移动：%d 个单位向该区域推进"), Recipients));
         return;
     }
     if (Order == EAkUGCRpgNetCommandType::Attack)
     {
-        RouteCommand(Order, Hero, NAME_None, Target, Hit.Location, 0, false, ExtraUnits);
+        if (!RouteCommand(Order, Hero, NAME_None, Target, Hit.Location, 0, false, ExtraUnits)
+            && !ExecuteLocalOrder(Order, Hero, Target, Hit.Location, false, Ordered, Error))
+        {
+            HintMessage(FString::Printf(TEXT("攻击被拒绝：%s"), *Error));
+            return;
+        }
         HintMessage(FString::Printf(TEXT("攻击：%d 个单位 → %s"), Recipients,
             Def ? *Def->DisplayName : *Target.ToString()));
         return;
@@ -1122,10 +1185,20 @@ void AAkUGCRpgPlayerController::OrderAtCursor()
     if (Order == EAkUGCRpgNetCommandType::Interact)
     {
         // 交互是单人的事：整队去和 NPC 对话没有意义，只让主选择执行。
-        RouteCommand(Order, Hero, NAME_None, Target, Hit.Location, 0);
+        if (!RouteCommand(Order, Hero, NAME_None, Target, Hit.Location, 0)
+            && !ExecuteLocalOrder(Order, Hero, Target, Hit.Location, false, Ordered, Error))
+        {
+            HintMessage(FString::Printf(TEXT("交互被拒绝：%s"), *Error));
+        }
         return;
     }
-    RouteCommand(Order, Hero, NAME_None, NAME_None, Hit.Location, 0, false, ExtraUnits);
+    if (!RouteCommand(Order, Hero, NAME_None, NAME_None, Hit.Location, 0, false, ExtraUnits)
+        && !ExecuteLocalOrder(Order, Hero, NAME_None, Hit.Location, false, Ordered, Error))
+    {
+        // Out of map, blocked by terrain, or the unit cannot move: say why instead of doing nothing.
+        HintMessage(FString::Printf(TEXT("移动被拒绝：%s"), *Error));
+        return;
+    }
     if (Recipients > 1)
     {
         HintMessage(FString::Printf(TEXT("移动：%d 个单位"), Recipients));

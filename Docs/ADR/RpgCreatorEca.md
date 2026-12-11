@@ -2256,3 +2256,42 @@ Old Package /Game/Maps/Phase0 not cleaned up by GC!  (同一条链)
 
 - 酋长那张图：需要一个"清完兽潮且镜头能看到东面山脊"的场景，或把生成点临时挪进村子再拍一次（本轮试了挪进村子，但清怪节奏没跟上）。
 - 颜色仍由共享材质决定（不同形状恰好用了不同材质），真正的**每单位独立配色**需要 MID/材质参数，是"三档区分"里还欠的一档。
+
+## 第九十七轮：修「右键点地面不走」——单机路径漏了本地执行
+
+**用户报告**：选角色之后，右键目标位置**不会走**。
+
+**根因**
+
+`OrderAtCursor`（右键入口，第九十一轮引入）走到 `RouteCommand` 就结束，而 `RouteCommand` **只负责把命令发进房间**：
+
+```cpp
+UAkUGCRpgNetSubsystem* Net = Room();                      // 单机：没有房间 → nullptr
+const bool bRouted = Net && Net->SubmitLocalInput(...);   // → false
+return bRouted;                                           // 然后什么都不做
+```
+
+旧的左键路径在路由失败后会直接调运行时（`Rpg->MovePlayerTo(...)`），新写的右键路径**漏了这一层**。所以单机里：左键能选中（选择不走网络），右键下令则静默丢弃。
+
+同时还有一条隐患：`GetHitResultUnderCursor` 取不到碰撞体就 `return`，而 RPG 的地面是运行时生成的平面，**不保证挡住 Visibility** —— 点空地可能连世界坐标都拿不到。
+
+**修法**
+
+1. 新增 `ExecuteLocalOrder(Type, Actor, Target, Location, bAttackMove, Units, OutError)`：没有房间时直接对本地运行时下单
+   - 移动：对每个选中单位 `Runtime.OrderMove(unit, loc, &e, bAttackMove)`，被挡时退回普通移动，仍失败才报错；
+   - 攻击：逐个单位 `Runtime.Attack`（单次被拒不致命，与房间里的 `Apply` 行为一致）；
+   - 交互：`Runtime.Dispatch(Interact, …)`。
+2. 移动 / `A` 攻击移动 / 攻击 / 交互四条分支统一改成 `if (!RouteCommand(...) && !ExecuteLocalOrder(...))`，**失败时把原因显示到 HUD**（`移动被拒绝：…` / `攻击被拒绝：…`），不再静默。
+3. 取不到碰撞点时，用**鼠标射线与 Z=0 平面求交**兜底，保证点空地也能走。
+
+**验证（真实数字）**
+
+- 编译：`Result: Succeeded`。
+- 全量回归：`Automation RunTests AkUGC` **317/317**，0 失败（控制器层改动，Core 用例数不变）。
+- 房间验收：`--spectate` **49/49**，rc=0 —— 说明房间路径（`RouteCommand` 成功分支）没有被这次改动碰坏。
+- 手动复测：待用户确认右键移动 / 右键攻击 / 右键对话 / `A`+点地 四条。
+
+**边界**
+
+- 这条路径没有自动化覆盖：输入层（鼠标位置 + 命中）不可在 Core 里模拟，只能靠 PIE 手动验证。若要自动化，需要给控制器加一个"用给定屏幕坐标下单"的测试入口。
+- `ExecuteLocalOrder` 的移动是**多单位循环**，但单机没有阵型/队列（那是房间 `Apply` 里做的）；单机多单位会走向同一点，属已知限制。
