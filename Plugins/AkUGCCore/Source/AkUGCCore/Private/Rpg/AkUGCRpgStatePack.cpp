@@ -99,6 +99,7 @@ namespace
         Ar << Value.DeathTime;
         Ar << Value.Level;
         Ar << Value.Experience;
+        Ar << Value.FollowTarget;
         Ar << Value.Mana;
         Ar << Value.MaximumMana;
         Ar << Value.AbilityCooldowns;

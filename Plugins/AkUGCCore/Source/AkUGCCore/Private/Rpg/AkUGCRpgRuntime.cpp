@@ -1,4 +1,6 @@
 #include "Rpg/AkUGCRpgRuntime.h"
+
+#include "Rpg/AkUGCRpgFormation.h"
 #include "Misc/Crc.h"
 
 namespace AkUGCRpgRuntimePrivate
@@ -1927,6 +1929,69 @@ bool FAkUGCRpgRuntime::Move(FName EntityId, FVector Location, FString* Error)
     return Succeed(Error);
 }
 
+FVector FAkUGCRpgRuntime::FollowPoint(const FAkUGCRpgSnapshot& State, const FAkUGCRpgUnitState& Unit,
+    const FAkUGCRpgUnitState& Leader) const
+{
+    const double Gap = RadiusOf(Unit) + RadiusOf(Leader) + AkUGCRpgLimits::FollowGap;
+    FVector Away(Unit.Location.X - Leader.Location.X, Unit.Location.Y - Leader.Location.Y, 0.0);
+    const double Distance = Away.Size2D();
+    if (Distance <= KINDA_SMALL_NUMBER)
+    {
+        // Stacked on the leader: aim one gap behind it along the direction it is travelling.
+        FVector Heading(Unit.OrderLocation.X - Leader.Location.X, Unit.OrderLocation.Y - Leader.Location.Y, 0.0);
+        if (Heading.Size2D() <= KINDA_SMALL_NUMBER) { Heading = FVector(-1.0, 0.0, 0.0); }
+        Heading /= Heading.Size2D();
+        Away = -Heading;
+    }
+    else
+    {
+        Away /= Distance;
+    }
+    return FVector(Leader.Location.X + Away.X * Gap, Leader.Location.Y + Away.Y * Gap, Leader.Location.Z);
+}
+
+bool FAkUGCRpgRuntime::OrderMoveGroup(const TArray<FName>& Units, FVector Location, FString* Error,
+    bool bAttackMove)
+{
+    using namespace AkUGCRpgRuntimePrivate;
+    if (Units.IsEmpty()) { return true; }
+    // The formation decides where each unit stands; the queue decides how they get there.
+    TArray<FVector> Points;
+    {
+        TArray<double> Steps;
+        Steps.Reserve(Units.Num());
+        for (const FName& UnitId : Units)
+        {
+            const auto* Unit = Snapshot.Units.FindByPredicate([UnitId](const FAkUGCRpgUnitState& U)
+            {
+                return U.Id == UnitId;
+            });
+            const auto* Def = Unit ? Definition(Unit->UnitId) : nullptr;
+            Steps.Add(Def ? FAkUGCRpgFormation::SpacingFor(Def->BodyRadius, Def->AttackRange)
+                          : AkUGCRpgFormationLimits::MinSpacing);
+        }
+        double Step = AkUGCRpgFormationLimits::MinSpacing;
+        for (const double Candidate : Steps) { Step = FMath::Max(Step, Candidate); }
+        FAkUGCRpgFormation::Spread(Units.Num(), Location, Step, AkUGCRpgFormationLimits::DefaultRadius, Points);
+    }
+    for (int32 Index = 0; Index < Units.Num(); ++Index)
+    {
+        const FVector Destination = Points.IsValidIndex(Index) ? Points[Index] : Location;
+        if (!OrderMove(Units[Index], Destination, Error, bAttackMove))
+        {
+            if (!OrderMove(Units[Index], Location, Error, bAttackMove)) { return false; }
+        }
+    }
+    // Only after the destinations land: the queue is expressed on the units the orders just touched.
+    for (int32 Index = 0; Index < Units.Num(); ++Index)
+    {
+        auto* Ordered = Unit(Snapshot, Units[Index]);
+        if (!Ordered) { continue; }
+        Ordered->FollowTarget = Index > 0 ? Units[Index - 1] : NAME_None;
+    }
+    return true;
+}
+
 bool FAkUGCRpgRuntime::OrderMove(FName EntityId, FVector Location, FString* Error, bool bAttackMove)
 {
     using namespace AkUGCRpgRuntimePrivate;
@@ -1959,6 +2024,8 @@ bool FAkUGCRpgRuntime::OrderMove(FName EntityId, FVector Location, FString* Erro
     Ordered->OrderLocation = FVector(Goal.X, Goal.Y, AkUGCRpgGroundHeight(Document, FVector2D(Goal.X, Goal.Y)));
     // An attack-move is the same walk, with the standing instruction "fight anything hostile on the way".
     Ordered->bAttackMove = bAttackMove;
+    // A lone order breaks the file: only OrderMoveGroup links units to each other.
+    Ordered->FollowTarget = NAME_None;
     Ordered->bAutoOrder = false;
     if (bBlockedGoal)
     {
@@ -2138,6 +2205,36 @@ bool FAkUGCRpgRuntime::Simulate(FAkUGCRpgSnapshot& State, double DeltaSeconds, i
                 U.Path.RemoveAt(0);
             }
             if (!U.Path.IsEmpty()) { SteerGoal = U.Path[0]; }
+        }
+        // A queue: follow the unit ahead at one body-gap, so a squad files through a gap instead of piling into it.
+        // The link drops itself when the leader dies or gets more than MaxFollowDistance ahead - which is exactly the
+        // "catch up on my own, then rejoin the file" behaviour, with no extra state to keep in sync.
+        if (!U.FollowTarget.IsNone())
+        {
+            const FAkUGCRpgUnitState* Leader = Unit(State, U.FollowTarget);
+            const double LeaderDistance = Leader ? FVector::Dist2D(U.Location, Leader->Location) : -1.0;
+            // Near its own slot the follower leaves the file and takes its place: a queue is how the group travels,
+            // a formation is where it ends up. Without this the tail would hold position behind the leader for ever.
+            const bool bAtDestination = FVector::Dist2D(U.Location, U.OrderLocation)
+                <= AkUGCRpgLimits::FollowReleaseRadius;
+            if (bAtDestination || !Leader || !Leader->bAlive
+                || LeaderDistance > AkUGCRpgLimits::MaxFollowDistance)
+            {
+                State.Units[Index].FollowTarget = NAME_None;
+            }
+            else
+            {
+                const FVector Behind = FollowPoint(State, U, *Leader);
+                // Standing right where the file wants us is arrival for this leg; the goal itself only matters to the
+                // unit at the head of the queue.
+                SteerGoal = Behind;
+                if (FVector::Dist2D(U.Location, Behind) <= AkUGCRpgLimits::PathArrivalRadius * 0.5
+                    && FVector::Dist2D(Leader->Location, U.OrderLocation) > AkUGCRpgLimits::PathArrivalRadius)
+                {
+                    // Hold position: the queue is waiting for the leader to move on.
+                    continue;
+                }
+            }
         }
         // A body on the line is walked around, not pushed through: the steer goal becomes a point beside it. Once the
         // unit passes it the geometry stops matching, so the unit is back on its own route without any bookkeeping.

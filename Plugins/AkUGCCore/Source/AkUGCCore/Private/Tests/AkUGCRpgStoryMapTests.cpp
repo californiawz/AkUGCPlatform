@@ -1262,4 +1262,103 @@ bool FAkUGCRpgCrowdNavigationTest::RunTest(const FString& Parameters)
         LocationOf(Runtime, TEXT("mover")), 0.01));
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgQueueFollowTest,"AkUGC.Core.Rpg.QueueFollow",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgQueueFollowTest::RunTest(const FString& Parameters)
+{
+    // Three units, one destination: they travel as a file and only spread into slots near the end.
+    auto BuildDocument = [](FAkUGCRpgDocument& Out)
+    {
+        Out.DisplayName = TEXT("queue");
+        FAkUGCRpgUnitDefinition Unit;
+        Unit.Id = FName(TEXT("unit"));
+        Unit.DisplayName = TEXT("unit");
+        Unit.MaxHealth = 400.0;
+        Unit.AttackDamage = 0.0;
+        Unit.AttackRange = 100.0;
+        Unit.MoveSpeed = 300.0;
+        Unit.Faction = EAkUGCRpgFaction::Hostile;
+        Unit.BodyRadius = 40.0;
+        Out.Units.Add(Unit);
+        for (int32 Index = 0; Index < 3; ++Index)
+        {
+            FAkUGCRpgEntityDefinition Entity;
+            Entity.Id = FName(*FString::Printf(TEXT("u%d"), Index));
+            Entity.UnitId = Unit.Id;
+            Entity.Location = FVector(static_cast<double>(Index) * 20.0, 0.0, 0.0);
+            Out.Entities.Add(Entity);
+        }
+    };
+    const auto UnitById = [](const FAkUGCRpgRuntime& Runtime, const TCHAR* Id)
+    {
+        const FAkUGCRpgSnapshot Snapshot = Runtime.GetSnapshot();
+        return Snapshot.Units.FindByPredicate([Id](const FAkUGCRpgUnitState& U) { return U.Id == FName(Id); });
+    };
+
+    FString Error;
+    FAkUGCRpgDocument Document;
+    BuildDocument(Document);
+    FAkUGCRpgRuntime Runtime;
+    if (!TestTrue(TEXT("The queue document loads"), Runtime.Load(Document, &Error))
+        || !TestTrue(TEXT("...and starts"), Runtime.Start(&Error)))
+    {
+        AddError(Error);
+        return false;
+    }
+    const TArray<FName> Group = { FName(TEXT("u0")), FName(TEXT("u1")), FName(TEXT("u2")) };
+    TestTrue(TEXT("The group is ordered"),
+        Runtime.OrderMoveGroup(Group, FVector(2400.0, 0.0, 0.0), &Error));
+    TestTrue(TEXT("The head of the file follows nobody"), UnitById(Runtime, TEXT("u0"))->FollowTarget.IsNone());
+    TestEqual(TEXT("The second unit follows the first"), UnitById(Runtime, TEXT("u1"))->FollowTarget, Group[0]);
+    TestEqual(TEXT("The third follows the second"), UnitById(Runtime, TEXT("u2"))->FollowTarget, Group[1]);
+
+    // March: followers stay behind their leader and never inside it, which is what keeps a doorway passable.
+    bool bStayedBehind = true;
+    bool bNeverOverlapped = true;
+    bool bQueueHeldWhileMarching = false;
+    for (int32 Step = 0; Step < 60; ++Step)
+    {
+        if (!Runtime.AdvanceTime(0.25, &Error))
+        {
+            AddError(Error);
+            return false;
+        }
+        const FAkUGCRpgUnitState* Head = UnitById(Runtime, TEXT("u0"));
+        const FAkUGCRpgUnitState* Second = UnitById(Runtime, TEXT("u1"));
+        if (Head->Location.X < 1200.0 && Step > 4 && !Second->FollowTarget.IsNone())
+        {
+            bQueueHeldWhileMarching = true;
+            if (Second->Location.X > Head->Location.X + 1.0) { bStayedBehind = false; }
+        }
+        if (FVector::Dist2D(Head->Location, Second->Location) < 79.0) { bNeverOverlapped = false; }
+    }
+    TestTrue(TEXT("The file really formed up"), bQueueHeldWhileMarching);
+    TestTrue(TEXT("Followers walk behind their leader"), bStayedBehind);
+    TestTrue(TEXT("...and never inside it"), bNeverOverlapped);
+    const FVector TailAfterMarch = UnitById(Runtime, TEXT("u2"))->Location;
+
+    // The head dies: the rest drop the link and still finish their own march.
+    TestTrue(TEXT("The head is killed"), Runtime.Damage(FName(TEXT("u1")), FName(TEXT("u0")), 1000.0, &Error));
+    for (int32 Step = 0; Step < 120; ++Step) { Runtime.AdvanceTime(0.25, &Error); }
+    TestTrue(TEXT("A dead leader clears the queue link"), UnitById(Runtime, TEXT("u1"))->FollowTarget.IsNone());
+    const FAkUGCRpgUnitState* Second = UnitById(Runtime, TEXT("u1"));
+    TestTrue(TEXT("The follower still reaches its own slot"),
+        FVector::Dist2D(Second->Location, Second->OrderLocation) <= AkUGCRpgLimits::PathArrivalRadius + 1.0);
+    TestEqual(TEXT("...and goes idle"), static_cast<int32>(Second->Order), static_cast<int32>(EAkUGCRpgUnitOrder::None));
+
+    // A plain single order never creates a queue.
+    FAkUGCRpgRuntime Single;
+    TestTrue(TEXT("The document loads again"), Single.Load(Document, &Error) && Single.Start(&Error));
+    TestTrue(TEXT("A solo order is accepted"), Single.OrderMove(FName(TEXT("u1")), FVector(900.0, 0.0, 0.0), &Error));
+    TestTrue(TEXT("A solo order leaves no queue link"), UnitById(Single, TEXT("u1"))->FollowTarget.IsNone());
+
+    // Determinism: the file is simulation state, so the same world walks the same way.
+    FAkUGCRpgRuntime Again;
+    TestTrue(TEXT("The document loads a third time"), Again.Load(Document, &Error) && Again.Start(&Error));
+    TestTrue(TEXT("...and is ordered the same way"),
+        Again.OrderMoveGroup(Group, FVector(2400.0, 0.0, 0.0), &Error));
+    for (int32 Step = 0; Step < 60; ++Step) { Again.AdvanceTime(0.25, &Error); }
+    TestTrue(TEXT("The march is reproducible"), UnitById(Again, TEXT("u2"))->Location.Equals(TailAfterMarch, 0.01));
+    return true;
+}
 #endif

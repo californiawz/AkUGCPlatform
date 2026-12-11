@@ -133,6 +133,12 @@ namespace AkUGCRpgLimits
     inline constexpr int32 MaxPathWaypoints = 512;
     /** A unit counts as standing on a waypoint within this 2D distance. */
     inline constexpr double PathArrivalRadius = 30.0;
+    /** Extra room a follower keeps behind its leader in a group march, on top of both body radii. */
+    inline constexpr double FollowGap = 20.0;
+    /** Inside this distance of its own slot a follower leaves the file and takes its place in the formation. */
+    inline constexpr double FollowReleaseRadius = 260.0;
+    /** Past this distance a follower stops queueing and walks its own way to the goal, then rejoins the file. */
+    inline constexpr double MaxFollowDistance = 700.0;
     /** How far an idle unit may shift in one step to stop overlapping a neighbour (a shuffle, not a teleport). */
     inline constexpr double IdleSeparationPerStep = 24.0;
 }

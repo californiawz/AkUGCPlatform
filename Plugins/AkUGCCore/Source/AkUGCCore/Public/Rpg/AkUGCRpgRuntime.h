@@ -137,6 +137,14 @@ struct AKUGCCORE_API FAkUGCRpgUnitState
     /** True when a plan was made for PathGoal, so an empty Path means "already there", not "replan every step". */
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
     bool bPathPlanned = false;
+    /**
+     * The unit this one follows in a group march, or None.
+     *
+     * A queue is not a formation: when several units are sent to one point, each follows the one ahead of it so they
+     * file through a gap instead of fighting for the same square. Cleared by any order that is not a group order.
+     */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "UGC|RPG")
+    FName FollowTarget;
 };
 
 /** Runtime state of one authored doodad; destruction is work-local, like unit health. */
@@ -443,6 +451,14 @@ public:
      * a nav grid, a waypoint path around blocking geometry. A blocked click walks as close as possible.
      */
     bool OrderMove(FName EntityId, FVector Location, FString* Error = nullptr, bool bAttackMove = false);
+    /**
+     * A group march: one destination, but the units are also linked in a queue (each follows the one ahead).
+     *
+     * This is what makes a squad file through a doorway instead of piling into it: the queue is part of the
+     * simulation (and of the hash), not of whichever client sent the order.
+     */
+    bool OrderMoveGroup(const TArray<FName>& Units, FVector Location, FString* Error = nullptr,
+        bool bAttackMove = false);
     /** Player/authority cast of an ability the caster owns. Target None picks automatically; an explicit target
      * must suit the ability (enemy/ally) and be within range. Fails without side effects when not castable.
      */
@@ -505,6 +521,9 @@ private:
     void RecordDebugStep(FAkUGCRpgSnapshot& State, FName TriggerId, int32 ActionIndex,
         EAkUGCRpgActionType ActionType, int32 Depth) const;
     bool RequireStarted(FString* Error) const;
+    /** Where a follower should walk: a point one body-gap behind its leader, or the leader itself when far behind. */
+    FVector FollowPoint(const FAkUGCRpgSnapshot& State, const FAkUGCRpgUnitState& Unit,
+        const FAkUGCRpgUnitState& Leader) const;
     /** Footprint a unit claims: its body radius, or the document default for a unit without a definition. */
     double RadiusOf(const FAkUGCRpgUnitState& Unit) const;
     /**

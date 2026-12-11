@@ -466,8 +466,9 @@ FString FAkUGCRpgStateHasher::Describe(const FAkUGCRpgRuntime& Runtime)
             ? FString::Printf(TEXT("%s,%s,%s"), *Quantize(Unit.Path[0].X), *Quantize(Unit.Path[0].Y),
                 *Quantize(Unit.Path[0].Z))
             : FString(TEXT("none"));
-        Lines.Add(FString::Printf(TEXT("  where=%s,%s,%s leash=%s,%s,%s acd=%s death=%s cd=%s buffs=[%s] path=%d next=%s goal=%s,%s,%s planned=%d"),
+        Lines.Add(FString::Printf(TEXT("  where=%s,%s,%s follow=%s leash=%s,%s,%s acd=%s death=%s cd=%s buffs=[%s] path=%d next=%s goal=%s,%s,%s planned=%d"),
             *Quantize(Unit.OrderLocation.X), *Quantize(Unit.OrderLocation.Y), *Quantize(Unit.OrderLocation.Z),
+            *Unit.FollowTarget.ToString(),
             *Quantize(Unit.LeashAnchor.X), *Quantize(Unit.LeashAnchor.Y), *Quantize(Unit.LeashAnchor.Z),
             *Quantize(Unit.AttackCooldownRemaining), *Quantize(Unit.DeathTime),
             *FString::Join(CooldownParts, TEXT(";")), *FString::Join(BuffParts, TEXT(";")),
@@ -920,51 +921,10 @@ bool FAkUGCRpgLockstepSession::Apply(FAkUGCRpgRuntime& Runtime, const FAkUGCRpgN
         return true;
     case EAkUGCRpgNetCommandType::OrderMove:
     {
-        // One command, one selection: every unit named gets the same order in the same frame, spread around the point so
-        // a group walks as a block instead of piling onto one spot. The layout is computed here, from the command and
-        // nothing else, so every peer produces the same formation.
+        // One command, one selection: the runtime lays the group out (formation) and links it into a queue, so every
+        // peer walks the same file through the same gaps and none of it depends on the machine that clicked.
         const TArray<FName> Units = Command.AllUnits();
-        // The step comes from what the group is (bodies and ranges) and shrinks to the ground around the target.
-        const FAkUGCRpgDocument& Document = Runtime.GetDocument();
-        const FAkUGCRpgSnapshot Snapshot = Runtime.GetSnapshot();
-        double Step = AkUGCRpgFormationLimits::MinSpacing;
-        for (const FName& Unit : Units)
-        {
-            const FAkUGCRpgUnitState* State = Snapshot.Units.FindByPredicate(
-                [&Unit](const FAkUGCRpgUnitState& Candidate) { return Candidate.Id == Unit; });
-            const FAkUGCRpgUnitDefinition* Definition = State
-                ? Document.Units.FindByPredicate([State](const FAkUGCRpgUnitDefinition& D)
-                    { return D.Id == State->UnitId; })
-                : nullptr;
-            if (Definition)
-            {
-                Step = FMath::Max(Step, FAkUGCRpgFormation::SpacingFor(Definition->BodyRadius, Definition->AttackRange));
-            }
-        }
-        // Available ground: a target inside a region is limited by that region's edge, elsewhere the default radius.
-        double Available = AkUGCRpgFormationLimits::DefaultRadius;
-        for (const FAkUGCRpgRegionDefinition& Region : Document.Regions)
-        {
-            const double Dx = FMath::Abs(Command.Location.X - Region.Center.X);
-            const double Dy = FMath::Abs(Command.Location.Y - Region.Center.Y);
-            if (Dx > Region.Extent.X || Dy > Region.Extent.Y) { continue; }
-            const double Room = FMath::Min(Region.Extent.X - Dx, Region.Extent.Y - Dy);
-            Available = FMath::Min(Available, FMath::Max(AkUGCRpgFormationLimits::MinShrunkSpacing, Room));
-        }
-        TArray<FVector> Points;
-        FAkUGCRpgFormation::Spread(Units.Num(), Command.Location, Step, Available, Points);
-        for (int32 Index = 0; Index < Units.Num(); ++Index)
-        {
-            const FVector Destination = Points.IsValidIndex(Index) ? Points[Index] : Command.Location;
-            if (Runtime.OrderMove(Units[Index], Destination, Error, Command.bAttackMove))
-            {
-                continue;
-            }
-            // A slot can land on a wall or outside the map; that unit falls back to the point everyone was sent to,
-            // which is what a player would expect from "go there" rather than from a failed frame.
-            if (!Runtime.OrderMove(Units[Index], Command.Location, Error, Command.bAttackMove)) { return false; }
-        }
-        return true;
+        return Runtime.OrderMoveGroup(Units, Command.Location, Error, Command.bAttackMove);
     }
     case EAkUGCRpgNetCommandType::CastAbility:
         return Runtime.CastAbility(Command.Actor, Command.Key, Command.Target, Error);
