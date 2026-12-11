@@ -2720,3 +2720,36 @@ OK   AshenTree0: 88 verts, 68 tris, 2 geosets
 
 1. Retera 的**导出器没有 CLI**：它自带的 glTF/OBJ 导出只存在于 GUI 里（`craft3editor` 的导出动作绑定在界面上）。要么打开桌面控制让它自己点，要么我基于 `craft3data` 自己写 glTF（含 skin + 动画）——后者是 P2 的正路。
 2. `craft3data` 的 geoset 材质号与本轮 Python 侧读到的略有差异（Java: `1,0,5,0,2,3,…`），等真正需要"逐 geoset 不同贴图"时以 Java 结果为准修正 Python 的 `MATS` 读取。
+
+## 第一百零九轮：Retera 能不能导 FBX/glTF？——不能；改走 MDL 全文导出
+
+**先说结论**：Retera Model Studio 0.04.7 **没有 FBX / glTF 导出**。把 `lib/craft3data-0.4.5.jar`（1688 个 class）和 `craft3editor-0.4.5.jar`（233 个）整个扫了一遍：
+
+- 写盘类只有 `com.hiveworkshop.rms.parsers.mdlx.MdxLoadSave`、`MdlLoadSave`、`gui.modeledit.util.TextureExporter`、`util.BinaryWriter`；
+- 全 jar 里 **没有任何 `gltf` / `fbx` 字面量**（大小写都查了）。
+
+所以"打开它的界面批量导 FBX"这条路不存在——不是我没找到按钮，是它根本不写这两种格式。界面的价值在别处：**浏览/预览动画、导贴图**。
+
+**改成 headless 导 MDL 全文**（`--mdl` 新增到 `Tools/War3/java/War3Export.java`）：
+
+```
+War3Export --mdl grunt.mdx --mdlout grunt.mdl
+→ mdl grunt.mdl: 21 bones, 12 sequences, 8 geosets, 282663 bytes
+```
+
+导出的文本里确认包含做 glTF/skin 所需的全部东西：
+
+| 内容 | 实际数字（grunt.mdl） |
+| --- | --- |
+| 节点（骨骼+helper） | **59** 个（`ObjectId` 0..58，带 `Parent` 关系） |
+| 骨 | **21** bones |
+| 骨架基准点 | `PivotPoints 59 { … }` |
+| 动画序列 | **12**：`walk(667-1333)`、`Stand - 1(1833-4833)`、`Attack - 1(5133-6100)`、`Death`… |
+| 蒙皮 | 每个 geoset 有 `Vertices / TVertices / Groups`（顶点→骨骼组） |
+| 动画轨 | `Anim { Translation/Rotation/Scaling 关键帧 }`，全文 6857 行 |
+
+**为什么这比"GUI 手点"更值**：MDL 是文本，Python 侧可以直接读、可以直接算出关键帧数量、可以逐步调试 glTF 输出；GUI 点一次只能得到它自己认定的格式（MDX/MDL）。
+
+**下一步（P2 正路）**：写 `Tools/War3/mdl_to_gltf.py`——读 MDL 文本，输出 glTF 2.0（`skins` + `inverseBindMatrices` + `JOINTS_0/WEIGHTS_0` + 每个 sequence 一个 animation），然后 `uw.agent.asset-import-ops` 以 `skeletal_mesh` + `animation` 导入 UE。**注意**：UE 的 glTF 导入需要工程启用 `glTF Importer` 插件，导入前先确认。
+
+**已知风险**（下一轮先验）：MDX 的动画是**按矩阵组**（每个顶点可能受 1..4 个骨骼影响，`Groups` 里存的是组号而非骨号）→ 需要先由 `MTGC`/`MTGS` 展开成每顶点的 `JOINTS_0`，这一步最容易出错；另外 UE glTF 导入对 `inverseBindMatrices` 的坐标系（Z-up → Y-up）很敏感，转轴必须在导出时一次性做对。

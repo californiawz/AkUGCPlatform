@@ -34,12 +34,16 @@ public final class War3Export {
         String out = null;
         String png = null;
         String pngOut = null;
+        String mdl = null;
+        String mdlOut = null;
         for (int i = 0; i + 1 < args.length; i += 2) {
             switch (args[i]) {
                 case "--mdx": mdx = args[i + 1]; break;
                 case "--out": out = args[i + 1]; break;
                 case "--png": png = args[i + 1]; break;
                 case "--pngout": pngOut = args[i + 1]; break;
+                case "--mdl": mdl = args[i + 1]; break;
+                case "--mdlout": mdlOut = args[i + 1]; break;
                 default: break;
             }
         }
@@ -47,12 +51,36 @@ public final class War3Export {
             convertPng(png, pngOut == null ? "." : pngOut);
             return;
         }
+        if (mdl != null) {
+            exportMdl(new File(mdl), mdlOut == null ? mdl + ".mdl" : mdlOut);
+            return;
+        }
         if (mdx == null || out == null) {
-            System.out.println("usage: War3Export --mdx <file.mdx> --out <dir> [--png <file.blp> --pngout <dir>]");
+            System.out.println("usage: War3Export --mdx <file.mdx> --out <dir> [--png <file.blp> --pngout <dir>] "
+                + "[--mdl <file.mdx> --mdlout <file.mdl>]");
             return;
         }
         new File(out).mkdirs();
         exportModel(new File(mdx), new File(out));
+    }
+
+    /**
+     * Saves the model as MDL text. The text form carries everything the binary does - bones, hierarchy, pivot points,
+     * vertex groups and every animation track - which is what a glTF exporter needs and what makes the data inspectable
+     * without an MDX parser on the other side.
+     */
+    private static void exportMdl(File mdx, String targetPath) throws Exception {
+        byte[] bytes = Files.readAllBytes(mdx.toPath());
+        com.hiveworkshop.rms.parsers.mdlx.MdlxModel model = new com.hiveworkshop.rms.parsers.mdlx.MdlxModel();
+        com.hiveworkshop.rms.parsers.mdlx.MdxLoadSave.loadMdx(model, java.nio.ByteBuffer.wrap(bytes));
+        java.nio.ByteBuffer saved = com.hiveworkshop.rms.parsers.mdlx.MdlLoadSave.saveMdl(model);
+        byte[] payload = new byte[saved.remaining()];
+        saved.get(payload);
+        Files.write(Paths.get(targetPath), payload);
+        System.out.println(String.format(java.util.Locale.ROOT, "mdl %s: %d bones, %d sequences, %d geosets, %d bytes",
+                new File(targetPath).getName(), model.bones == null ? 0 : model.bones.size(),
+                model.sequences == null ? 0 : model.sequences.size(),
+                model.geosets == null ? 0 : model.geosets.size(), payload.length));
     }
 
     private static void convertPng(String blpPath, String outDir) throws Exception {
