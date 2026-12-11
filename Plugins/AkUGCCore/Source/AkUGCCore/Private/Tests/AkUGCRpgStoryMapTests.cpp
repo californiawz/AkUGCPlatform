@@ -1890,6 +1890,25 @@ bool FAkUGCRpgUnitShapeTest::RunTest(const FString& Parameters)
     TestFalse(TEXT("...and so is a vanishing one"), FAkUGCRpgDocumentCodec::Validate(TooSmall, &Error));
     TestTrue(TEXT("The shape enum covers what the renderer can draw"),
         static_cast<uint8>(EAkUGCRpgUnitShape::Cone) == static_cast<uint8>(EAkUGCRpgUnitShape::Auto) + 4);
+
+    // Colour: a per-unit tint travels in the document too, and a colour that cannot be parsed is refused rather than
+    // silently falling back to the material.
+    FAkUGCRpgDocument Tinted = FAkUGCRpgDocumentCodec::CreateExample();
+    Tinted.Units[0].VisualColor = TEXT("#6f2f8f");
+    if (!TestTrue(TEXT("A tinted document serialises"), FAkUGCRpgDocumentCodec::ToJson(Tinted, Json, &Error)))
+    {
+        AddError(Error);
+        return false;
+    }
+    TestTrue(TEXT("...and writes the colour it was given"), Json.Contains(TEXT("#6f2f8f")));
+    FAkUGCRpgDocument TintedBack;
+    TestTrue(TEXT("...and parses back"), FAkUGCRpgDocumentCodec::FromJson(Json, TintedBack, &Error));
+    TestEqual(TEXT("The tint survives the round trip"), TintedBack.Units[0].VisualColor, FString(TEXT("#6f2f8f")));
+    FAkUGCRpgDocument BadColour = FAkUGCRpgDocumentCodec::CreateExample();
+    BadColour.Units[0].VisualColor = TEXT("purple");
+    TestFalse(TEXT("A colour that is not #RRGGBB is refused"), FAkUGCRpgDocumentCodec::Validate(BadColour, &Error));
+    BadColour.Units[0].VisualColor = TEXT("#12345");
+    TestFalse(TEXT("A short colour is refused too"), FAkUGCRpgDocumentCodec::Validate(BadColour, &Error));
     return true;
 }
 #endif

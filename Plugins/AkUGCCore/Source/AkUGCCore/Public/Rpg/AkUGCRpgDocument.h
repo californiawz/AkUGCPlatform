@@ -550,6 +550,14 @@ struct AKUGCCORE_API FAkUGCRpgUnitDefinition
     /** Silhouette used when the unit is drawn; see EAkUGCRpgUnitShape. Presentation only. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
     EAkUGCRpgUnitShape Shape = EAkUGCRpgUnitShape::Auto;
+    /**
+     * Drawn colour as `#RRGGBB`, or empty to keep the material's own colour.
+     *
+     * Presentation only, like the shape: a scout, a brute and a chieftain should be tellable apart by colour as well as
+     * by silhouette, and a map author should not need a new material to say so.
+     */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
+    FString VisualColor;
     /** Drawn size multiplier on top of the body radius: a chieftain reads as a boss before it is clicked. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UGC|RPG")
     double VisualScale = 1.0;

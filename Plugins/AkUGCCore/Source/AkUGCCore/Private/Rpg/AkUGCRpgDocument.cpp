@@ -217,6 +217,17 @@ namespace AkUGCRpgDocumentPrivate
         return true;
     }
 
+    /** `#RRGGBB` and nothing else: a colour that cannot be parsed would silently fall back to the material. */
+    bool IsHexColor(const FString& Value)
+    {
+        if (Value.Len() != 7 || Value[0] != TEXT('#')) { return false; }
+        for (int32 Index = 1; Index < Value.Len(); ++Index)
+        {
+            if (!FChar::IsHexDigit(Value[Index])) { return false; }
+        }
+        return true;
+    }
+
     bool Bool(const FObject& Object, const TCHAR* Key, bool& Out, FString* Error)
     {
         const FValue Value = Field(Object, Key, EJson::Boolean);
@@ -582,7 +593,7 @@ namespace AkUGCRpgDocumentPrivate
                         { TEXT("moveSpeed"), TEXT("attackCooldown"), TEXT("acquireRange"), TEXT("maxMana"), TEXT("manaRegen"), TEXT("abilities"),
                           TEXT("inventorySlots"), TEXT("drops"), TEXT("threatWeight"), TEXT("experienceBounty"),
                           TEXT("levelExperience"), TEXT("levelHealthGrowth"), TEXT("levelDamageGrowth"), TEXT("maxLevel"), TEXT("autoAcquire"), TEXT("bodyRadius"),
-                          TEXT("shape"), TEXT("visualScale") })
+                          TEXT("shape"), TEXT("visualScale"), TEXT("color") })
                     && Name(U, TEXT("id"), V.Id, E)
                     && String(U, TEXT("displayName"), V.DisplayName, AkUGCRpgLimits::MaxDisplayNameLength, E)
                     && Number(U, TEXT("maxHealth"), V.MaxHealth, E)
@@ -604,6 +615,7 @@ namespace AkUGCRpgDocumentPrivate
                     && (!Has(U, TEXT("autoAcquire")) || Bool(U, TEXT("autoAcquire"), V.bAutoAcquireIdle, E))
                     && (!Has(U, TEXT("shape")) || Enum(U, TEXT("shape"), V.Shape, UnitShapes, E))
                     && OptionalNumber(U, TEXT("visualScale"), 1.0, V.VisualScale, E)
+                    && (!Has(U, TEXT("color")) || String(U, TEXT("color"), V.VisualColor, 7, E))
                     && OptionalNames(U, TEXT("abilities"), V.Abilities, AkUGCRpgLimits::MaxAbilitiesPerUnit, E)
                     && (!Has(U, TEXT("inventorySlots")) || (Integer(U, TEXT("inventorySlots"), V.InventorySlots, E)
                         && (V.InventorySlots != 0 || Fail(E, TEXT("inventorySlots must be omitted when it equals its default.")))))
@@ -971,6 +983,7 @@ namespace AkUGCRpgDocumentPrivate
             if (V.bAutoAcquireIdle) { I->SetBoolField(TEXT("autoAcquire"), true); }
             if (V.Shape != EAkUGCRpgUnitShape::Auto) { I->SetStringField(TEXT("shape"), UnitShapes[static_cast<uint8>(V.Shape)]); }
             if (V.VisualScale != 1.0) { I->SetNumberField(TEXT("visualScale"), V.VisualScale); }
+            if (!V.VisualColor.IsEmpty()) { I->SetStringField(TEXT("color"), V.VisualColor); }
             if (!V.Abilities.IsEmpty())
             {
                 TArray<FValue> Names;
@@ -1298,6 +1311,7 @@ bool FAkUGCRpgDocumentCodec::Validate(const FAkUGCRpgDocument& D, FString* Error
             || !FMath::IsFinite(U.BodyRadius) || U.BodyRadius < 5.0 || U.BodyRadius > AkUGCRpgLimits::MaxBodyRadius
             || !FMath::IsFinite(U.VisualScale) || U.VisualScale < 0.2 || U.VisualScale > 4.0
             || static_cast<uint8>(U.Shape) > static_cast<uint8>(EAkUGCRpgUnitShape::Cone)
+            || (!U.VisualColor.IsEmpty() && !IsHexColor(U.VisualColor))
             || !FMath::IsFinite(U.ExperienceBounty) || U.ExperienceBounty < 0.0 || U.ExperienceBounty > AkUGCRpgLimits::MaxDamage
             || !FMath::IsFinite(U.LevelExperience) || U.LevelExperience < 0.0 || U.LevelExperience > AkUGCRpgLimits::MaxDamage
             || !FMath::IsFinite(U.LevelHealthGrowth) || U.LevelHealthGrowth < 0.0 || U.LevelHealthGrowth > AkUGCRpgLimits::MaxDamage

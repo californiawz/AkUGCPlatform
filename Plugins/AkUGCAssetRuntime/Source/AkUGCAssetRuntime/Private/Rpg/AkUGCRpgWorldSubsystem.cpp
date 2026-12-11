@@ -668,6 +668,21 @@ AActor* UAkUGCRpgWorldSubsystem::SpawnVisual(const FAkUGCRpgUnitState& Unit)
         const TCHAR* MatPath = Def->Faction == EAkUGCRpgFaction::Friendly ? TEXT("/Game/Art/Materials/M_UnitBody.M_UnitBody")
             : TEXT("/Game/Art/Materials/M_StoneWall.M_StoneWall");
         if (auto* M = LoadObject<UMaterialInterface>(nullptr, MatPath)) { C->SetMaterial(0,M); }
+        // Per-unit tint: a scout, a brute and a chieftain must differ by colour as well as by silhouette. The tint goes
+        // through a dynamic instance so the shared material asset stays untouched.
+        if (!Def->VisualColor.IsEmpty() && Def->VisualColor.Len() == 7)
+        {
+            const FColor Parsed = FColor::FromHex(Def->VisualColor.Mid(1));
+            const FLinearColor Tint(Parsed);
+            if (auto* Dynamic = C->CreateAndSetMaterialInstanceDynamic(0))
+            {
+                // The asset's own parameter name, plus the two most common alternatives, so a re-authored material
+                // keeps working without touching code.
+                Dynamic->SetVectorParameterValue(TEXT("BaseTint"), Tint);
+                Dynamic->SetVectorParameterValue(TEXT("Color"), Tint);
+                Dynamic->SetVectorParameterValue(TEXT("BaseColor"), Tint);
+            }
+        }
         if (Def->Faction == EAkUGCRpgFaction::Hostile && Def->Shape == EAkUGCRpgUnitShape::Auto)
         {
             auto* Mesh = LoadObject<USkeletalMesh>(nullptr,TEXT("/Game/WoWAuthorized/Creatures/Gnoll/SK_WoW_Gnoll.SK_WoW_Gnoll"));
