@@ -665,7 +665,11 @@ AActor* UAkUGCRpgWorldSubsystem::SpawnVisual(const FAkUGCRpgUnitState& Unit)
         C->SetWorldScale3D(FVector(0.75, 0.75, 1.8) * VisualScale);
         C->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
         C->SetCollisionResponseToAllChannels(ECR_Ignore); C->SetCollisionResponseToChannel(ECC_Visibility,ECR_Block);
-        const TCHAR* MatPath = Def->Faction == EAkUGCRpgFaction::Friendly ? TEXT("/Game/Art/Materials/M_UnitBody.M_UnitBody")
+        // A coloured unit has to use the material that actually owns the tint parameter: the hostile material is an
+        // environment shader without `BaseTint`, so tinting through it silently did nothing.
+        const bool bTinted = !Def->VisualColor.IsEmpty();
+        const TCHAR* MatPath = (Def->Faction == EAkUGCRpgFaction::Friendly || bTinted)
+            ? TEXT("/Game/Art/Materials/M_UnitBody.M_UnitBody")
             : TEXT("/Game/Art/Materials/M_StoneWall.M_StoneWall");
         if (auto* M = LoadObject<UMaterialInterface>(nullptr, MatPath)) { C->SetMaterial(0,M); }
         // Per-unit tint: a scout, a brute and a chieftain must differ by colour as well as by silhouette. The tint goes
