@@ -430,7 +430,7 @@ void AAkUGCRpgHUD::DrawHUD()
         }
         const FString Hint = FString::Printf(
             TEXT("右键 移动/攻击（英雄不会自动开打）   ·   左键 选择/框选，双击选同类   ·   Ctrl+数字 存编队，数字 呼出   ·   "
-                 "A 攻击移动%s   ·   空格 回英雄   ·   滚轮 缩放   ·   中键 左右拖拽 调滚转 / 上下拖拽 平移%s"),
+                 "A 攻击移动%s   ·   空格 回英雄   ·   滚轮 缩放   ·   中键 左右 调滚转 / 上下 平移   ·   Shift+中键 拖拽 平移%s"),
             bArmed ? TEXT("（已就绪，点向区域）") : TEXT(""), *RollNote);
         DrawText(Hint, bArmed ? FLinearColor(0.98f, 0.86f, 0.36f) : FLinearColor(0.72f, 0.76f, 0.84f), 18.0f,
             H - 24.0f, Font, 1.0f);

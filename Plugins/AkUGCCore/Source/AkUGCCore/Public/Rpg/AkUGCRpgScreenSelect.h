@@ -101,9 +101,18 @@ struct AKUGCCORE_API FAkUGCRpgCameraRoll
         return bInOutEnabled ? DefaultDegrees : 0.0;
     }
 
-    /** Manual adjustment implies "on" and stays inside the band. */
+    /**
+     * Manual adjustment implies "on" and stays inside the band.
+     *
+     * A zero-degree step changes nothing and does not switch the roll on: a key press that moves nothing should not
+     * tilt the camera either.
+     */
     static double Adjusted(double CurrentRoll, double DeltaDegrees, bool& bInOutEnabled)
     {
+        if (FMath::IsNearlyZero(DeltaDegrees))
+        {
+            return CurrentRoll;
+        }
         bInOutEnabled = true;
         return Clamp(CurrentRoll + DeltaDegrees);
     }
@@ -125,6 +134,37 @@ struct AKUGCCORE_API FAkUGCRpgCameraRoll
         }
         bInOutEnabled = true;
         return Clamp(CurrentRoll + DeltaXPixels * DegreesPerPixel);
+    }
+};
+
+/** What a middle-button drag means right now. */
+enum class EAkUGCRpgMiddleDrag : uint8
+{
+    /** Horizontal drag sweeps the camera roll, vertical drag pans. */
+    Roll,
+    /** Shift is held: both axes pan, so the horizontal pan that the roll took over is still reachable. */
+    Pan
+};
+
+/**
+ * The middle-button drag mapping, in one place.
+ *
+ * Splitting it out of the controller means the rule can be stated and tested - "hold Shift to pan" is a promise the
+ * HUD makes to the player, and a promise is worth pinning down rather than being buried in a Tick.
+ */
+struct AKUGCCORE_API FAkUGCRpgMiddleDrag
+{
+    static EAkUGCRpgMiddleDrag ModeFor(bool bShiftDown)
+    {
+        return bShiftDown ? EAkUGCRpgMiddleDrag::Pan : EAkUGCRpgMiddleDrag::Roll;
+    }
+
+    /** Degrees a horizontal drag contributes in roll mode; pan mode never rolls. */
+    static double RollDegrees(EAkUGCRpgMiddleDrag Mode, double DeltaXPixels)
+    {
+        return Mode == EAkUGCRpgMiddleDrag::Roll
+            ? DeltaXPixels * FAkUGCRpgCameraRoll::DegreesPerPixel
+            : 0.0;
     }
 };
 

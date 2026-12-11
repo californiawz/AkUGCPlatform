@@ -1781,4 +1781,40 @@ bool FAkUGCRpgCameraRollTest::RunTest(const FString& Parameters)
         10.0 + 20.0 * FAkUGCRpgCameraRoll::DegreesPerPixel);
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgMiddleDragTest,"AkUGC.Core.Rpg.MiddleDrag",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgMiddleDragTest::RunTest(const FString& Parameters)
+{
+    // The promise the HUD makes: middle drag rolls and pans, Shift+middle drag pans on both axes.
+    TestEqual(TEXT("No Shift means the roll mode"),
+        FAkUGCRpgMiddleDrag::ModeFor(false), EAkUGCRpgMiddleDrag::Roll);
+    TestEqual(TEXT("Shift means the pan mode"),
+        FAkUGCRpgMiddleDrag::ModeFor(true), EAkUGCRpgMiddleDrag::Pan);
+
+    // Roll mode: a horizontal drag rolls, and a drag of zero rolls nothing.
+    TestEqual(TEXT("Roll mode rolls with the drag"), FAkUGCRpgMiddleDrag::RollDegrees(
+        EAkUGCRpgMiddleDrag::Roll, 100.0), 100.0 * FAkUGCRpgCameraRoll::DegreesPerPixel);
+    TestEqual(TEXT("...and a zero drag rolls nothing"),
+        FAkUGCRpgMiddleDrag::RollDegrees(EAkUGCRpgMiddleDrag::Roll, 0.0), 0.0);
+    TestEqual(TEXT("...leftwards is negative"),
+        FAkUGCRpgMiddleDrag::RollDegrees(EAkUGCRpgMiddleDrag::Roll, -50.0),
+        -50.0 * FAkUGCRpgCameraRoll::DegreesPerPixel);
+    // Pan mode never rolls, whatever the horizontal distance: that is what "Shift restores the pan" means.
+    TestEqual(TEXT("Pan mode never rolls"), FAkUGCRpgMiddleDrag::RollDegrees(EAkUGCRpgMiddleDrag::Pan, 300.0), 0.0);
+    TestEqual(TEXT("Pan mode ignores even a huge horizontal drag"),
+        FAkUGCRpgMiddleDrag::RollDegrees(EAkUGCRpgMiddleDrag::Pan, -4000.0), 0.0);
+
+    // The two modes together cover what a player expects: roll by default, pan whenever Shift is held.
+    bool bRollEnabled = false;
+    const double Rolled = FAkUGCRpgCameraRoll::Adjusted(0.0,
+        FAkUGCRpgMiddleDrag::RollDegrees(FAkUGCRpgMiddleDrag::ModeFor(false), 200.0), bRollEnabled);
+    TestEqual(TEXT("A 200 px drag rolls 30 degrees in the default mode"), Rolled, 30.0);
+    TestTrue(TEXT("...and switches the roll on"), bRollEnabled);
+    bool bPanMode = false;
+    const double Panned = FAkUGCRpgCameraRoll::Adjusted(12.0,
+        FAkUGCRpgMiddleDrag::RollDegrees(FAkUGCRpgMiddleDrag::ModeFor(true), 200.0), bPanMode);
+    TestEqual(TEXT("With Shift the same drag leaves the roll alone"), Panned, 12.0);
+    TestFalse(TEXT("...and does not switch it on either"), bPanMode);
+    return true;
+}
 #endif
