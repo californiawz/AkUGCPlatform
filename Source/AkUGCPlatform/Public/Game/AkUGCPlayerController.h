@@ -98,6 +98,13 @@ public:
      * 指令卡，同一批按键不能同时驱动相机，所以那个控制器把这个开关关掉，只留边缘滚屏、滚轮缩放与中键拖拽。
      */
     virtual bool AllowsRawCameraInput() const { return true; }
+    /**
+     * 相机是否应当暂停"边缘滚屏"。
+     *
+     * RPG 在按住左键拖选框时用得上：光标被推到屏幕边缘去框住远处单位时，画面如果同时跟着滚动，框选范围会一直漂。
+     * 塔防没有框选，保持不暂停。
+     */
+    virtual bool IsCameraPanSuspended() const { return false; }
     FVector GetOverviewFocus() const { return OverviewFocus; }
 
 private:

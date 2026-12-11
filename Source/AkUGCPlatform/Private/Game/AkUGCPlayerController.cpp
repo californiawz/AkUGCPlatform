@@ -371,7 +371,7 @@ void AAkUGCPlayerController::UpdateOverviewCamera(float DeltaSeconds)
 
     // War3 式边缘滚屏：鼠标接触可见游戏视口边缘即持续平移。
     // 拖拽操作期间暂停边缘滚屏，避免两套相机输入互相叠加。
-    if (!bRightDragActive && !bPitchDragActive)
+    if (!bRightDragActive && !bPitchDragActive && !IsCameraPanSuspended())
     {
         float MouseX = 0.0f;
         float MouseY = 0.0f;

@@ -16,6 +16,8 @@ public:
     virtual void SetupInputComponent() override;
     /** War3 操作层：左键选择、右键下令、WASD/QE 是技能与指令，相机只吃边缘滚屏、滚轮与中键拖拽。 */
     virtual bool AllowsRawCameraInput() const override { return false; }
+    /** 拖选框期间不滚屏：光标顶到屏幕边缘是为了框住远处单位，不是为了让画面跟着跑。 */
+    virtual bool IsCameraPanSuspended() const override;
     virtual void BeginPlay() override;
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
     virtual void Tick(float DeltaSeconds) override;

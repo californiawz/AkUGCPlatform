@@ -193,6 +193,15 @@ void AAkUGCRpgPlayerController::Tick(float DeltaSeconds)
             Selection.PruneGroups(Rpg->GetSnapshot());
         }
     }
+    // 拖选框跟着光标长：松手时用的是这个矩形，HUD 画的也是它。
+    if (bSelecting)
+    {
+        float MouseX = 0.0f, MouseY = 0.0f;
+        if (GetMousePosition(MouseX, MouseY))
+        {
+            SelectionEnd = FVector2D(MouseX, MouseY);
+        }
+    }
     // 中键拖拽 = 抓住地面平移（War3 的手感）：焦点跟着鼠标反方向走，方向取相机的水平朝向。
     if (bPanning)
     {
@@ -715,6 +724,12 @@ void AAkUGCRpgPlayerController::RpgUseItem(int32 Slot)
     }
     FString Error;
     Rpg->UseItemSlot(Rpg->GetPlayerEntityId(), Slot - 1, UnitUnderCursor(), Error);
+}
+
+bool AAkUGCRpgPlayerController::IsCameraPanSuspended() const
+{
+    // Only a real drag counts: a plain click must not freeze the camera for a frame.
+    return bSelecting && FVector2D::Distance(SelectionStart, SelectionEnd) > 6.0f;
 }
 
 void AAkUGCRpgPlayerController::HintMessage(const FString& Text)
