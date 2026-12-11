@@ -59,11 +59,21 @@ FName FAkUGCRpgClickSelect::Resolve(const TArray<FAkUGCRpgSelectCandidate>& Cand
     return Best;
 }
 
-void FAkUGCRpgClickSelect::ResolveRadii(double CameraDistance, double& OutPickRadius, double& OutMaxRadius)
+double FAkUGCRpgClickSelect::PitchScaleFor(double CameraPitchDegrees)
+{
+    const double Sine = FMath::Sin(FMath::DegreesToRadians(FMath::Clamp(FMath::Abs(CameraPitchDegrees), 0.0, 90.0)));
+    return FMath::Clamp(1.0 / FMath::Max(AkUGCRpgPickLimits::MinPitchSine, Sine), 1.0,
+        AkUGCRpgPickLimits::MaxPitchScale);
+}
+
+void FAkUGCRpgClickSelect::ResolveRadii(double CameraDistance, double CameraPitchDegrees,
+    double& OutPickRadius, double& OutMaxRadius)
 {
     const double Reference = FMath::Max(1.0, AkUGCRpgPickLimits::ReferenceDistance);
-    const double Scale = FMath::Clamp(FMath::Max(0.0, CameraDistance) / Reference, AkUGCRpgPickLimits::MinScale,
-        AkUGCRpgPickLimits::MaxScale);
+    const double DistanceScale = FMath::Clamp(FMath::Max(0.0, CameraDistance) / Reference,
+        AkUGCRpgPickLimits::MinScale, AkUGCRpgPickLimits::MaxScale);
+    // Distance and pitch are separate effects and both apply: zoomed out *and* flat is the worst case for aiming.
+    const double Scale = DistanceScale * PitchScaleFor(CameraPitchDegrees);
     OutPickRadius = AkUGCRpgPickLimits::BasePickRadius * Scale;
     OutMaxRadius = AkUGCRpgPickLimits::BaseMaxRadius * Scale;
 }

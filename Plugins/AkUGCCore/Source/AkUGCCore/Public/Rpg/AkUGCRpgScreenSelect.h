@@ -72,6 +72,13 @@ namespace AkUGCRpgPickLimits
     inline constexpr double MaxScale = 2.5;
     /** Zooming in must not make a click miss a unit the player is clearly pointing at. */
     inline constexpr double MinScale = 0.6;
+    /**
+     * Pitch correction bounds. A flat view foreshortens the ground, so the same world distance covers more pixels;
+     * the factor is 1/sin(pitch) clamped, and a very flat camera is not allowed to turn a click into a sweep.
+     */
+    inline constexpr double MaxPitchScale = 3.0;
+    /** sin() floor, so a camera looking along the ground cannot divide by zero. */
+    inline constexpr double MinPitchSine = 0.25;
 }
 
 struct AKUGCCORE_API FAkUGCRpgClickSelect
@@ -83,7 +90,23 @@ struct AKUGCCORE_API FAkUGCRpgClickSelect
      * same 80 px would grab the neighbour. The ratio is therefore proportional to the view distance and clamped at
      * both ends, so the feel stays "point at the thing you want" at every zoom level.
      */
-    static void ResolveRadii(double CameraDistance, double& OutPickRadius, double& OutMaxRadius);
+    /**
+     * The same radii, corrected for how flat the camera is looking.
+     *
+     * A top-down camera (pitch -90°) sees the ground undistorted, so the distance ratio is the whole story. A camera
+     * tilted towards the horizon squashes the ground plane along the view direction, so the same world distance spans
+     * more screen pixels - that is why aiming at a unit gets harder the flatter the view is, and why the radii grow
+     * with 1/sin(|pitch|).
+     */
+    static void ResolveRadii(double CameraDistance, double CameraPitchDegrees, double& OutPickRadius,
+        double& OutMaxRadius);
+    /** Top-down default: no pitch correction. */
+    static void ResolveRadii(double CameraDistance, double& OutPickRadius, double& OutMaxRadius)
+    {
+        ResolveRadii(CameraDistance, -90.0, OutPickRadius, OutMaxRadius);
+    }
+    /** How much the current pitch stretches a ground distance on screen (1 at top-down, larger when flatter). */
+    static double PitchScaleFor(double CameraPitchDegrees);
 
     /**
      * What a single click on the world selects.

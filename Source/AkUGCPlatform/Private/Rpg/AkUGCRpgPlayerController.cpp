@@ -854,7 +854,7 @@ void AAkUGCRpgPlayerController::EndSelect()
                 // 拉远时单位只占几个像素，80px 会要求"点得像素级准"；按视距比例放大，拉近则收紧。
                 double PickRadius = AkUGCRpgPickLimits::BasePickRadius;
                 double MaxRadius = AkUGCRpgPickLimits::BaseMaxRadius;
-                FAkUGCRpgClickSelect::ResolveRadii(GetOverviewDistance(), PickRadius, MaxRadius);
+                FAkUGCRpgClickSelect::ResolveRadii(GetOverviewDistance(), GetOverviewPitch(), PickRadius, MaxRadius);
                 UnderCursor = FAkUGCRpgClickSelect::Resolve(Candidates, FVector2D(MouseX, MouseY), PickRadius,
                     MaxRadius);
             }

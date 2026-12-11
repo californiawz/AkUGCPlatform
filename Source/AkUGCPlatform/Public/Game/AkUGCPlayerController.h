@@ -108,6 +108,8 @@ public:
     FVector GetOverviewFocus() const { return OverviewFocus; }
     /** 当前视距（相机到焦点的距离）；点选半径按它缩放。 */
     float GetOverviewDistance() const { return CurrentOverviewDistance; }
+    /** 当前俯仰（负值向下看）；点选半径还要按它修正屏幕纵向压缩。 */
+    float GetOverviewPitch() const { return CurrentOverviewPitch; }
 
 private:
     FAkUGCPlayerRegistryState* RegistryState = nullptr;

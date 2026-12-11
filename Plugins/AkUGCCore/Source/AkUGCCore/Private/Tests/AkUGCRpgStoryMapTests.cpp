@@ -1529,4 +1529,47 @@ bool FAkUGCRpgPickRadiusTest::RunTest(const FString& Parameters)
         FName(TEXT("unit")));
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAkUGCRpgPickPitchTest,"AkUGC.Core.Rpg.PickPitch",
+    EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FAkUGCRpgPickPitchTest::RunTest(const FString& Parameters)
+{
+    // A top-down camera sees the ground undistorted: the pitch correction must be exactly 1 there.
+    TestEqual(TEXT("Top-down needs no correction"), FAkUGCRpgClickSelect::PitchScaleFor(-90.0), 1.0);
+    TestEqual(TEXT("...and a downward-looking angle is symmetric"), FAkUGCRpgClickSelect::PitchScaleFor(90.0), 1.0);
+
+    // The flatter the view, the more the ground is foreshortened, so the radii grow.
+    const double Default = FAkUGCRpgClickSelect::PitchScaleFor(-55.0);
+    const double Flat = FAkUGCRpgClickSelect::PitchScaleFor(-25.0);
+    TestTrue(TEXT("The default overview pitch already widens the radius"), Default > 1.0);
+    TestTrue(TEXT("A flatter camera widens it further"), Flat > Default);
+    TestTrue(TEXT("Flat is clamped so a click never becomes a sweep"),
+        FAkUGCRpgClickSelect::PitchScaleFor(-1.0) <= AkUGCRpgPickLimits::MaxPitchScale);
+
+    // Distance and pitch multiply: both effects are real and independent.
+    double Pick = 0.0, Reach = 0.0;
+    FAkUGCRpgClickSelect::ResolveRadii(AkUGCRpgPickLimits::ReferenceDistance, -90.0, Pick, Reach);
+    TestEqual(TEXT("Top-down at the reference distance is the base radius"), Pick, AkUGCRpgPickLimits::BasePickRadius);
+    FAkUGCRpgClickSelect::ResolveRadii(AkUGCRpgPickLimits::ReferenceDistance, -55.0, Pick, Reach);
+    TestEqual(TEXT("Only the pitch changes: the radius is base × pitch scale"), Pick,
+        AkUGCRpgPickLimits::BasePickRadius * Default);
+    double PickFar = 0.0, ReachFar = 0.0;
+    FAkUGCRpgClickSelect::ResolveRadii(AkUGCRpgPickLimits::ReferenceDistance * 2.0, -55.0, PickFar, ReachFar);
+    TestTrue(TEXT("Zoomed out and flat is wider than either alone"), PickFar > Pick);
+    TestTrue(TEXT("...and the reach keeps its ratio"), FMath::IsNearlyEqual(
+        ReachFar / PickFar, Reach / Pick, 0.001));
+
+    // Behaviour: a unit that is out of reach for a top-down click is reachable once the camera flattens.
+    FAkUGCRpgSelectCandidate Candidate;
+    Candidate.Id = FName(TEXT("unit"));
+    Candidate.Screen = FVector2D(500.0, 500.0);
+    // 260 px away: outside the top-down reach (220) but inside it once the view is flattened (×2).
+    const FVector2D Click(500.0, 760.0);
+    FAkUGCRpgClickSelect::ResolveRadii(AkUGCRpgPickLimits::ReferenceDistance, -90.0, Pick, Reach);
+    TestEqual(TEXT("Top-down, the click misses"), FAkUGCRpgClickSelect::Resolve({ Candidate }, Click, Pick, Reach),
+        NAME_None);
+    FAkUGCRpgClickSelect::ResolveRadii(AkUGCRpgPickLimits::ReferenceDistance, -30.0, Pick, Reach);
+    TestEqual(TEXT("Flattened, the same click lands"), FAkUGCRpgClickSelect::Resolve({ Candidate }, Click, Pick, Reach),
+        FName(TEXT("unit")));
+    return true;
+}
 #endif
